@@ -295,9 +295,14 @@ fn headline(length: Duration) -> String {
             .find(|(name, _)| name == key)
             .map_or("unknown", |(_, value)| value.as_str())
     };
+    let playing = fact(context::SCENE);
+    let scene = match fact(context::PREVIEWED) {
+        "unknown" => playing.to_string(),
+        previewed => format!("{playing} (and {previewed} in the preview)"),
+    };
     describe(
         length,
-        fact(context::SCENE),
+        &scene,
         fact("pass"),
         fact("frame"),
         Phase::from_number(PHASE.load(Ordering::Relaxed)),

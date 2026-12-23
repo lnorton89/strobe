@@ -728,10 +728,10 @@ impl Stack {
         })
     }
 
-    /// The previewed scene, while the GPU is drawing it.
+    /// The previewed scene, while it is being drawn.
     fn previewing(&self, now: Instant) -> Option<&Session> {
         let (_, steps) = self.preview_steps.as_ref()?;
-        self.preview.as_ref().filter(|_| steps.in_flight(now))
+        self.preview.as_ref().filter(|_| steps.drawn_lately(now))
     }
 
     /// One line naming the backend, renderer and driver version.
@@ -1275,6 +1275,8 @@ struct Running {
     media_override: Option<std::path::PathBuf>,
     /// Set after the first post-stage failure so the log gets one line.
     post_failed: bool,
+    /// The previewed scene as the session context and the run marker have it.
+    previewed_said: Option<String>,
     /// The run marker (R-11): names the scene being loaded, removed at a
     /// clean exit.
     run_marker: crate::runmarker::RunMarker,
@@ -1626,8 +1628,16 @@ fn start_scene_skipped(name: &str, set_aside: bool) -> String {
 
 /// What a Strobe that replaces one the graphics card froze says when the
 /// scene that played had nothing to do with it (D1177): `skipped` are the
-/// scenes to avoid, the last of them the one it froze on.
-fn restarted_text(skipped: &[String]) -> String {
+/// scenes to avoid, the last of them the one it froze on. A scene that was
+/// `previewed` then may have done it, and nothing proves it (D1182).
+fn restarted_text(skipped: &[String], previewed: Option<&str>) -> String {
+    if let Some(name) = previewed {
+        return format!(
+            "The graphics card stopped with {name} in the preview, and Strobe started again. \
+             {name} may have caused it, so the preview is not opened again; the scene that was \
+             playing goes on."
+        );
+    }
     match skipped.last() {
         Some(name) => format!(
             "The graphics card stopped while {name} was being made ready, and Strobe started \
@@ -1798,7 +1808,17 @@ impl Running {
         // Nor is the scene that played to be passed over for one that was
         // being prepared behind it (D1177): what to avoid is named, and it
         // is not among it.
-        let spared = strobe_diag::restart::restarts() > 0
+        let replaces = strobe_diag::restart::restarts() > 0;
+        // A start after one that died does not take up again by itself what
+        // the command line asked for behind the show; what was in the preview
+        // then may have been the cause (D1182).
+        let after_a_death = replaces || previous.streak > 0;
+        let previewed = previous.preview.clone();
+        if let Some(name) = previewed.as_deref() {
+            strobe_diag::restart::suspect_preview(name);
+        }
+        let dark = strobe_diag::restart::was_dark().unwrap_or(cli.blackout);
+        let spared = replaces
             && previous
                 .scene
                 .as_deref()
@@ -1819,14 +1839,15 @@ impl Running {
             health,
             library_rev: 1,
             scan_error: scan_error.clone(),
-            blackout: cli.blackout,
+            blackout: dark,
             test_card_since: None,
-            blackout_ramp: fade::Ramp::at(if cli.blackout { 1.0 } else { 0.0 }),
+            blackout_ramp: fade::Ramp::at(if dark { 1.0 } else { 0.0 }),
             blackout_once: None,
             fade_drawn: false,
             posted: false,
             media_override: cli.media.clone(),
             post_failed: false,
+            previewed_said: None,
             run_marker,
             carry,
             swap_pacer: crate::pacing::SwapPacer::default(),
@@ -1852,7 +1873,7 @@ impl Running {
             deck_sized: false,
             deck_drawn: false,
             deck_commit: false,
-            stage_mix: cli.stage_mix,
+            stage_mix: cli.stage_mix.filter(|_| !after_a_death),
             quit: false,
             shot_load: cli.request_load.clone(),
             playlist_ui: PlaylistUi::default(),
@@ -1946,7 +1967,7 @@ impl Running {
             reading: None,
             thumbnail_reading: None,
             prerender_off_this_run: cli.no_prerender,
-            make_thumbnails_at_start: cli.make_thumbnails,
+            make_thumbnails_at_start: cli.make_thumbnails && !after_a_death,
             thumbnails: thumbnails::Queue::default(),
             pictures: snapshot::Writer::default(),
             gl_summary,
@@ -2027,6 +2048,7 @@ impl Running {
             log::warn!("{problem}");
         }
         running.bindings = bindings;
+        running.note_blackout();
         running.refresh_monitors(event_loop);
         log::info!("GL: {}", running.gl_summary);
         if cli.listen {
@@ -2049,9 +2071,14 @@ impl Running {
         }
         // A scene the previous Strobe froze on (a driver reset) is not
         // loaded from the command line (R-07, D983); the launch picks
-        // another as it would with no `--scene`.
-        let skipped_scene = cli
-            .scene
+        // another as it would with no `--scene`. A replacement goes on with
+        // the scene that was playing, which may not be the one the command
+        // line began with (D1182).
+        let wanted = strobe_diag::restart::was_playing()
+            .filter(|name| cli.playlist.is_none() && !strobe_diag::restart::is_quarantined(name))
+            .filter(|name| running.library.entries.iter().any(|e| e.name == *name))
+            .or_else(|| cli.scene.clone());
+        let skipped_scene = wanted
             .as_deref()
             .and_then(|query| running.library.find(query))
             .and_then(|index| running.library.entries.get(index))
@@ -2062,7 +2089,7 @@ impl Running {
             log::warn!("{text}");
             running.say(Tone::Warning, text);
         }
-        if let Some(query) = cli.scene.as_deref().filter(|_| skipped_scene.is_none()) {
+        if let Some(query) = wanted.as_deref().filter(|_| skipped_scene.is_none()) {
             match running.library.find(query) {
                 Some(index) => running.load(index),
                 None => failure::report(
@@ -2073,7 +2100,12 @@ impl Running {
                 ),
             }
         }
-        if let Some(query) = cli.preview.as_deref() {
+        if after_a_death && (cli.preview.is_some() || cli.make_thumbnails) {
+            log::warn!(
+                "Strobe did not end cleanly last time: --preview, --stage-mix and \
+                 --make-thumbnails are left out of this start (D1182)"
+            );
+        } else if let Some(query) = cli.preview.as_deref() {
             match running.library.find(query) {
                 Some(index) => running.preview_load(index),
                 None => log::warn!("--preview: no scene matching \"{query}\" in the library"),
@@ -2097,7 +2129,7 @@ impl Running {
         // load leaves a scene playing rather than a black output (D452).
         let last = running.ui_state.last_scene.clone();
         let chosen = launch_scene(
-            cli.scene.is_some() && skipped_scene.is_none(),
+            wanted.is_some() && skipped_scene.is_none(),
             playlist,
             cli.screenshot.is_some(),
             &last,
@@ -2112,7 +2144,7 @@ impl Running {
             .and_then(|index| running.library.entries.get(index))
             .map(|entry| entry.name.clone());
         if spared {
-            let text = restarted_text(&strobe_diag::restart::quarantined());
+            let text = restarted_text(&strobe_diag::restart::quarantined(), previewed.as_deref());
             log::warn!("{text}");
             running.say(Tone::Warning, text);
         } else if previous.streak > 0 && cli.scene.is_none() && cli.screenshot.is_none() {
@@ -2156,7 +2188,12 @@ impl Running {
             }
             (None, None) => String::new(),
         };
-        let text = if previous.gives_up() {
+        let text = if let Some(name) = previous.preview.as_ref().filter(|_| !previous.gives_up()) {
+            format!(
+                "Strobe stopped unexpectedly last time{died}, with {name} in the preview. {name} \
+                 may have caused it, so the preview is not opened again."
+            )
+        } else if previous.gives_up() {
             format!(
                 "Strobe stopped unexpectedly twice in a row{died}. It started with no scene: \
                  pick one, and see the crash report in Diagnostics."
@@ -2937,16 +2974,37 @@ impl Running {
     /// changes, for the crash report and the watchdog.
     fn publish_preparing(&mut self) {
         let now = Instant::now();
-        // Until it has been drawn as far as clears a scene of a loss.
-        let previewed = self
-            .stack
-            .previewing(now)
-            .filter(|scene| scene.time() - self.start_time < crate::onair::CLEARED_AFTER)
-            .map(|scene| scene.name.as_str());
-        match self.preparing.publish(self.output_frames, now, previewed) {
+        match self.preparing.publish(self.output_frames, now) {
             Some(Some(name)) => context::set(context::PREPARING, name),
             Some(None) => context::remove(context::PREPARING),
             None => {}
+        }
+        // The scene in the preview, or mixed from it into the output, for as
+        // long as it is drawn: one that hangs may do so after minutes (D1182).
+        let live = self.stack.session.as_ref().map(|scene| scene.name.as_str());
+        let previewed = self
+            .stack
+            .preview
+            .as_ref()
+            .filter(|_| self.deck_drawn || self.stack.previewing(now).is_some())
+            .map(|scene| scene.name.as_str())
+            .filter(|name| Some(*name) != live);
+        if previewed != self.previewed_said.as_deref() {
+            self.previewed_said = previewed.map(str::to_string);
+            match self.previewed_said.as_deref() {
+                Some(name) => context::set(context::PREVIEWED, name),
+                None => context::remove(context::PREVIEWED),
+            }
+            self.run_marker.previewing(self.previewed_said.as_deref());
+        }
+    }
+
+    /// Whether the output is dark, for a replacement to keep.
+    fn note_blackout(&self) {
+        if self.blackout {
+            context::set(context::BLACKOUT, "on");
+        } else {
+            context::remove(context::BLACKOUT);
         }
     }
 
@@ -3092,18 +3150,36 @@ impl Running {
             OnAirBlame::Nobody | OnAirBlame::Several(_) => blame_scene.clone().filter(|_| culprit),
         };
         culprit = set_aside.is_some() && set_aside == blame_scene;
+        // Not when it is mixed into the output, nor when it is the live one too.
+        let in_preview = self
+            .stack
+            .preview
+            .as_ref()
+            .filter(|_| !self.deck_drawn)
+            .map(|scene| scene.name.clone())
+            .filter(|name| Some(name) != blame_scene.as_ref());
         if let OnAirBlame::Several(names) = &on_air_blame {
             log::warn!(
-                "{} were on the output together when the context was lost: it cannot be put \
-                 down to one of them, and none is set aside (D1175)",
-                names.join(" and ")
+                "the context was lost with {}: it cannot be put down to one of them, and none is \
+                 set aside ({})",
+                crate::onair::places(names, in_preview.as_deref()),
+                if in_preview.is_some() {
+                    "D1182"
+                } else {
+                    "D1175"
+                }
             );
         }
         if reload_running && let Some(name) = set_aside.as_deref() {
             // The show is loaded again below: the cue that took the context
             // down is passed over, with words that say it was playing.
             log::warn!(
-                "{name} was on the output when the context was lost, twice or by the driver's word: it is set aside and its cue is passed over"
+                "{name} was {} when the context was lost, twice or by the driver's word: it is set aside and its cue is passed over",
+                if in_preview.as_deref() == Some(name) {
+                    "in the preview"
+                } else {
+                    "on the output"
+                }
             );
             strobe_diag::restart::quarantine_while_playing(name);
         }
@@ -3141,7 +3217,9 @@ impl Running {
         // whoever is only suspected.
         let told = match (&set_aside, &on_air_blame, &blame) {
             (Some(name), _, _) => Told::SetAside(name.clone()),
-            (None, OnAirBlame::Several(names), _) => Told::Several(names.clone()),
+            (None, OnAirBlame::Several(names), _) => {
+                Told::Several(crate::onair::places(names, in_preview.as_deref()))
+            }
             (None, OnAirBlame::Nobody | OnAirBlame::SetAside(_), blame) => match blame {
                 Blame::Playing { .. } => blame_scene.clone().map_or(Told::Nobody, Told::Once),
                 Blame::Prepared { .. } | Blame::Several { .. }
@@ -4811,6 +4889,7 @@ impl Running {
     fn set_blackout(&mut self, on: bool) {
         if self.blackout != on {
             self.blackout = on;
+            self.note_blackout();
             log::info!("blackout {}", if on { "on" } else { "off" });
         }
         // The clock keeps its own blackout flag (it is a cue command too);
@@ -6488,6 +6567,7 @@ impl Running {
             && self.blackout != on
         {
             self.blackout = on;
+            self.note_blackout();
             log::info!("blackout {}", if on { "on" } else { "off" });
         }
         if let Some(notice) = report.notice {
@@ -12953,6 +13033,7 @@ mod tests {
             scene: Some(scene.to_string()),
             streak,
             cue: None,
+            preview: None,
         };
         let pick = |last, previous: &Previous| {
             launch_scene(
@@ -13241,13 +13322,23 @@ mod tests {
 
     #[test]
     fn a_restart_names_the_scene_that_was_made_ready_and_spares_the_one_playing() {
-        let text = restarted_text(&["earlier".to_string(), "street".to_string()]);
+        let text = restarted_text(&["earlier".to_string(), "street".to_string()], None);
         assert!(
             text.contains("while street was being made ready")
                 && text.contains("the scene that was playing is not"),
             "the last one named is the one it froze on: {text}"
         );
-        assert!(!restarted_text(&[]).contains("skipped"), "nobody to name");
+        assert!(
+            !restarted_text(&[], None).contains("skipped"),
+            "nobody to name"
+        );
+        let text = restarted_text(&["earlier".to_string()], Some("street"));
+        assert!(
+            text.contains("with street in the preview")
+                && text.contains("street may have caused it")
+                && !text.contains("earlier"),
+            "nothing proves it was the one in the preview: {text}"
+        );
     }
 
     #[test]
