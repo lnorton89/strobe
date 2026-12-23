@@ -13,7 +13,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 Nothing yet — the latest release is the tip of `master`.
 
-## [0.7.0] - 2026-12-23
+## [0.7.1] - 2026-12-23
+
+v0.7.0 was tagged but never published: its last test found a fault. Its changes are listed here.
 
 ### Added
 
@@ -56,6 +58,11 @@ Nothing yet — the latest release is the tip of `master`.
 
 ### Fixed
 
+- a mistyped command line logs the true reason no box was shown, and a person at a shell gets the box (D1216) ([`1eb8817`](https://github.com/lnorton89/strobe/commit/1eb8817987797d9a7422902748808d5609d5c483))
+- on Linux a shader statement too long for Mesa's compiler is a load error with its line, where it used to end Strobe (R-24, D1215) ([`bdae848`](https://github.com/lnorton89/strobe/commit/bdae848280142e4cbea8c3268344b7229d31fe0f))
+- an NDI sender is opened and closed off the frame, so a slow network or runtime cannot stall the picture (M-14, D1214) ([`bdd205f`](https://github.com/lnorton89/strobe/commit/bdd205ff324b69d3fba3e5d63b5e789f2b54c6aa))
+- saving, deleting or renaming a preset no longer waits for the disk during a show (C-17, D1213) ([`cd37c5a`](https://github.com/lnorton89/strobe/commit/cd37c5aa0240a6478c707af053fc1403ca9e25ac))
+- the button that copies your scenes and presets from an older version's folder copies them; it had counted as a no (D1202) ([`d94d127`](https://github.com/lnorton89/strobe/commit/d94d127bae623860da1197c2706f40ee0bb92d01))
 - a clean install no longer asks whether the drive of its own user-scenes folder is connected ([`144d6a2`](https://github.com/lnorton89/strobe/commit/144d6a2a6b16cf5bda7cbdadb489a0acf99d8b35))
 - letting go of a scene passed over on ANGLE no longer holds the show for its untaken programs (G-15, D1183) ([`3e69e7e`](https://github.com/lnorton89/strobe/commit/3e69e7e1c6e683b89b0c727eab8aeefc2e415855))
 - a freeze with a preview open is not put down to the scene playing, and the Strobe that takes over opens the show and not the preview (R-07, D1182) ([`fdb82be`](https://github.com/lnorton89/strobe/commit/fdb82bedcd6f73a677592c8de95a6e68caf4787e))
@@ -204,6 +211,9 @@ Nothing yet — the latest release is the tip of `master`.
 
 ### Documentation
 
+- press what is new in the packaged program before a release is published, and what to do with a rejected draft ([`e79f73e`](https://github.com/lnorton89/strobe/commit/e79f73ef77fa546f33c2dab7ec7485fcf1a20a72))
+- Mesa's numbers for a long statement, measured again without a memory cap (D1215) ([`8e54f42`](https://github.com/lnorton89/strobe/commit/8e54f4233d045995d84d8e3cbdbc080103aa99fe))
+- C-17, M-14 and R-24 are done, with what proves each ([`8b3ec0e`](https://github.com/lnorton89/strobe/commit/8b3ec0e09b71e6fb64e573861a88c25ecdef981d))
 - the T480's runs before v0.7.0: ninety minutes, a freeze with a preview open, and three gaps left on ANGLE (R-07, G-15, R-25) ([`b7f8698`](https://github.com/lnorton89/strobe/commit/b7f86989763511625995d301badd4d63537bb1c6))
 - the README names v0.7.0 ([`eb3b59c`](https://github.com/lnorton89/strobe/commit/eb3b59cbeee291951c79e73f5fc48bd73f5add52))
 - five changelog subjects name the hardware and not the machine ([`fce7e4f`](https://github.com/lnorton89/strobe/commit/fce7e4f410c1f1735c14cda0defa3991a75e7899))
@@ -257,6 +267,8 @@ Nothing yet — the latest release is the tip of `master`.
 
 ### Internal
 
+- version 0.7.1 ([`9cb24b7`](https://github.com/lnorton89/strobe/commit/9cb24b7ba2b93df07e9982d806f01213cd814f5c))
+- a version that was tagged and never published is taken in by the next one's changelog and notes (D1217) ([`b52ce45`](https://github.com/lnorton89/strobe/commit/b52ce45bbca89b21bdc7fa5c8c9facdde1f4f2a5))
 - the release notes' cover counts people and leaves bots out ([`d9432b3`](https://github.com/lnorton89/strobe/commit/d9432b36302fde12697c42708f9f543e62d15853))
 - version 0.7.0 ([`8a087f1`](https://github.com/lnorton89/strobe/commit/8a087f1949dadfd41bf4b57e6df49f472be95e0a))
 - a job GitHub never gave a runner is run again, macOS runs only for what it covers, and PSScriptAnalyzer's download is retried (D1162) (#387) ([`2b79f71`](https://github.com/lnorton89/strobe/commit/2b79f719a7352cc7ce6e7dda40590d033add6a46))
@@ -1355,8 +1367,8 @@ Nothing yet — the latest release is the tip of `master`.
 - snapshot after usage-limit interruption ([`2bc621b`](https://github.com/lnorton89/strobe/commit/2bc621bcc4eb79d6aa86421cf371a9921c91caf1))
 - snapshot after usage-limit interruption ([`58e9dd9`](https://github.com/lnorton89/strobe/commit/58e9dd96d29e4bb4f2951e553da57788399022b9))
 
-[Unreleased]: https://github.com/lnorton89/strobe/compare/v0.7.0...HEAD
-[0.7.0]: https://github.com/lnorton89/strobe/compare/v0.6.0...v0.7.0
+[Unreleased]: https://github.com/lnorton89/strobe/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/lnorton89/strobe/compare/v0.6.0...v0.7.1
 [0.6.0]: https://github.com/lnorton89/strobe/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/lnorton89/strobe/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/lnorton89/strobe/compare/v0.4.0...v0.5.0
