@@ -235,19 +235,13 @@ In this order:
    fails while any prose is a placeholder, and CI runs it. The release body
    is this file, with the changelog section inside a collapsed "Every
    change".
-4. Replace the website's "In the next release" list, the headings under
-   `<!-- @next-release -->` in `site/src/app/roadmap/content.md`, with what
-   comes after this release, and commit it here too. It is written by hand. It
-   hides itself when the release is published (D1173), and the site rebuilt for
-   that release shows it again, so an old list would announce what the
-   download already has.
-5. Open the pull request and let the checks pass. The changelog check
+4. Open the pull request and let the checks pass. The changelog check
    recognises a leading section whose tag does not exist yet and
    validates it as the release being cut, rather than calling it drift.
-6. Merge (a merge commit, never a squash, since the changelog pins
+5. Merge (a merge commit, never a squash, since the changelog pins
    individual commit hashes), then tag the merge commit, annotated:
    `git tag -a v0.2.0 -m "strobe v0.2.0"`, and push the tag.
-7. Wait for the release workflow to stage the draft, run the
+6. Wait for the release workflow to stage the draft, run the
    release-candidate harness on the draft's own archives yourself (below;
    the workflow does not run it), and then approve the `publish` job on
    the run's page on GitHub. If the harness fails, reject it or leave it:
@@ -255,6 +249,12 @@ In this order:
    `.github/workflows/deploy-site.yml`, which rebuilds the website so it
    names the new release, and deploys it once the `site` environment holds
    its Cloudflare secrets (D863).
+7. Once master has something the release does not, write the website's "In
+   the next release" list: the headings under `<!-- @next-release -->` in
+   `site/src/app/roadmap/content.md`, by hand, and under
+   `<!-- @next-release-until -->` the folder name of a scene they promise.
+   The site built for this release leaves the old list out by itself, since
+   the release ships the scene it names (D1196).
 
 For the first tag, [`docs/RELEASE_PLAN.md`](docs/RELEASE_PLAN.md)
 sequences this order around the checks the workflow has never exercised,

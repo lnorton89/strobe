@@ -86,6 +86,11 @@ pub(crate) struct GpuShare {
     stages: [Option<ShareStage>; 2],
     /// A stage would not build; said once, then Spout goes direct.
     stage_failed: bool,
+    /// Black for Spout when no stage can draw it, made before a stage is.
+    dark: Option<Texture>,
+    /// It was made or refused: a driver that refuses it is asked once, and it
+    /// is said once.
+    dark_tried: bool,
     spouts: Vec<SpoutHeld>,
 }
 
@@ -103,6 +108,33 @@ impl GpuShare {
             }
         }
     }
+}
+
+/// The size of the black sent when the stage cannot make one.
+const DARK_SIZE: [u32; 2] = [64, 36];
+
+/// Black at [`DARK_SIZE`] as UYVY: a constant, so nothing can keep a dark show
+/// from sending it (D1180).
+static DARK_UYVY: [u8; (DARK_SIZE[0] * DARK_SIZE[1] * 2) as usize] = {
+    let mut data = [16; (DARK_SIZE[0] * DARK_SIZE[1] * 2) as usize];
+    let mut at = 0;
+    while at < data.len() {
+        data[at] = 128;
+        at += 2;
+    }
+    data
+};
+
+/// The same for Spout, which shares a texture.
+fn dark_texture(gl: &Gl) -> Result<Texture, String> {
+    let black = [0, 0, 0, 255].repeat((DARK_SIZE[0] * DARK_SIZE[1]) as usize);
+    gl.texture_2d(
+        DARK_SIZE[0] as i32,
+        DARK_SIZE[1] as i32,
+        strobe_gfx::gl::Format::Rgba8,
+        strobe_gfx::gl::Sampling::LINEAR_CLAMP,
+        Some(&black),
+    )
 }
 
 /// This frame's pictures, as [`Sharing::frame`] takes them.
@@ -765,6 +797,13 @@ impl Sharing {
             return false;
         }
         let mut changed = false;
+        if wanted.texture && !gpu.dark_tried {
+            gpu.dark_tried = true;
+            match dark_texture(gl) {
+                Ok(dark) => gpu.dark = Some(dark),
+                Err(error) => log::warn!("no black to share if the stage fails: {error}"),
+            }
+        }
         if gpu.stages[at].is_none() && !gpu.stage_failed {
             match ShareStage::new(gl, caps) {
                 Ok(stage) => gpu.stages[at] = Some(stage),
@@ -772,7 +811,7 @@ impl Sharing {
                     gpu.stage_failed = true;
                     self.stage_note = format!(
                         "the share stage would not build ({error}); Spout shares the picture \
-                         as it is, and NDI cannot send"
+                         as it is, and NDI cannot send it"
                     );
                     log::warn!("{}", self.stage_note);
                     changed = true;
@@ -787,10 +826,14 @@ impl Sharing {
             tag: wanted.tag,
             stamp,
         };
+        let mut prepared = false;
         let texture = match gpu.stages[at].as_mut() {
             Some(_) if self.failed_size[at] == Some(self.size) => None,
             Some(stage) => match stage.prepare(picture, want) {
-                Ok(texture) => texture,
+                Ok(texture) => {
+                    prepared = true;
+                    texture
+                }
                 Err(error) => {
                     self.failed_size[at] = Some(self.size);
                     self.size_notes[at] = format!(
@@ -803,6 +846,34 @@ impl Sharing {
             },
             None => wanted.texture.then(|| picture.share()),
         };
+        // A dark show with no stage to make its black: never the picture, nor
+        // the last one left standing (D1180).
+        let unmade = black && !prepared && !gl.is_lost();
+        let texture = if unmade {
+            gpu.dark
+                .as_ref()
+                .filter(|_| wanted.texture)
+                .map(Texture::share)
+        } else {
+            texture
+        };
+        if unmade && wanted.pixels {
+            if let Some(stage) = gpu.stages[at].as_mut() {
+                stage.forget_reads();
+            }
+            deliver_pixels(
+                &mut self.slots,
+                source,
+                wanted.tag,
+                Pixels {
+                    width: DARK_SIZE[0],
+                    height: DARK_SIZE[1],
+                    layout: Layout::Uyvy,
+                    data: &DARK_UYVY,
+                    timecode: i64::try_from(stamp).ok(),
+                },
+            );
+        }
         if let Some(texture) = texture {
             let width = u32::try_from(texture.width).unwrap_or(0);
             let height = u32::try_from(texture.height).unwrap_or(0);
@@ -2519,6 +2590,144 @@ mod tests {
                 assert!(
                     back.iter().any(|pair| *pair != BLACK),
                     "{case}: the picture is back within 100 ms: {back:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A sink that keeps what it was sent: the frames, and the textures by
+    /// name.
+    struct Kept {
+        frames: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+        textures: Arc<std::sync::Mutex<Vec<u32>>>,
+    }
+
+    impl Sink for Kept {
+        fn send(&mut self, pixels: Pixels<'_>) -> Result<(), Problem> {
+            assert!(pixels.is_whole(), "the whole of a frame");
+            self.frames
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(pixels.data.to_vec());
+            Ok(())
+        }
+
+        fn send_texture(&mut self, texture: SharedTexture) -> Result<(), Problem> {
+            self.textures
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(texture.id);
+            Ok(())
+        }
+    }
+
+    /// What a [`Kept`] was sent since the last call.
+    fn kept<T>(sent: &std::sync::Mutex<Vec<T>>) -> Vec<T> {
+        std::mem::take(
+            &mut *sent
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    /// With no stage, or one that cannot take the size, a dark show still
+    /// sends black to Spout and to NDI, and not the picture (D1180).
+    #[test]
+    fn a_blackout_with_a_failed_stage_sends_black_and_no_picture() -> Result<()> {
+        use strobe_gfx::gl::{Format, Sampling};
+        let headless = match strobe_gfx::Headless::new(strobe_gfx::Api::DesktopCore33) {
+            Ok(headless) => headless,
+            Err(error) if std::env::var_os("STROBE_REQUIRE_HEADLESS_GL").is_none() => {
+                strobe_gfx::skip::note(format_args!("no headless context ({error})"));
+                return Ok(());
+            }
+            Err(error) => return Err(anyhow!("headless context required: {error}")),
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let red = [255_u8, 0, 0, 255].repeat(4);
+        let picture = gl
+            .texture_2d(2, 2, Format::Rgba8, Sampling::LINEAR_CLAMP, Some(&red))
+            .map_err(|e| anyhow!("{e}"))?;
+        for resize_fails in [false, true] {
+            // `late`: it fails once the show is dark, with reads under way.
+            for late in [false, true] {
+                let case = format!("resize {resize_fails}, late {late}");
+                let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let textures = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let mut open = |_: &Ask| {
+                    Ok(Box::new(Kept {
+                        frames: frames.clone(),
+                        textures: textures.clone(),
+                    }) as Box<dyn Sink>)
+                };
+                let live = list(&[
+                    (SenderKind::Ndi, SenderSource::Show, "Stage", 60),
+                    (SenderKind::Spout, SenderSource::Show, "Tex", 0),
+                ]);
+                let mut sharing = Sharing::new();
+                let mut gpu = GpuShare::default();
+                sharing.apply_with(&live, &mut gpu, &mut open);
+                let mut now = Instant::now();
+                let mut run = |sharing: &mut Sharing, gpu: &mut GpuShare, black: bool| {
+                    for _ in 0..6 {
+                        now += Duration::from_millis(20);
+                        let pictures = Pictures {
+                            show: &picture,
+                            clean: &picture,
+                            black,
+                            clean_black: false,
+                        };
+                        sharing.frame(gpu, gl, &caps, pictures, now);
+                        gl.finish();
+                    }
+                };
+                let fail = |sharing: &mut Sharing, gpu: &mut GpuShare| {
+                    if resize_fails {
+                        // No driver takes a side this long.
+                        sharing.size = Some([1 << 24, 16]);
+                    } else {
+                        gpu.stages = [None, None];
+                        gpu.stage_failed = true;
+                    }
+                };
+                if !late {
+                    // One lit frame first, as the black is made with the stage.
+                    run(&mut sharing, &mut gpu, false);
+                    fail(&mut sharing, &mut gpu);
+                }
+                run(&mut sharing, &mut gpu, false);
+                if late {
+                    fail(&mut sharing, &mut gpu);
+                }
+                drop((kept(&frames), kept(&textures)));
+                run(&mut sharing, &mut gpu, true);
+                if resize_fails {
+                    assert!(sharing.failed_size[0].is_some(), "{case}: it did fail");
+                }
+                let sent = kept(&frames);
+                assert_eq!(sent.len(), 6, "{case}: NDI goes on at its rate");
+                assert!(
+                    sent.iter().all(|data| data
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|p| *p == [128, 16, 128, 16])),
+                    "{case}: every NDI frame is black"
+                );
+                let dark = gpu.dark.as_ref().ok_or_else(|| anyhow!("black is ready"))?;
+                let shared = kept(&textures);
+                assert_eq!(shared, vec![dark.share().id; 6], "{case}: Spout gets black");
+                let fbo = gl.framebuffer(dark).map_err(|e| anyhow!("{e}"))?;
+                let pixels = gl.read_rgba8(&fbo, 64, 36);
+                assert!(
+                    pixels
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|p| *p == [0, 0, 0, 255]),
+                    "{case}: which is black"
                 );
             }
         }

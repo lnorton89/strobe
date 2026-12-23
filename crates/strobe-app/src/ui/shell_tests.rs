@@ -100,6 +100,12 @@ struct Scenario {
     /// The notice is several sentences long: it must wrap inside the main
     /// view and never push a panel over BLACKOUT.
     long_notice: bool,
+    /// The notice says an anchored show ended (`Some(true)`), or was opened
+    /// after its time (`Some(false)`), and when it starts again (D1179).
+    starts_again: Option<bool>,
+    /// A learned controller is half of a 14-bit fader: the fader is mapped
+    /// (`Some(true)`), or it is what learns (`Some(false)`) (P-30).
+    wide_conflict: Option<bool>,
     previewing: bool,
     /// How far the staged scene is mixed into the output.
     deck_mix: f32,
@@ -240,6 +246,8 @@ const BASE: Scenario = Scenario {
     loading: false,
     notice: false,
     long_notice: false,
+    starts_again: None,
+    wide_conflict: None,
     previewing: false,
     deck_mix: 0.0,
     staged_controls: false,
@@ -638,6 +646,28 @@ fn scenarios() -> Vec<Scenario> {
             ..BASE
         },
         Scenario {
+            name: "an anchored show ended",
+            starts_again: Some(true),
+            ..BASE
+        },
+        Scenario {
+            name: "an anchored show opened after its time",
+            starts_again: Some(false),
+            ..BASE
+        },
+        Scenario {
+            name: "mappings pane, a controller that is half of a fader",
+            wide_conflict: Some(true),
+            panes: &[Pane::Map],
+            ..BASE
+        },
+        Scenario {
+            name: "mappings pane, a fader whose half is mapped",
+            wide_conflict: Some(false),
+            panes: &[Pane::Map],
+            ..BASE
+        },
+        Scenario {
             name: "notice",
             notice: true,
             ..BASE
@@ -1021,6 +1051,40 @@ fn sample_generated(unmeasured: bool) -> crate::generate::Outcome {
         suggestions: vec!["speed with syn_BassLevel: motion follows the low end".to_string()],
         not_measured: None,
     })
+}
+
+/// Leaves `engine` with the question a learn asks when CC 39 and a 14-bit
+/// CC 7 meet: the fader is there already, or the fader is what learns.
+fn meet_a_wide_fader(engine: &mut strobe_io::Engine, fader_first: bool) {
+    use strobe_io::{Banks, Mapping, Outcome, Signal, Source, Target};
+    let cc = |controller: u8| Source::MidiCc {
+        device: Some("nanoKONTROL2".into()),
+        channel: 1,
+        controller,
+    };
+    let (held, learned) = if fader_first { (7, 39) } else { (39, 7) };
+    let mut first = Mapping::new(cc(held), Target::control("speed"));
+    first.wide = fader_first;
+    engine.mappings.push(first);
+    if fader_first {
+        engine.arm_new(Target::control("warp"));
+    } else {
+        let mut fader = Mapping::new(cc(1), Target::control("warp"));
+        fader.wide = true;
+        engine.mappings.push(fader);
+        engine.arm_relearn(1);
+    }
+    let mut banks = Banks {
+        scene: None,
+        meta: None,
+    };
+    let outcome = engine.handle(
+        &cc(learned),
+        Signal::Analog(0.5),
+        &mut banks,
+        &mut Vec::new(),
+    );
+    assert_eq!(outcome, Outcome::Conflict, "the two share a controller");
 }
 
 fn sample_remote(mapped: bool) -> Result<Remote> {
@@ -1558,6 +1622,17 @@ fn draw_core(
     }
     let bindings = crate::commands::Bindings::default();
     let mut remote = sample_remote(scenario.mapped)?;
+    if let Some(fader_first) = scenario.wide_conflict {
+        meet_a_wide_fader(&mut remote.engine, fader_first);
+    }
+    let starts_again = scenario.starts_again.map(|ended| {
+        use crate::show::run::{ended_text, finished_text};
+        if ended {
+            ended_text("Friday at the Lantern", Some("22:00"))
+        } else {
+            finished_text(Some("22:00"))
+        }
+    });
     let presets = vec!["Slow burn".to_string(), "Peak".to_string()];
     let sample_show_state = scenario
         .playlist
@@ -1736,6 +1811,16 @@ fn draw_core(
                         label: crate::ui::tags::COPY_LABEL,
                         action: &copy_action,
                     }),
+                })
+            } else if let Some(text) = starts_again.as_deref() {
+                Some(NoticePanel {
+                    tone: if scenario.starts_again == Some(true) {
+                        Tone::Info
+                    } else {
+                        Tone::Warning
+                    },
+                    text,
+                    offer: None,
                 })
             } else {
                 (scenario.notice || scenario.long_notice).then_some(NoticePanel {

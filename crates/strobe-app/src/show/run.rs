@@ -462,6 +462,33 @@ struct Custom {
     pending: Option<strobe_gfx::PendingCustom>,
 }
 
+/// What is said when `playlist` ends; `again` is when it starts the next day.
+pub(crate) fn ended_text(playlist: &str, again: Option<&str>) -> String {
+    match again {
+        Some(at) => format!(
+            "\"{playlist}\" has ended. It starts again at {at}; the last scene stays up until then."
+        ),
+        None => format!("\"{playlist}\" has ended. The last scene stays up."),
+    }
+}
+
+/// What is said when a show is opened after its time. A small window shows one
+/// line of a notice, so the time comes within it.
+pub(crate) fn finished_text(again: Option<&str>) -> String {
+    match again {
+        Some(at) => format!("Over for today. The show starts again at {at}."),
+        None => "The schedule says this show already finished today.".to_string(),
+    }
+}
+
+/// Where a show stands in its daily schedule ([`Show::daily_run`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DailyRun {
+    /// The day of the run it plays or last played, if it followed one.
+    day: Option<i64>,
+    ended_by_hand: bool,
+}
+
 /// A playlist being played. See the module docs.
 pub struct Show {
     source: Option<PathBuf>,
@@ -519,6 +546,9 @@ pub struct Show {
     /// The run that was over when the show ended: the next one starts it
     /// again (D1179). `None` while it has not ended.
     ended_run: Option<i64>,
+    /// Someone ended the show with a command, so an edit does not put it back
+    /// on its schedule the same day (D1179).
+    ended_by_hand: bool,
     /// The folder of each scene that failed to compile, as it was then, so an
     /// edit tries it again once it has changed (D1165).
     failed_at: HashMap<SceneRef, Option<Stamp>>,
@@ -629,6 +659,7 @@ impl Show {
             compiling_for: 0.0,
             run: None,
             ended_run: None,
+            ended_by_hand: false,
             failed_at: HashMap::new(),
             lenient: false,
             stay_ended: false,
@@ -1048,15 +1079,19 @@ impl Show {
 
     /// The daily run this show played or is playing, for the show a lost
     /// context makes of it ([`Self::follow_run`]).
-    pub fn daily_run(&self) -> Option<i64> {
-        self.ended_run.or(self.run)
+    pub fn daily_run(&self) -> DailyRun {
+        DailyRun {
+            day: self.ended_run.or(self.run),
+            ended_by_hand: self.ended_by_hand,
+        }
     }
 
     /// This show is that run of its schedule, not a new one (D1179): without
     /// it, a show that ended last night and lost its context over a sleep
     /// would take today's run for the one that is over.
-    pub fn follow_run(&mut self, run: Option<i64>) {
-        self.run = run;
+    pub fn follow_run(&mut self, run: DailyRun) {
+        self.run = run.day;
+        self.ended_by_hand = run.ended_by_hand;
     }
 
     /// Starts a held show: it takes the resume point the old one left and
@@ -1414,16 +1449,33 @@ impl Show {
         // is now, not at the fallback tempo (D1141).
         self.clock
             .hear(&beat_now(&self.reader, env.audio, self.show_time.seconds()));
-        let outcome = start::plan(
-            &mut self.clock,
-            resume.as_ref(),
-            f64::from(env.date[3]),
-            self.lenient,
-            self.file_key,
-        );
+        // An operator who ended the show and then mends a cue has not asked
+        // for it back: the next day's run starts it (D1179).
+        let closed = self.stay_ended && self.ended_by_hand && {
+            let run = self.last_run(env.date);
+            run.is_some()
+                && self
+                    .ended_run
+                    .or(self.run)
+                    .is_none_or(|over| run == Some(over))
+        };
+        let outcome = if closed {
+            Start::Fresh
+        } else {
+            start::plan(
+                &mut self.clock,
+                resume.as_ref(),
+                f64::from(env.date[3]),
+                self.lenient,
+                self.file_key,
+            )
+        };
         self.lenient = false;
         match outcome {
-            Start::OnSchedule { .. } => self.run = self.last_run(env.date),
+            Start::OnSchedule { .. } => {
+                self.run = self.last_run(env.date);
+                self.ended_by_hand = false;
+            }
             Start::Finished => self.run = None,
             Start::Fresh
             | Start::Resumed { .. }
@@ -1495,12 +1547,7 @@ impl Show {
             Start::Finished => {
                 self.notice = Some(Notice {
                     warning: true,
-                    text: match self.starts_again_at() {
-                        Some(at) => format!(
-                            "The schedule says this show already finished today. It starts again at {at}."
-                        ),
-                        None => "The schedule says this show already finished today.".to_string(),
-                    },
+                    text: finished_text(self.starts_again_at().as_deref()),
                 });
             }
         }
@@ -1575,6 +1622,7 @@ impl Show {
         // An edit that sets another start time asks for the schedule; any
         // other leaves the show where it is.
         let rescheduled = playlist.anchor.is_some() && playlist.anchor != self.playlist.anchor;
+        self.ended_by_hand &= !rescheduled;
         if let Some(live) = self.clock.current_cue() {
             self.carried = Some(live.resolved.clone());
         }
@@ -1930,6 +1978,7 @@ impl Show {
         }
         self.run = Some(run);
         self.ended_run = None;
+        self.ended_by_hand = false;
     }
 
     fn handle(&mut self, event: ClockEvent, env: &mut Env<'_>, report: &mut FrameReport) {
@@ -1995,16 +2044,10 @@ impl Show {
                     report.notice = Some(
                         unplayable_notice(&self.playlist.name, tally).unwrap_or_else(|| Notice {
                             warning: false,
-                            text: match self.starts_again_at() {
-                                Some(at) => format!(
-                                    "\"{}\" has ended. The last scene stays up until it starts again at {at}.",
-                                    self.playlist.name
-                                ),
-                                None => format!(
-                                    "\"{}\" has ended. The last scene stays up.",
-                                    self.playlist.name
-                                ),
-                            },
+                            text: ended_text(
+                                &self.playlist.name,
+                                self.starts_again_at().as_deref(),
+                            ),
                         }),
                     );
                 }
@@ -2442,7 +2485,11 @@ impl Show {
         if moves {
             self.run = None;
         }
-        self.clock.apply(command)
+        let done = self.clock.apply(command);
+        if moves {
+            self.ended_by_hand = self.ended();
+        }
+        done
     }
 
     /// Whether the clock has nothing left to play.
