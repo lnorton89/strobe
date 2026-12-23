@@ -1111,6 +1111,7 @@ impl UiState {
         self.sharing.saved.hash(&mut hasher);
         self.vr.saved.hash_into(&mut hasher);
         self.audio.tempo_source.hash(&mut hasher);
+        self.audio.device.hash(&mut hasher);
         self.audio.tempo_reading.hash(&mut hasher);
         for (device, pref) in &self.audio.devices {
             device.hash(&mut hasher);

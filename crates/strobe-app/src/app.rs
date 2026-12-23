@@ -1757,6 +1757,7 @@ impl Running {
         let mut audio = AudioInput::new(cli.audio == AudioArg::Auto)
             .with_ambient(cli.audio == AudioArg::Ambient)
             .with_controller(cli.control.is_some());
+        audio.restore_device(&ui_state.audio);
         audio.apply_pref(&ui_state.audio);
         let health = vec![Health::Unknown; library.entries.len()];
         // A screenshot or a bench run is not the operator's session.
@@ -9301,6 +9302,7 @@ impl Running {
                 }
                 Action::ClearConsole => self.console.clear(),
                 Action::SelectAudioInput(choice) => {
+                    self.ui_state.audio.device = crate::audio::choice_key(&choice);
                     self.audio.select_device(choice);
                     // The new device has its own channels and delay.
                     self.audio.apply_pref(&self.ui_state.audio);

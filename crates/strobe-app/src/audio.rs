@@ -125,6 +125,18 @@ pub fn choice_key(choice: &DeviceChoice) -> String {
     }
 }
 
+/// The device a saved [`choice_key`] names. `None` for the default input,
+/// which is what a start opens anyway, and for a key that is not one.
+pub fn choice_from_key(key: &str) -> Option<DeviceChoice> {
+    match key {
+        "default-loopback" => Some(DeviceChoice::DefaultLoopback),
+        other => other
+            .strip_prefix("id:")
+            .filter(|id| !id.is_empty())
+            .map(|id| DeviceChoice::ById(id.to_string())),
+    }
+}
+
 /// Notices that capture stopped working, once per failure (P-18): the
 /// device went away or its stream broke, so the list of devices is read
 /// again for the operator to pick another.
@@ -735,6 +747,15 @@ impl AudioInput {
     /// The device chosen.
     pub fn choice(&self) -> &DeviceChoice {
         &self.choice
+    }
+
+    /// Chooses the input the operator chose last time (D1203). At the
+    /// start only, before [`Self::apply_pref`]. A device that is not
+    /// plugged in is waited for like one that was lost (R-01).
+    pub fn restore_device(&mut self, pref: &crate::prefs::AudioPref) {
+        if let Some(choice) = choice_from_key(&pref.device) {
+            self.select_device(choice);
+        }
     }
 
     /// Puts back what was saved for the chosen device and the tempo source
@@ -1569,6 +1590,39 @@ mod tests {
             "id:x",
             "a device is filed by its id"
         );
+    }
+
+    #[test]
+    fn the_input_chosen_last_time_is_chosen_again_at_the_next_start() {
+        for choice in [
+            DeviceChoice::DefaultLoopback,
+            DeviceChoice::ById("{0.0.1.00000000}.{usb-interface}".to_string()),
+        ] {
+            assert_eq!(
+                choice_from_key(&choice_key(&choice)),
+                Some(choice.clone()),
+                "{choice:?} comes back from its key"
+            );
+            let pref = crate::prefs::AudioPref {
+                device: choice_key(&choice),
+                ..Default::default()
+            };
+            let mut input = AudioInput::new(false);
+            input.restore_device(&pref);
+            assert_eq!(input.choice(), &choice, "and is the input again");
+        }
+        let mut input = AudioInput::new(false);
+        for key in ["", "default-input", "id:", "nonsense"] {
+            input.restore_device(&crate::prefs::AudioPref {
+                device: key.to_string(),
+                ..Default::default()
+            });
+            assert_eq!(
+                input.choice(),
+                &DeviceChoice::DefaultInput,
+                "`{key}` leaves the default input"
+            );
+        }
     }
 
     #[test]

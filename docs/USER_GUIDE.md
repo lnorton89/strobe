@@ -256,7 +256,9 @@ until you change it, it follows Windows' *Show animations in Windows*.
 
 Scenes react to sound through the default **recording** device.
 
-- **Settings > Audio** chooses the device. If none can be opened, Strobe
+- **Settings > Audio** chooses the device, and the choice is kept for the
+  next start. A chosen device that is not plugged in is waited for; pick
+  another, or the default, to stop waiting. If none can be opened, Strobe
   uses a built-in 120 BPM pattern so scenes still move, and the title bar
   says *Synthetic audio*.
 - **Windows privacy:** if the live device never appears, check

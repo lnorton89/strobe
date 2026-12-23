@@ -391,6 +391,9 @@ pub struct AudioPref {
     pub tempo_source: String,
     /// [`strobe_audio::TempoReading::key`]; empty is automatic (P-25).
     pub tempo_reading: String,
+    /// The input chosen in Settings, by [`crate::audio::choice_key`]; empty
+    /// is the default input. Opened again at the next start (D1203).
+    pub device: String,
     /// Per device, by [`crate::audio::choice_key`].
     pub devices: BTreeMap<String, DevicePref>,
 }
