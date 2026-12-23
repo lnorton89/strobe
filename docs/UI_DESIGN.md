@@ -323,7 +323,11 @@ the label inside on the left and the value on the right.
 - click to type an exact value;
 - middle-click reset;
 - double-click reset;
-- context menu: Reset, Pin as a macro.
+- context menu: Reset, React to the music, Pin as a macro, Map to MIDI or OSC;
+  the Menu key or Shift+F10 opens it on the focused row (D1224);
+- while it reacts, a second line and a lighter fill at the live value, the
+  source's name as a button on the row, and its settings in an editor under
+  the row, never in a popup over it (D1224).
 
 Reset and Shift keep Synesthesia's conventions; a click no longer sets the
 value where it lands (D511). Heights follow the density: 24 or 20 points

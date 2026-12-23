@@ -705,10 +705,106 @@ fn popup_open(response: &Response) -> bool {
 /// the one it is opened (a secondary click) and those it is open. egui
 /// builds the popup, its style on the heap among it, on every frame it is
 /// asked, open or not, and every row and card asks (D800).
+///
+/// The Menu key, or Shift+F10, opens it too while `response` or a widget
+/// drawn on it has the keyboard (D1224).
 pub fn context_menu(response: &Response, add: impl FnOnce(&mut Ui)) {
-    if response.secondary_clicked() || popup_open(response) {
-        response.context_menu(add);
+    menu_on(response, response.interact_rect, false, add);
+}
+
+/// [`context_menu`] for a row with other widgets on it or beside it: the
+/// keyboard may be on any of them, and a right click on any of them is one on
+/// the row. `area` holds them all, as far as they are in sight.
+pub fn context_menu_over(response: &Response, area: Rect, add: impl FnOnce(&mut Ui)) {
+    let ctx = &response.ctx;
+    let on = ctx
+        .input(|input| {
+            let pointer = &input.pointer;
+            pointer
+                .secondary_clicked()
+                .then(|| pointer.interact_pos())
+                .flatten()
+        })
+        .is_some_and(|at| area.contains(at) && ctx.layer_id_at(at) == Some(response.layer_id));
+    menu_on(response, area, on, add);
+}
+
+/// The menu of `response`, whose keyboard stops are in `area`; `on` says a
+/// right click was on one of them.
+fn menu_on(response: &Response, area: Rect, on: bool, add: impl FnOnce(&mut Ui)) {
+    let ctx = &response.ctx;
+    let id = egui::Popup::default_response_id(response);
+    // Where the keyboard was when a key opened the menu, to give it back.
+    let from_id = id.with("opened-from");
+    if response.secondary_clicked() || on {
+        ctx.data_mut(|data| data.remove::<egui::Id>(from_id));
+        // `Response::context_menu`, opened by the click on `on` as well.
+        egui::Popup::context_menu(response)
+            .open_memory(Some(egui::SetOpenCommand::Bool(true)))
+            .show(add);
+        return;
     }
+    if menu_key(ctx)
+        && let Some(focused) = focused_in(response, area)
+    {
+        egui::Popup::open_id(ctx, id);
+        ctx.data_mut(|data| {
+            data.insert_temp(from_id, focused);
+            data.insert_temp(first_item_id(), true);
+        });
+    }
+    if !egui::Popup::is_id_open(ctx, id) {
+        return;
+    }
+    let from = ctx.data(|data| data.get_temp::<egui::Id>(from_id));
+    let Some(from) = from else {
+        response.context_menu(add);
+        return;
+    };
+    // Under the row, not at a pointer that may be anywhere.
+    egui::Popup::context_menu(response)
+        .anchor(response.rect)
+        .show(add);
+    if !egui::Popup::is_id_open(ctx, id) {
+        ctx.data_mut(|data| data.remove::<egui::Id>(from_id));
+        ctx.memory_mut(|memory| memory.request_focus(from));
+    }
+}
+
+/// Whether the key that asks for a context menu was pressed this frame.
+fn menu_key(ctx: &egui::Context) -> bool {
+    ctx.input(|input| {
+        input.key_pressed(egui::Key::Menu)
+            || (input.modifiers.shift && input.key_pressed(egui::Key::F10))
+    })
+}
+
+/// The widget with the keyboard, if it is `response` or drawn on `area` in
+/// the same layer.
+fn focused_in(response: &Response, area: Rect) -> Option<egui::Id> {
+    let focused = response.ctx.memory(|memory| memory.focused())?;
+    if focused == response.id {
+        return Some(focused);
+    }
+    let there = response.ctx.read_response(focused)?;
+    (there.layer_id == response.layer_id && area.expand(1.0).contains_rect(there.interact_rect))
+        .then_some(focused)
+}
+
+/// Set while a menu a key has just opened waits to give its first item the
+/// keyboard.
+fn first_item_id() -> egui::Id {
+    egui::Id::unique("menu-first-item")
+}
+
+/// Whether the menu being drawn was opened from the keyboard, so that what
+/// it opens should take the keyboard too.
+pub fn menu_by_key(response: &Response) -> bool {
+    let id = egui::Popup::default_response_id(response).with("opened-from");
+    response
+        .ctx
+        .data(|data| data.get_temp::<egui::Id>(id))
+        .is_some()
 }
 
 /// `egui::Popup::menu(button).show(add)`, built only on the frames it can
@@ -727,7 +823,18 @@ pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, enabled: bool) ->
     if let Some(icon) = icon {
         item = item.leading_icon(super::m3::symbol(icon).0);
     }
-    ui.add(item)
+    let response = ui.add(item);
+    if enabled
+        && ui
+            .ctx()
+            .data(|data| data.get_temp::<bool>(first_item_id()))
+            .is_some()
+    {
+        ui.ctx()
+            .data_mut(|data| data.remove::<bool>(first_item_id()));
+        response.request_focus();
+    }
+    response
 }
 
 /// A dropdown (M3's outlined select) choosing `current` from `options`,

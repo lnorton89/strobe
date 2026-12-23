@@ -90,6 +90,7 @@ and `scenes/` this way.
 | `perf` | GPU timer ring and adaptive resolution. |
 | `recovery`, `fault` | The context-loss policy (a pure state machine) and `STROBE_FAULT` injection. |
 | `ui` | The control window: a shell, panes and widgets as a function of a `Model` that returns `Action`s (D120, D130-D138). |
+| `react` | Hands each scene's reacting controls the bands, the beat grid and the counts of drops, breakdowns and songs, as `strobe-scene`'s `Signals` (D1220). `ui::reactions` is the editor under a control's row (D1224). |
 | `workspace`, `prefs`, `commands` | The pane model and how it fits a window, the saved UI preferences (`ui.toml`), and the keyboard command table with its focus rule. Pure. |
 | `editor` | The Editor's documents: a scene's source files as tabs, unsaved state, atomic saves, backups in the data directory, error locations and the GLSL highlighter (D204). No egui. |
 | `commands`, `command_palette` | The command table and focus rule, and what the Ctrl+K palette lists, how it ranks a query, and why an entry is unavailable. No egui. |
@@ -280,6 +281,8 @@ Open work for this crate is tracked in
 [`IMPLEMENTATION_BACKLOG.md`](../../docs/IMPLEMENTATION_BACKLOG.md) under the
 IDs given here; a gap with no ID is by design, with its decision named.
 
+- Reactions are set in this window only; the remotes show the operator's value
+  and no movement, and a cue brings reactions through its preset (backlog U-35).
 - The control window is Synesthesia's layout (D281-D285) with every pane
   rebuilt on one form grammar after a screenshot review (D464-D484,
   [`UI_REVIEW.md`](../../docs/UI_REVIEW.md)): the Playlist workspace with its

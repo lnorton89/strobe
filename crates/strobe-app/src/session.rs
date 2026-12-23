@@ -86,7 +86,7 @@ use strobe_gfx::{
 };
 use strobe_scene::assemble::ExtraType;
 use strobe_scene::control::def::Values;
-use strobe_scene::control::{ControlBank, ControlKind};
+use strobe_scene::control::{ControlBank, ControlKind, Reaction, Signals};
 use strobe_scene::preset::{self, Preset};
 use strobe_scene::transition::Transitions;
 use strobe_scene::{SceneError, SceneFolder};
@@ -172,6 +172,27 @@ pub struct Targets {
     pub(crate) scene: Vec<(usize, Values)>,
     /// The meta controls.
     pub(crate) meta: Vec<(usize, Values)>,
+    /// What the scene's controls react to (D1222); `None` in one saved
+    /// before reactions, which leaves the scene's own alone.
+    pub(crate) reactions: Option<Vec<(usize, Reaction)>>,
+    /// The same for the meta controls.
+    pub(crate) meta_reactions: Option<Vec<(usize, Reaction)>>,
+}
+
+/// Makes `bank` react as `saved` says, and to nothing else.
+fn restore_reactions(bank: &mut ControlBank, saved: Option<&[(usize, Reaction)]>) {
+    let Some(saved) = saved else { return };
+    bank.clear_reactions();
+    for (index, reaction) in saved {
+        bank.set_reaction(*index, *reaction);
+    }
+}
+
+/// Every reaction in `bank`, by control index.
+fn reactions_of(bank: &ControlBank) -> Vec<(usize, Reaction)> {
+    bank.reactions()
+        .map(|(index, reaction)| (index, *reaction))
+        .collect()
 }
 
 /// Every control's target in `bank`, by index; bangs hold no value.
@@ -471,6 +492,8 @@ pub struct Session {
     /// values it began with ([`Session::advance_slices`]).
     sliced: Option<Mouse>,
     sliced_audio: Vec<f32>,
+    /// Where the sound's values that reactions follow sit in a frame.
+    signals: crate::react::SignalReader,
 }
 
 /// What a Shadertoy import needs to turn the pointer and its controls into
@@ -679,6 +702,7 @@ impl Session {
             import_mouse: None,
             sliced: None,
             sliced_audio: Vec::new(),
+            signals: crate::react::SignalReader::new(),
         };
         session.import_mouse = session
             .controls
@@ -821,6 +845,7 @@ impl Session {
         for index in 0..self.controls.defs().len() {
             self.controls.set_default(index);
         }
+        self.controls.clear_reactions();
         self.apply_startup_preset();
         self.active_preset = None;
     }
@@ -999,12 +1024,14 @@ impl Session {
 
     /// The targets (what the operator last asked for) of the scene's
     /// controls and of the meta controls, for carrying across a rebuilt GL
-    /// context. The meta ones matter most: a master faded to 0 must not come
+    /// context, with what each reacts to. The meta ones matter most: a master faded to 0 must not come
     /// back at full brightness (D313). Bangs hold no value.
     pub fn control_targets(&self) -> Targets {
         Targets {
             scene: targets_of(&self.controls),
             meta: targets_of(&self.meta),
+            reactions: Some(reactions_of(&self.controls)),
+            meta_reactions: Some(reactions_of(&self.meta)),
         }
     }
 
@@ -1016,6 +1043,8 @@ impl Session {
         for (index, values) in &targets.meta {
             self.meta.set(*index, None, values);
         }
+        restore_reactions(&mut self.controls, targets.reactions.as_deref());
+        restore_reactions(&mut self.meta, targets.meta_reactions.as_deref());
     }
 
     /// What the controls panel shows and edits, borrowed together (the
@@ -1085,8 +1114,9 @@ impl Session {
     ) {
         self.sliced = None;
         self.time.advance(dt);
+        let moments = audio.moments();
         let audio = audio.frame_at(self.time.seconds());
-        let mouse = self.step_frame(dt, audio, mouse, date);
+        let mouse = self.step_frame(dt, audio, moments, mouse, date);
         self.send_sound(audio);
         let inputs = FrameInputs {
             time: self.time.seconds(),
@@ -1120,8 +1150,9 @@ impl Session {
     ) -> bool {
         if !self.player.mid_frame() || self.sliced.is_none() {
             self.time.advance(dt);
+            let moments = audio.moments();
             let audio = audio.frame_at(self.time.seconds());
-            let mouse = self.step_frame(dt, audio, mouse, date);
+            let mouse = self.step_frame(dt, audio, moments, mouse, date);
             self.send_sound(audio);
             // Kept: the sound has moved on when the frame's last slice is
             // drawn.
@@ -1164,8 +1195,9 @@ impl Session {
     /// the next frame drawn is the one it would have been (D1177).
     pub fn skip_frame(&mut self, dt: f32, audio: &mut AudioInput) {
         self.time.advance(dt);
+        let moments = audio.moments();
         let audio = audio.frame_at(self.time.seconds());
-        self.step_frame(dt, audio, Mouse::default(), [0.0; 4]);
+        self.step_frame(dt, audio, moments, Mouse::default(), [0.0; 4]);
         self.frame += 1;
     }
 
@@ -1186,6 +1218,7 @@ impl Session {
         &mut self,
         dt: f32,
         audio: &strobe_audio::AudioFrame,
+        moments: crate::react::Moments,
         mouse: Mouse,
         date: [f32; 4],
     ) -> Mouse {
@@ -1209,20 +1242,27 @@ impl Session {
             );
             self.player.set_script_uniforms(run.values());
         }
+        // What the controls that react hear (D1220); with none, nothing is
+        // read.
+        let signals = if self.controls.reacts() || self.meta.reacts() {
+            self.signals.read(audio, moments)
+        } else {
+            Signals::SILENT
+        };
         // A Shadertoy import's speed controls run at its clock's rate, so a
         // generated one follows st_speed as iTime does (D246); any other
         // scene ticks at 1. An exact-name lookup: no allocation a frame.
         let bass = audio.scalar("syn_BassLevel").unwrap_or(0.0);
         match strobe_shadertoy::convert::clock_rate(&self.controls, bass) {
             Some(rate) => {
-                self.controls.tick_at(dt, rate);
+                self.controls.tick_with(dt, rate, &signals);
                 // An import's iTime, summed here in f64 (D701, I-08).
                 let itime = self.import_clock.step(time, dt, rate);
                 self.player.set_import_clock(Some(itime as f32));
             }
-            None => self.controls.tick(dt),
+            None => self.controls.tick_with(dt, 1.0, &signals),
         }
-        self.meta.tick(dt);
+        self.meta.tick_with(dt, 1.0, &signals);
         // Two meta controls act on the scene rather than the pixels: the
         // Transition button fires its song transitions (D489), and Fit or
         // Fill reaches `_ratioFix` (D578). Reading them allocates nothing.

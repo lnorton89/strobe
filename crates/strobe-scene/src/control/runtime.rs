@@ -3,7 +3,7 @@
 // Description:  Per-frame control state: targets set by the UI, MIDI or a
 //               script, and the outputs smoothing, speed and bangs produce.
 //
-// Dependencies: crate::control::{def, kind}, crate::names
+// Dependencies: crate::control::{def, kind, react}, crate::names
 // ============================================================================
 
 //! The control runtime.
@@ -32,6 +32,10 @@
 //!   to `MAX` on the frame that takes a press and decays at the smoothing
 //!   step after (D702); `bang counter` adds one per press.
 //!
+//! A control can also have a *reaction* ([`super::react`], D1219): a push
+//! from the music or an LFO, worked out each tick and added on the way to
+//! the shader. The target never holds it.
+//!
 //! Nothing here allocates per frame; [`ControlBank::tick`] walks two
 //! fixed-size vectors, and a write ([`ControlBank::set`] and its
 //! normalised and gliding forms) works in ranges and fixed arrays, so a
@@ -39,6 +43,7 @@
 
 use crate::control::def::{ControlDef, MAX_DIMENSIONS, Values};
 use crate::control::kind::{Bang, ControlKind, Mode};
+use crate::control::react::{Push, Reaction, Signals, Slot};
 use crate::error::SceneError;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -66,6 +71,23 @@ struct State {
     glide: Option<f32>,
 }
 
+/// What a control's reaction asks of one [`step`].
+#[derive(Debug, Clone, Copy)]
+struct Aim {
+    /// A `speed` control's rate and a dropdown's option, pushed; for
+    /// everything else the operator's target.
+    target: Values,
+    /// A `traveler`'s rate for this step, already eased and pushed.
+    rate: Option<Values>,
+}
+
+/// The reactions of a bank that has any.
+#[derive(Debug, Clone)]
+struct Reactions {
+    /// By control index, as long as the bank's definitions.
+    slots: Vec<Option<Slot>>,
+}
+
 /// A control's value as the shader sees it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UniformValue {
@@ -88,6 +110,12 @@ pub struct ControlBank {
     states: Vec<State>,
     by_name: HashMap<String, usize>,
     by_exact: HashMap<String, usize>,
+    /// What moves controls by itself; `None` while nothing does, so a bank
+    /// without reactions ticks exactly as it did before they existed
+    /// (D1219).
+    reactions: Option<Box<Reactions>>,
+    /// Controls nothing but the operator may move ([`Self::keep_still`]).
+    still: Vec<usize>,
 }
 
 impl ControlBank {
@@ -117,7 +145,112 @@ impl ControlBank {
             states,
             by_name,
             by_exact,
+            reactions: None,
+            still: Vec::new(),
         })
+    }
+
+    /// Refuses control `name` a reaction, whoever asks: the meta bank's
+    /// master is the operator's fader alone (D1222).
+    pub fn keep_still(&mut self, name: &str) {
+        if let Some(&index) = self.by_exact.get(name) {
+            self.clear_reaction(index);
+            self.still.push(index);
+        }
+    }
+
+    /// Whether control `index` may be given a reaction.
+    pub fn can_react(&self, index: usize) -> bool {
+        index < self.states.len() && !self.still.contains(&index)
+    }
+
+    /// What moves control `index` by itself, if anything does.
+    pub fn reaction(&self, index: usize) -> Option<&Reaction> {
+        self.slot(index).map(|slot| &slot.reaction)
+    }
+
+    /// Whether anything in the bank reacts.
+    pub fn reacts(&self) -> bool {
+        self.reactions.is_some()
+    }
+
+    /// Every control that reacts, by index.
+    pub fn reactions(&self) -> impl Iterator<Item = (usize, &Reaction)> {
+        self.reactions
+            .iter()
+            .flat_map(|reactions| reactions.slots.iter().enumerate())
+            .filter_map(|(index, slot)| slot.as_ref().map(|slot| (index, &slot.reaction)))
+    }
+
+    /// Makes control `index` react, or changes how it does. The numbers are
+    /// put into their ranges. The control's target is not touched. A
+    /// control that is kept still ([`Self::can_react`]) stays so.
+    pub fn set_reaction(&mut self, index: usize, reaction: Reaction) {
+        if !self.can_react(index) {
+            return;
+        }
+        let Some(state) = self.states.get(index) else {
+            return;
+        };
+        let (output, target) = (state.output, state.target);
+        let count = self.states.len();
+        let reactions = self.reactions.get_or_insert_with(|| {
+            Box::new(Reactions {
+                slots: vec![None; count],
+            })
+        });
+        if let Some(slot) = reactions.slots.get_mut(index) {
+            match slot {
+                Some(slot) => slot.retune(reaction),
+                None => *slot = Some(Slot::new(reaction, output, target)),
+            }
+        }
+    }
+
+    /// Stops control `index` reacting: from here on its output is its own
+    /// again. Returns what it was doing.
+    pub fn clear_reaction(&mut self, index: usize) -> Option<Reaction> {
+        let reactions = self.reactions.as_deref_mut()?;
+        let gone = reactions.slots.get_mut(index)?.take()?;
+        if reactions.slots.iter().all(Option::is_none) {
+            self.reactions = None;
+        }
+        Some(gone.reaction)
+    }
+
+    /// Stops every reaction in the bank.
+    pub fn clear_reactions(&mut self) {
+        self.reactions = None;
+    }
+
+    /// Plays control `index`'s event reaction once on the next tick, so a
+    /// person sees what a drop will do without waiting for one.
+    pub fn try_reaction(&mut self, index: usize) {
+        if let Some(Some(slot)) = self
+            .reactions
+            .as_deref_mut()
+            .and_then(|reactions| reactions.slots.get_mut(index))
+        {
+            slot.try_now();
+        }
+    }
+
+    /// Where control `index`'s reaction has it now, in the units it is set
+    /// in (a `speed` control's rate, a dropdown's option), beside
+    /// [`Self::target`], where the operator has it. `None` when nothing
+    /// moves it.
+    pub fn live(&self, index: usize) -> Option<&Values> {
+        self.slot(index).map(|slot| &slot.shown)
+    }
+
+    /// How far along control `index`'s reaction is, `0..1` (`-1..1` for an
+    /// LFO that swings both ways), before its amount.
+    pub fn reaction_value(&self, index: usize) -> Option<f32> {
+        self.slot(index).map(Slot::value)
+    }
+
+    fn slot(&self, index: usize) -> Option<&Slot> {
+        self.reactions.as_deref()?.slots.get(index)?.as_ref()
     }
 
     /// Lets [`Self::find`] reach the control called `target` by `alias`
@@ -170,9 +303,13 @@ impl ControlBank {
         self.states.get(index).map_or(0, |state| state.presses)
     }
 
-    /// The output of control `index` (what the shader sees).
+    /// The output of control `index` (what the shader sees), its reaction
+    /// included.
     pub fn output(&self, index: usize) -> Option<&Values> {
-        self.states.get(index).map(|state| &state.output)
+        match self.slot(index) {
+            Some(slot) => Some(&slot.output),
+            None => self.states.get(index).map(|state| &state.output),
+        }
     }
 
     /// Sets control `index`'s target in raw units, clamped into range.
@@ -316,7 +453,7 @@ impl ControlBank {
         self.set_normalized(index, None, &positions[..dims]);
     }
 
-    /// Returns control `index` to its default.
+    /// Returns control `index` to its default. What it reacts to stays.
     pub fn reset(&mut self, index: usize) {
         if let (Some(def), Some(state)) = (self.defs.get(index), self.states.get_mut(index)) {
             *state = initial_state(def);
@@ -326,27 +463,48 @@ impl ControlBank {
     /// Takes `from`'s state (target and output, so nothing re-smooths) for
     /// every control still at its default target here that `from` has with
     /// an identical definition. A control already moved here keeps its
-    /// value. Returns how many were taken.
+    /// value, and so does one that reacts here; a control that is taken
+    /// brings its reaction, still running (D1222). Returns how many were
+    /// taken.
     ///
     /// This is the meta hand-over (D207): a scene going live keeps the
     /// output-wide settings the operator had, except what its own preset,
     /// cue or script set. Called once per scene change, never per frame.
     pub fn carry_unchanged_from(&mut self, from: &ControlBank) -> usize {
         let mut taken = 0;
-        for (def, state) in self.defs.iter().zip(self.states.iter_mut()) {
-            if state.target != initial_state(def).target {
+        let mut bring: Vec<(usize, Slot)> = Vec::new();
+        for (index, (def, state)) in self.defs.iter().zip(self.states.iter_mut()).enumerate() {
+            let reacts = self
+                .reactions
+                .as_deref()
+                .is_some_and(|mine| matches!(mine.slots.get(index), Some(Some(_))));
+            if reacts || state.target != initial_state(def).target {
                 continue;
             }
             let theirs = from
                 .by_exact
                 .get(&def.name)
                 .filter(|&&i| from.defs.get(i) == Some(def))
-                .and_then(|&i| from.states.get(i));
-            if let Some(theirs) = theirs
-                && theirs != state
-            {
+                .and_then(|&i| Some((from.states.get(i)?, from.slot(i))));
+            let Some((theirs, slot)) = theirs else {
+                continue;
+            };
+            if theirs != state || slot.is_some() {
                 *state = theirs.clone();
                 taken += 1;
+            }
+            if let Some(slot) = slot {
+                bring.push((index, slot.clone()));
+            }
+        }
+        for (index, slot) in bring {
+            self.set_reaction(index, slot.reaction);
+            if let Some(mine) = self
+                .reactions
+                .as_deref_mut()
+                .and_then(|reactions| reactions.slots.get_mut(index))
+            {
+                *mine = Some(slot);
             }
         }
         taken
@@ -363,16 +521,37 @@ impl ControlBank {
     /// replaced an `iTime * k` term keeps following `st_speed` and
     /// `st_audio_time` as `iTime` does; everything else passes 1. Smoothing
     /// and glides stay on real time. A rate that is not a finite number
-    /// counts as 1, and a negative one as 0.
+    /// counts as 1, and a negative one as 0. Reactions hear silence.
     pub fn tick_at(&mut self, dt: f32, rate: f32) {
+        self.tick_with(dt, rate, &Signals::SILENT);
+    }
+
+    /// [`Self::tick_at`], with the music `signals` holds for the controls
+    /// that react to it (D1219). With nothing reacting the signals are not
+    /// read.
+    pub fn tick_with(&mut self, dt: f32, rate: f32, signals: &Signals) {
         let dt = if dt.is_finite() {
             dt.clamp(0.0, 1.0)
         } else {
             0.0
         };
         let rate = if rate.is_finite() { rate.max(0.0) } else { 1.0 };
-        for (def, state) in self.defs.iter().zip(self.states.iter_mut()) {
-            step(def, state, dt, rate);
+        let controls = self.defs.iter().zip(self.states.iter_mut());
+        let Some(reactions) = self.reactions.as_deref_mut() else {
+            for (def, state) in controls {
+                step(def, state, dt, rate, None);
+            }
+            return;
+        };
+        for (index, ((def, state), slot)) in controls.zip(&mut reactions.slots).enumerate() {
+            let Some(slot) = slot else {
+                step(def, state, dt, rate, None);
+                continue;
+            };
+            let push = slot.step(dt, signals, index as u32);
+            let aim = aim(def, state, dt, slot, push);
+            step(def, state, dt, rate, Some(&aim));
+            slot.settle(def, &state.output, &state.target, push);
         }
     }
 
@@ -381,8 +560,9 @@ impl ControlBank {
         self.defs
             .iter()
             .zip(self.states.iter())
-            .map(|(def, state)| {
-                let [a, b, c] = state.output;
+            .enumerate()
+            .map(|(index, (def, state))| {
+                let [a, b, c] = self.slot(index).map_or(state.output, |slot| slot.output);
                 let value = match def.dims() {
                     2 => UniformValue::Vec2([a, b]),
                     3 => UniformValue::Vec3([a, b, c]),
@@ -433,8 +613,65 @@ fn alpha(params: f32, dt: f32) -> f32 {
     1.0 - (1.0 - params.clamp(0.0, 1.0)).powf(dt * 60.0)
 }
 
-/// Advances one control by `dt`.
-fn step(def: &ControlDef, state: &mut State, dt: f32, rate: f32) {
+impl Aim {
+    /// The operator's target, pushed by nothing.
+    fn own(state: &State) -> Self {
+        Self {
+            target: state.target,
+            rate: None,
+        }
+    }
+}
+
+/// What `slot`'s `push` makes of a control that is pushed on the way in: a
+/// rate that is added up, an option, a press (D1221). Every other kind is
+/// pushed on the way out, after its smoothing ([`Slot::settle`]).
+fn aim(def: &ControlDef, state: &mut State, dt: f32, slot: &mut Slot, push: Push) -> Aim {
+    let mut aim = Aim::own(state);
+    match def.kind {
+        ControlKind::Slider(Mode::Speed)
+        | ControlKind::Knob(Mode::Speed)
+        | ControlKind::Xy(Mode::Speed) => aim.target = slot.rate(def, &state.target, push),
+        ControlKind::Slider(Mode::Traveler)
+        | ControlKind::Knob(Mode::Traveler)
+        | ControlKind::Xy(Mode::Traveler) => {
+            // Its rate eases, so the push goes on the eased rate: put on
+            // the target, a quick attack would be eased away.
+            ease_rate(def, state, dt);
+            aim.rate = Some(slot.rate(def, &state.rate, push));
+        }
+        ControlKind::Dropdown { .. } => {
+            aim.target[0] = slot.option(def, state.target[0], push);
+        }
+        ControlKind::Bang(_) => {
+            if slot.pressed(push) {
+                state.presses = state.presses.saturating_add(1);
+            }
+        }
+        ControlKind::Slider(Mode::Plain | Mode::Smooth)
+        | ControlKind::Knob(Mode::Plain | Mode::Smooth)
+        | ControlKind::Xy(Mode::Plain | Mode::Smooth)
+        | ControlKind::Toggle { .. }
+        | ControlKind::Color { .. } => {}
+    }
+    aim
+}
+
+/// Eases a `traveler`'s rate toward its target by one step.
+fn ease_rate(def: &ControlDef, state: &mut State, dt: f32) {
+    let a = alpha(def.params, dt);
+    for i in 0..def.dims() {
+        state.rate[i] += (state.target[i] - state.rate[i]) * a;
+    }
+}
+
+/// Advances one control by `dt`, moved by a reaction when it has an `aim`.
+///
+/// Inlined into the loop with no reactions in it, which then costs what it
+/// did before there were any (`examples/reactions-cost.rs`): left to itself
+/// the compiler shares one copy and the loop takes two thirds longer.
+#[inline(always)]
+fn step(def: &ControlDef, state: &mut State, dt: f32, rate: f32, aim: Option<&Aim>) {
     let dims = def.dims();
     if let Some(seconds) = state.glide {
         // A macro's glide (D227): exponential, frame-rate independent, and
@@ -472,22 +709,29 @@ fn step(def: &ControlDef, state: &mut State, dt: f32, rate: f32) {
         ControlKind::Slider(Mode::Speed)
         | ControlKind::Knob(Mode::Speed)
         | ControlKind::Xy(Mode::Speed) => {
-            for i in 0..dims {
-                state.integral[i] += f64::from(state.target[i]) * f64::from(dt) * f64::from(rate);
+            let target = aim.map_or(state.target, |aim| aim.target);
+            for (i, target) in target.iter().enumerate().take(dims) {
+                state.integral[i] += f64::from(*target) * f64::from(dt) * f64::from(rate);
                 state.output[i] = state.integral[i] as f32;
             }
         }
         ControlKind::Slider(Mode::Traveler)
         | ControlKind::Knob(Mode::Traveler)
         | ControlKind::Xy(Mode::Traveler) => {
-            ease(&mut state.rate, &state.target);
-            for i in 0..dims {
-                state.integral[i] += f64::from(state.rate[i]) * f64::from(dt);
+            let rate = match aim.and_then(|aim| aim.rate) {
+                Some(rate) => rate,
+                None => {
+                    ease_rate(def, state, dt);
+                    state.rate
+                }
+            };
+            for (i, rate) in rate.iter().enumerate().take(dims) {
+                state.integral[i] += f64::from(*rate) * f64::from(dt);
                 state.output[i] = state.integral[i] as f32;
             }
         }
         ControlKind::Dropdown { smooth } => {
-            let value = dropdown_value(def, state.target[0]);
+            let value = dropdown_value(def, aim.map_or(state.target[0], |aim| aim.target[0]));
             if smooth {
                 state.output[0] += (value - state.output[0]) * a;
             } else {

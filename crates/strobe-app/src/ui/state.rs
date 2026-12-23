@@ -620,7 +620,10 @@ pub struct UiState {
     pub control_undo: super::control_undo::ControlUndo,
     /// The count of changed controls and the words for it, rebuilt when the
     /// count moves (U-20). Not saved.
-    pub control_changed: (Option<usize>, String),
+    pub control_changed: (Option<(usize, usize)>, String),
+    /// Which control's reaction is being set, under its row (D1224). Not
+    /// saved.
+    pub reacting: Option<super::reactions::Editing>,
     /// The controls as the active preset left them, for its "modified" dot
     /// and Revert (U-20, D968): the preset's name and the state. Set when a
     /// preset is recalled or saved, dropped with the scene. Not saved.
@@ -801,6 +804,7 @@ impl UiState {
             focus_control_filter: false,
             control_undo: super::control_undo::ControlUndo::default(),
             control_changed: (None, String::new()),
+            reacting: None,
             preset_baseline: None,
             last_scene: prefs.last_scene.clone(),
             asking: None,

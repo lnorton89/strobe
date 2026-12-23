@@ -665,6 +665,7 @@ fn control_body(
                 .copied()
                 .unwrap_or(value);
             let (output, unit) = bar_output(def.kind, eased);
+            let live = bank.live(index).and_then(|live| live.get(c)).copied();
             let name = super::cache::display_name(&def.name);
             // The card's header says what the macro is; the bar is the value
             // and its gestures, as a row's (D862).
@@ -673,7 +674,8 @@ fn control_body(
                 min,
                 max,
                 default,
-                output,
+                output: output.filter(|_| live.is_none()),
+                live,
                 unit,
                 tag: None,
                 mark: None,
@@ -685,6 +687,7 @@ fn control_body(
                     .max(BAR_LEAST),
                 places: None,
                 bare: false,
+                square: false,
             };
             // As a row's: the bank's definitions are in the identity, so a
             // number being typed does not outlive a scene change (D858).

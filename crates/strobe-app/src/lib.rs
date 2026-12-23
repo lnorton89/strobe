@@ -21,6 +21,8 @@
 //!   name, and listing each kind off the frame thread; [`share_input`] is
 //!   the Spout and NDI capture backends.
 //! - [`session`]: the one active scene and the render-scale arithmetic.
+//! - [`react`]: what the music says to the controls that react to it
+//!   (D1220).
 //! - [`song`]: hearing a new song once a frame (or the operator saying so),
 //!   for a scene's transitions and a playlist's `audio-song` cues (D489).
 //! - [`ui`]: the control window's panels (Contextual Perform, D120), as a
@@ -117,6 +119,7 @@ pub mod prefs;
 pub mod prerender;
 mod preset_writer;
 pub mod projectors;
+pub mod react;
 pub mod recovery;
 pub mod remote;
 pub mod remote_controls;

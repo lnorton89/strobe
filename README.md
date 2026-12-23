@@ -155,7 +155,8 @@ loop starts itself at 09:00.
 Every control type in the format is there: sliders, knobs, colours, toggles, XY
 pads, buttons and counters, with smoothing, speed and bangs. Click to type a
 number, double-click to reset, right-click a name to pin it as a **macro** on the
-strip at the bottom. Under the scene's own controls are the **output controls**
+strip at the bottom, or to make it **react** to the music: to a band, a beat, a
+drop or an LFO, with attack, release and amount. Under the scene's own controls are the **output controls**
 (master, colour, mirrors, Limit Colors), which carry from scene to scene. Presets
 save a look under a name; eight **fav slots** recall a scene with its look.
 

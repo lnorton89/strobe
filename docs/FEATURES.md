@@ -51,6 +51,8 @@ worker process, so the show keeps playing.
   scenes, and the show resumes after a crash.
 
 **Takes show control** from hardware and other software.
+- **Any control reacts** to a band, a beat, a downbeat, a drop or an LFO: right-click
+  it, and set the attack, release and amount.
 - **MIDI and OSC in**, with learn, soft takeover and curves.
 - **OSC feedback out**, so TouchOSC or motorised faders follow the show.
 - **Performance Macros**, presets, and eight fav slots.

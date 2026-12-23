@@ -195,12 +195,14 @@ fn describe(kind: &ControlKind) -> &'static str {
     }
 }
 
-/// Returns every control to its default, at once (output and target), so a
+/// Returns every control to its default, at once (output and target), and
+/// stops what reacts, so a
 /// scene that plays a second time does not carry the last cue's settings.
 pub fn reset_controls(controls: &mut ControlBank) {
     for index in 0..controls.defs().len() {
         controls.reset(index);
     }
+    controls.clear_reactions();
 }
 
 /// Writes a cue's overrides into `controls` and returns one line per

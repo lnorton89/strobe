@@ -10790,7 +10790,9 @@ impl Running {
         self.audio.follow_midi_clock(self.remote.midi_clock_bpm());
         self.audio.sync_beat(self.remote.midi_clock_sync());
         self.audio.follow_midi_beat(self.remote.midi_clock_beat());
-        if self.song.step(heard_dt, &mut self.audio) {
+        let new_song = self.song.step(heard_dt, &mut self.audio);
+        self.audio.listen(heard_dt, new_song);
+        if new_song {
             if self.stack.show.is_some() {
                 self.run_show(Show::song_changed);
             } else if let Some(session) = self.stack.session.as_mut() {

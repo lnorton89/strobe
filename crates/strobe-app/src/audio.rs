@@ -248,6 +248,9 @@ pub struct AudioInput {
     /// The device that was last live: a capture that lost its device has
     /// already forgotten the name when the loss is reported (D1201).
     live_device: Option<String>,
+    /// The drops, breakdowns and new songs of the run, for the controls
+    /// that react to them (D1220).
+    ear: crate::react::Ear,
     /// Taps of the tempo so far, for the song watch ([`Self::taps`]).
     taps: u32,
     status: CaptureStatus,
@@ -412,6 +415,7 @@ impl AudioInput {
             reactivity: 1.0,
             speed: 1.0,
             meta_gain: [1.0, 1.0],
+            ear: crate::react::Ear::default(),
             pushed_gain: [1.0, 1.0],
             fail_watch: FailWatch::default(),
             channels: ChannelPick::All,
@@ -689,6 +693,21 @@ impl AudioInput {
         self.clock_offsets
             .get(GRID_CLOCK)
             .map_or(0.0, |offset| f64::from(*offset))
+    }
+
+    /// Listens to the frame last produced for what happens once in the
+    /// music, `dt` seconds after the last call. `new_song` is the song
+    /// watch's answer. Called once a frame.
+    pub fn listen(&mut self, dt: f32, new_song: bool) {
+        self.ear.hear(dt, self.frame.energy);
+        if new_song {
+            self.ear.new_song();
+        }
+    }
+
+    /// How many drops, breakdowns and new songs the run has heard.
+    pub fn moments(&self) -> crate::react::Moments {
+        self.ear.moments()
     }
 
     /// Replaces `self.frame` with the one from `delay` seconds ago, when a

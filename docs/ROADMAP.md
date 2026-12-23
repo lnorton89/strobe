@@ -45,6 +45,13 @@ which backend proved a claim.
 
 ### In flight
 
+- **Any control reacts (D1219 to D1224, 2026-12-23).** Right-click a control and
+  it moves with a band, an event (beat, downbeat, drop, breakdown, new song) or an LFO, with
+  attack, release and amount, round the value the operator set, which nothing
+  else ever sees move. Saved in presets. Forty reacting controls cost 0.8
+  microseconds a frame on the RX 580 desktop and none costs nothing. Verified there with
+  synthetic audio through the real window, and in both GL dialects on Mesa.
+  Left: a listen with real music, the remotes, a reaction per cue (U-35).
 - **Small open items (D1179 to D1181, 2026-12-22).** An anchored show that plays
   once starts again every day (P-28); an NDI sender goes black on its next frame
   and a slow one is no longer two of its own frames late (M-13); a scene's script
@@ -1122,8 +1129,8 @@ never per frame.
 - ~~the Inspector review panel and the app calling `generate` with its own
   context~~ (built: D202, D219); ~~the same review from the Import pane
   and renaming a control~~ (D246), and live previews;
-- accepting a suggested audio binding in the app, and binding a speed
-  control (it is an integrator, so it is data only in GLSL);
+- accepting a suggested audio binding in the app, now as a reaction, which a
+  speed control can have too (D1221, U-35);
 - ~~verifying on a real GPU and the T480~~ (Tasks 13 and 23); ~~trying
   community scenes~~ (GTX 1080 Ti desktop, T26 ran the owner's 65; its six findings are
   fixed in D259); ~~a re-run of T26 to confirm~~ (RX 580 desktop, 2026-12-19);

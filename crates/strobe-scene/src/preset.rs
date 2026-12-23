@@ -45,6 +45,21 @@
 //! rest of the preset still applies. A control the preset does not mention is
 //! left alone, which is what lets a hand-written preset hold two values.
 //!
+//! **What a control reacts to is part of the look** (D1222). `reactions`
+//! and `meta_reactions` hold it beside the values, by control name:
+//!
+//! ```json
+//! "reactions": { "speed": { "on": "band", "band": "bass", "follow": "hits",
+//!                           "attack": 0.01, "release": 0.25, "amount": 0.5 } }
+//! ```
+//!
+//! A preset says all there is about the controls it names, so one it names
+//! without a reaction stops reacting; that is every control of a preset
+//! saved here, and what a preset from before reactions says too. A bang has
+//! no value to be named by, so the `reactions` key speaks for all of them. An
+//! older Strobe skips both keys, and an entry this one cannot read is
+//! reported and leaves the control still.
+//!
 //! **Names are file names, so they are checked.** A preset name arrives from
 //! a text field, a playlist file and an OSC address, and becomes a path.
 //! [`valid_name`] allows letters, digits, space, `-`, `_` and `.` (not first),
@@ -56,8 +71,7 @@
 //! with that preset", recalled by a pad, a key or an OSC message. The app
 //! stores them in its show-control file.
 
-use crate::control::ControlBank;
-use crate::control::ControlKind;
+use crate::control::{ControlBank, ControlKind, Reaction};
 use crate::names::normalize;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -180,6 +194,24 @@ pub struct Preset {
     /// was chosen (D223).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<String>,
+    /// What moves scene controls by itself, by declared name; `None` in a
+    /// file from before reactions (D1222).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<BTreeMap<String, SavedReaction>>,
+    /// The same for the meta controls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta_reactions: Option<BTreeMap<String, SavedReaction>>,
+}
+
+/// One control's saved reaction. One that does not read is kept as it was
+/// written, so an odd entry costs that control's reaction and not the preset.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SavedReaction {
+    /// A reaction.
+    Known(Reaction),
+    /// Anything else: a hand edit, or a newer Strobe's.
+    Other(serde_json::Value),
 }
 
 impl Preset {
@@ -205,6 +237,8 @@ impl Preset {
                 BTreeMap::new()
             },
             media: None,
+            reactions: channels.scene.then(|| reactions_of(scene)),
+            meta_reactions: channels.meta.then(|| reactions_of(meta)),
         }
     }
 
@@ -252,9 +286,23 @@ impl Preset {
         let mut problems = Vec::new();
         if self.channels.scene {
             apply_values(&self.scene, scene, "", &mut problems);
+            apply_reactions(
+                self.reactions.as_ref(),
+                &self.scene,
+                scene,
+                "",
+                &mut problems,
+            );
         }
         if self.channels.meta {
             apply_values(&self.meta, meta, "meta ", &mut problems);
+            apply_reactions(
+                self.meta_reactions.as_ref(),
+                &self.meta,
+                meta,
+                "meta ",
+                &mut problems,
+            );
         }
         problems
     }
@@ -324,6 +372,64 @@ fn snapshot(bank: &ControlBank, skip: Option<&str>) -> BTreeMap<String, Value> {
         values.insert(def.name.clone(), value);
     }
     values
+}
+
+fn reactions_of(bank: &ControlBank) -> BTreeMap<String, SavedReaction> {
+    bank.reactions()
+        .filter_map(|(index, reaction)| {
+            let def = bank.defs().get(index)?;
+            Some((def.name.clone(), SavedReaction::Known(*reaction)))
+        })
+        .collect()
+}
+
+/// Gives `bank` the preset's reactions: those in `saved`, and none for any
+/// other control the preset speaks for (see the module docs).
+fn apply_reactions(
+    saved: Option<&BTreeMap<String, SavedReaction>>,
+    values: &BTreeMap<String, Value>,
+    bank: &mut ControlBank,
+    what: &str,
+    problems: &mut Vec<String>,
+) {
+    let named = values.keys().filter_map(|name| bank.find(name));
+    let bangs = bank
+        .defs()
+        .iter()
+        .enumerate()
+        .filter(|(_, def)| saved.is_some() && matches!(def.kind, ControlKind::Bang(_)))
+        .map(|(index, _)| index);
+    let quiet: Vec<usize> = named.chain(bangs).collect();
+    let mut wanted = BTreeMap::new();
+    for (name, saved) in saved.into_iter().flatten() {
+        let Some(index) = bank.find(name) else {
+            problems.push(format!(
+                "{what}control \"{name}\", which reacts, is not in this scene"
+            ));
+            continue;
+        };
+        if !bank.can_react(index) {
+            continue;
+        }
+        match saved {
+            SavedReaction::Known(reaction) => {
+                wanted.insert(index, *reaction);
+            }
+            SavedReaction::Other(_) => problems.push(format!(
+                "{what}control \"{name}\" has a reaction this version cannot read"
+            )),
+        }
+    }
+    for index in quiet {
+        if !wanted.contains_key(&index) {
+            bank.clear_reaction(index);
+        }
+    }
+    for (index, reaction) in wanted {
+        // From rest, as a cue starts: not where the last look had it.
+        bank.clear_reaction(index);
+        bank.set_reaction(index, reaction);
+    }
 }
 
 fn apply_values(
