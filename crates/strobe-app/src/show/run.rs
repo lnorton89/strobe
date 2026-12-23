@@ -68,9 +68,9 @@ use strobe_diag::failure::{self, Failure, Subsystem};
 use strobe_gfx::gl::Gl;
 use strobe_gfx::{Blend, Caps, Compositor, MediaRequest, Mouse};
 use strobe_playlist::{
-    AudioEventKind, BeatInfo, ClockConfig, ClockEvent, ClockState, Command, Placement, Playlist,
-    PlaylistClock, ResolvedCue, ResumePoint, SceneRef, SkipReason, Timeline, TimelineConfig,
-    TransitionKind,
+    AudioEventKind, BeatInfo, ClockConfig, ClockEvent, ClockState, Command, LoopMode, Placement,
+    Playlist, PlaylistClock, ResolvedCue, ResumePoint, SceneRef, SkipReason, Timeline,
+    TimelineConfig, TransitionKind,
 };
 
 /// Whether `new` has the same look as `old`, the cue that was live before a
@@ -509,6 +509,13 @@ pub struct Show {
     /// The frame loop stood still long enough that an anchored show has to
     /// look at the wall clock again (D1165).
     missed: bool,
+    /// The day of the daily run an anchored show is playing, while it follows
+    /// its schedule (`Timeline::last_run`). `None` once someone moves it by
+    /// hand (D1179).
+    run: Option<i64>,
+    /// The run that was over when the show ended: the next one starts it
+    /// again (D1179). `None` while it has not ended.
+    ended_run: Option<i64>,
     /// The folder of each scene that failed to compile, as it was then, so an
     /// edit tries it again once it has changed (D1165).
     failed_at: HashMap<SceneRef, Option<Stamp>>,
@@ -616,6 +623,8 @@ impl Show {
             resume_in: resume,
             carried: None,
             missed: false,
+            run: None,
+            ended_run: None,
             failed_at: HashMap::new(),
             lenient: false,
             stay_ended: false,
@@ -1033,6 +1042,19 @@ impl Show {
         }
     }
 
+    /// The daily run this show played or is playing, for the show a lost
+    /// context makes of it ([`Self::follow_run`]).
+    pub fn daily_run(&self) -> Option<i64> {
+        self.ended_run.or(self.run)
+    }
+
+    /// This show is that run of its schedule, not a new one (D1179): without
+    /// it, a show that ended last night and lost its context over a sleep
+    /// would take today's run for the one that is over.
+    pub fn follow_run(&mut self, run: Option<i64>) {
+        self.run = run;
+    }
+
     /// Starts a held show: it takes the resume point the old one left and
     /// the writer that saves new ones, and begins where the point says.
     pub fn start_now(
@@ -1396,6 +1418,15 @@ impl Show {
             self.file_key,
         );
         self.lenient = false;
+        match outcome {
+            Start::OnSchedule { .. } => self.run = self.last_run(env.date),
+            Start::Finished => self.run = None,
+            Start::Fresh
+            | Start::Resumed { .. }
+            | Start::ResumeRefused(_)
+            | Start::WaitingForAnchor { .. }
+            | Start::Ended => {}
+        }
         self.resumed = matches!(outcome, Start::Resumed { .. });
         self.requeue();
         let ended_at = self.ended_at.take();
@@ -1460,7 +1491,12 @@ impl Show {
             Start::Finished => {
                 self.notice = Some(Notice {
                     warning: true,
-                    text: "The schedule says this show already finished today.".to_string(),
+                    text: match self.starts_again_at() {
+                        Some(at) => format!(
+                            "The schedule says this show already finished today. It starts again at {at}."
+                        ),
+                        None => "The schedule says this show already finished today.".to_string(),
+                    },
                 });
             }
         }
@@ -1610,6 +1646,7 @@ impl Show {
             wall = 0.0;
         }
         if !self.pace_anchor(env) {
+            self.start_again(env);
             self.clock.tick(f64::from(wall), &beat);
             self.hear(wall, whole, bass);
         }
@@ -1685,6 +1722,7 @@ impl Show {
             return false;
         };
         log::info!("playlist: back on schedule after a gap ({placement:?})");
+        self.run = self.last_run(env.date);
         let text = match placement {
             Placement::Waiting {
                 seconds_until_start,
@@ -1808,8 +1846,77 @@ impl Show {
         self.waiting = None;
         if let Some(placement) = self.clock.sync_to_wall_clock(now) {
             log::info!("playlist: the anchor has arrived ({placement:?})");
+            self.run = self.last_run(env.date);
         }
         false
+    }
+
+    /// The day of the last run of the schedule at `date`, for an anchored
+    /// playlist that plays once.
+    fn last_run(&self, date: [f32; 4]) -> Option<i64> {
+        let timeline = self.clock.timeline();
+        let anchor = timeline
+            .anchor()
+            .filter(|_| timeline.loop_mode() == LoopMode::Stop)?;
+        let day = strobe_scene::date::day_number(date);
+        Some(timeline.last_run(anchor, day, f64::from(date[3])))
+    }
+
+    /// The time of day the show starts at, every day, if it is anchored and
+    /// plays once.
+    fn starts_again_at(&self) -> Option<String> {
+        let timeline = self.clock.timeline();
+        if timeline.loop_mode() != LoopMode::Stop {
+            return None;
+        }
+        let text = timeline.wall_time(0)?.to_string();
+        Some(text.strip_suffix(":00").unwrap_or(&text).to_string())
+    }
+
+    /// Whether the show has something left to do: it has not ended, or it
+    /// starts again at its anchor tomorrow (D1179), which a computer that
+    /// went to sleep would miss.
+    pub fn is_on(&self) -> bool {
+        let timeline = self.clock.timeline();
+        !self.ended() || (timeline.anchor().is_some() && timeline.loop_mode() == LoopMode::Stop)
+    }
+
+    /// Starts an anchored show that has ended when the next day's run of its
+    /// schedule is on (D1179). The run it ended in is over whatever the
+    /// schedule says of it, so a show ended early by hand stays ended.
+    /// Arithmetic on the timeline, like [`Self::pace_anchor`].
+    fn start_again(&mut self, env: &Env<'_>) {
+        if !self.ended() {
+            self.ended_run = None;
+            return;
+        }
+        let Some(run) = self.last_run(env.date) else {
+            return;
+        };
+        let over = *self.ended_run.get_or_insert(self.run.unwrap_or(run));
+        // The day before is a clock put back over midnight. Further back is a
+        // date that was wrong when the show ended and has been put right.
+        if run == over || run == over - 1 {
+            return;
+        }
+        let now = f64::from(env.date[3]);
+        let timeline = self.clock.timeline();
+        let on = timeline.anchor().is_some_and(|anchor| {
+            matches!(
+                timeline.place(timeline.elapsed_at(anchor, now)),
+                Placement::Playing { .. }
+            )
+        });
+        if !on {
+            return;
+        }
+        // Hold left on by the last run would freeze the first cue (D436).
+        self.clock.unhold();
+        if let Some(placement) = self.clock.sync_to_wall_clock(now) {
+            log::info!("playlist: the anchor has come round again ({placement:?})");
+        }
+        self.run = Some(run);
+        self.ended_run = None;
     }
 
     fn handle(&mut self, event: ClockEvent, env: &mut Env<'_>, report: &mut FrameReport) {
@@ -1875,10 +1982,16 @@ impl Show {
                     report.notice = Some(
                         unplayable_notice(&self.playlist.name, tally).unwrap_or_else(|| Notice {
                             warning: false,
-                            text: format!(
-                                "\"{}\" has ended. The last scene stays up.",
-                                self.playlist.name
-                            ),
+                            text: match self.starts_again_at() {
+                                Some(at) => format!(
+                                    "\"{}\" has ended. The last scene stays up until it starts again at {at}.",
+                                    self.playlist.name
+                                ),
+                                None => format!(
+                                    "\"{}\" has ended. The last scene stays up.",
+                                    self.playlist.name
+                                ),
+                            },
                         }),
                     );
                 }
@@ -2298,6 +2411,23 @@ impl Show {
         }
         if self.phase == Phase::Compiling && command == Command::ToggleBlackout {
             self.blackout_touched = true;
+        }
+        let moves = match command {
+            Command::Next
+            | Command::Previous
+            | Command::Hold
+            | Command::ToggleHold
+            | Command::Extend(_)
+            | Command::RestartCue
+            | Command::JumpTo(_)
+            | Command::SkipSection => true,
+            Command::Unhold
+            | Command::PlayNext(_)
+            | Command::ToggleBlackout
+            | Command::AudioEvent(_) => false,
+        };
+        if moves {
+            self.run = None;
         }
         self.clock.apply(command)
     }

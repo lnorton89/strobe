@@ -648,6 +648,10 @@ pub struct UiState {
     /// The preference keys this build did not know, written back as read
     /// (D780).
     unknown_prefs: toml::Table,
+    /// The format version the file read at start-up had. A newer Strobe's is
+    /// written back as it was, so that Strobe does not migrate its own
+    /// settings a second time after a rollback (D1185).
+    prefs_version: u32,
 }
 
 impl UiState {
@@ -775,6 +779,7 @@ impl UiState {
             },
             remote: prefs.remote.clone(),
             unknown_prefs: prefs.unknown.clone(),
+            prefs_version: prefs.version,
             layout_name: String::new(),
             settings: super::settings::SettingsUi::default(),
             control_layouts: super::control_layout::Layouts::default(),
@@ -862,6 +867,8 @@ impl UiState {
         prefs.audio.clone_from(&self.audio);
         prefs.remote.clone_from(&self.remote);
         prefs.unknown.clone_from(&self.unknown_prefs);
+        // `from_parts` stamps this build's version; a newer file keeps its own.
+        prefs.version = prefs.version.max(self.prefs_version);
         prefs
     }
 
@@ -1744,6 +1751,84 @@ mod tests {
             !kept.is_empty(),
             "the unreadable file was written over and nothing kept it"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_newer_strobes_file_keeps_its_version_and_keys_through_a_save() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("strobe-ui-newer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join(crate::prefs::FILE);
+        // What a later Strobe left before the operator went back to this one.
+        std::fs::write(
+            &file,
+            "version = 9\ntheme = \"graphite\"\nhologram = 3\n[fades]\nmanual = \"crossfade\"\n",
+        )?;
+        let mut state = UiState::load_from(file.clone());
+        let start = Instant::now();
+        state.tick(start);
+        state.panes.open(Pane::Settings);
+        state.tick(start + Duration::from_millis(33));
+        state.finish();
+        let written = std::fs::read_to_string(&file)?;
+        std::fs::remove_dir_all(&dir)?;
+        let table: toml::Table = toml::from_str(&written)?;
+        assert_eq!(
+            table.get("version").and_then(toml::Value::as_integer),
+            Some(9),
+            "the later Strobe's version is written back, not this build's: {written}"
+        );
+        assert_eq!(
+            table.get("hologram").and_then(toml::Value::as_integer),
+            Some(3),
+            "with the key this build does not know: {written}"
+        );
+        assert!(
+            written.contains("crossfade"),
+            "and the settings it does know: {written}"
+        );
+        Ok(())
+    }
+
+    /// The app's own save, not only `Prefs::to_text`: v0.6.0's file is
+    /// loaded as at start-up, something is changed so the file is written,
+    /// and what is written holds every setting the file had (D1185).
+    #[test]
+    fn v0_6_0s_settings_survive_the_first_save_of_this_build() -> anyhow::Result<()> {
+        let old = include_str!("../../tests/fixtures/v0.6.0/ui.toml");
+        for (tag, text) in [
+            ("plain", old.to_string()),
+            ("mark", format!("\u{feff}{old}")),
+        ] {
+            let dir =
+                std::env::temp_dir().join(format!("strobe-ui-v060-{}-{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir)?;
+            let file = dir.join(crate::prefs::FILE);
+            std::fs::write(&file, &text)?;
+            let mut state = UiState::load_from(file.clone());
+            let start = Instant::now();
+            state.tick(start);
+            state.panes.open(Pane::Settings);
+            state.tick(start + Duration::from_millis(33));
+            state.finish();
+            let written = std::fs::read_to_string(&file)?;
+            let kept = !dir.join(format!("{}.bak", crate::prefs::FILE)).exists();
+            std::fs::remove_dir_all(&dir)?;
+            assert!(kept, "{tag}: nothing was refused, so no .bak was made");
+            let (mut now, dropped) = Prefs::parse(&written).map_err(anyhow::Error::msg)?;
+            let (was, _) = Prefs::parse(old).map_err(anyhow::Error::msg)?;
+            assert!(dropped.is_empty(), "{tag}: {dropped:?}");
+            assert!(
+                now.panes.get("settings").is_some_and(|pane| pane.open),
+                "{tag}: the file was written after the change"
+            );
+            // The one thing this test changed.
+            now.panes.clone_from(&was.panes);
+            now.order.clone_from(&was.order);
+            assert_eq!(now, was, "{tag}: every other setting is as v0.6.0 left it");
+        }
         Ok(())
     }
 

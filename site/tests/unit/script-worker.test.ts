@@ -14,18 +14,25 @@ import type { FromWorker, ToWorker } from "../../src/lib/play/script-protocol";
  * in the browser.
  */
 
+type Listener = (event: { data?: ToWorker; isTrusted: boolean; preventDefault?: () => void }) => void;
+
 function startWorker() {
-  const sent: FromWorker[] = [];
+  const sent: string[] = [];
+  const listeners: Record<string, Listener> = {};
   const context = vm.createContext({
-    postMessage: (message: FromWorker) => sent.push(message),
+    postMessage: (text: string) => sent.push(text),
+    addEventListener: (type: string, listener: Listener) => {
+      listeners[type] = listener;
+    },
   });
   context.self = context;
   vm.runInContext(`(${workerMain.toString()})();`, context);
   const post = (data: ToWorker) => {
-    (context.onmessage as (event: { data: ToWorker }) => void)({ data });
-    return sent.at(-1);
+    listeners.message?.({ data, isTrusted: true });
+    const text = sent.at(-1);
+    return text ? (JSON.parse(text) as FromWorker) : undefined;
   };
-  return { post };
+  return { post, sent, listeners };
 }
 
 const SCALARS = ["syn_BassLevel", "syn_Level"];
@@ -345,5 +352,61 @@ describe("the script worker's reach (W-08)", () => {
     });
     if (loaded?.type !== "loaded") throw new Error("no loaded message came back");
     expect(loaded.error, "no error").toBeUndefined();
+  });
+
+  /* What a shared scene's script can make the page take in (W-11, D1181). */
+  const load = (source: string) => ({ type: "load" as const, source, controls: CONTROLS, scalars: SCALARS });
+
+  it("gives a script no way to send a message, and answers only the page's", () => {
+    const { post, sent, listeners } = startWorker();
+    const loaded = post(
+      load(`
+        var proto = Object.getPrototypeOf(globalThis);
+        console.log([typeof postMessage, typeof self.postMessage, typeof (proto && proto.postMessage), typeof addEventListener].join());
+        try { self.postMessage("x".repeat(1e7)); } catch (e) { console.log("refused"); }
+        try { Object.defineProperty(self, "postMessage", { value: 1 }); } catch (e) { console.log("locked"); }
+        function update() {}`),
+    );
+    expect(loaded?.console.map((line) => line.text)).toEqual([
+      "undefined,undefined,undefined,undefined",
+      "refused",
+      "locked",
+    ]);
+    // An event the script dispatches itself is not trusted, and not answered.
+    listeners.message?.({ data: frame(1), isTrusted: false });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("sends nothing in place of a message made too long, whatever the script changed", () => {
+    const LONG = `"x".repeat(5e6)`;
+    for (const trick of [
+      `Object.prototype.toJSON = function () { return ${LONG}; };`,
+      `Object.prototype.toJSON = function () { throw 1; };`,
+      `Array.prototype.push = function (line) { this[this.length] = line; this[this.length] = ${LONG}; };`,
+      `String.prototype.slice = function () { return ${LONG}; }; JSON.stringify = function () { return "{}"; };`,
+    ]) {
+      const { post, sent } = startWorker();
+      post(load("function update() {}"));
+      post(load(`${trick} console.log(${LONG}); function update() { console.log(${LONG}); }`));
+      post(frame(1));
+      expect(sent, trick).toHaveLength(3);
+      expect(sent.slice(1), trick).toEqual(["", ""]);
+    }
+  });
+
+  it("cuts a long line and a long error, and goes on", () => {
+    const { post } = startWorker();
+    post(load(`function update() { console.log("a".repeat(3e6)); throw new Error("b".repeat(3e6)); }`));
+    const answered = post(frame(1));
+    expect(answered?.console[0]?.text).toHaveLength(4001);
+    expect(answered?.error).toHaveLength(4001);
+  });
+
+  it("deals with an error nobody caught, and says so with the next frame", () => {
+    const { post, listeners } = startWorker();
+    post(load("function update() {}"));
+    listeners.error?.({ isTrusted: true });
+    expect(post(frame(1))?.console[0]?.text).toMatch(/outside setup\(\) and update\(\)/);
+    expect(post(frame(2))?.console).toEqual([]);
   });
 });

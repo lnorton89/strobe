@@ -583,6 +583,9 @@ Default:
 - aspect-preserving presentation;
 - optional debug overlay.
 
+A file dragged over the output changes nothing on it: the control window says
+what dropping it would do (D218).
+
 A hidden output window must never steal focus from the control window.
 
 ## 18. Theme system

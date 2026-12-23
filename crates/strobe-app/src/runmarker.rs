@@ -4,7 +4,7 @@
 //               and removed at a clean exit, so the next start knows the
 //               last run died and on which scene.
 //
-// Dependencies: std only
+// Dependencies: std, log
 // ============================================================================
 
 //! Not reopening the scene that killed the last run (R-11).
@@ -27,12 +27,27 @@
 //! The file is `streak=<n>` and `scene=<name>`, with `cue=` when a playlist
 //! was playing. A marker that
 //! cannot be written is a lost convenience, never a failure to start.
+//!
+//! ## Two Strobes at once
+//!
+//! A marker on disk also means "a Strobe is running": a controller beside
+//! its host on one machine, a Spout receiver beside its sender, or the icon
+//! clicked twice. Read as a death, the second Strobe told its operator that
+//! the first had stopped unexpectedly, skipped the scene the first was
+//! playing, opened no scene at all the time after, and removed the first's
+//! marker when it closed. So the Strobe that owns the marker holds a lock on
+//! `run-marker.lock` beside it for as long as it runs; the system lets go
+//! of it when the process ends, however it ends. A Strobe that finds the
+//! lock held has no past to report and keeps no marker of its own (D1187).
 
 use std::path::{Path, PathBuf};
 
 /// The marker's file name, in the app's data folder (`STROBE_DIAG_DIR`
 /// moves it, as it moves the logs and crash reports).
 pub const FILE: &str = "run-marker.txt";
+
+/// The file whose lock says a Strobe owns the marker now (D1187).
+pub const LOCK_FILE: &str = "run-marker.lock";
 
 /// Unclean exits in a row after which the next start opens no scene.
 pub const GIVE_UP_AFTER: u32 = 2;
@@ -71,6 +86,8 @@ impl Previous {
 pub struct RunMarker {
     path: Option<PathBuf>,
     streak: u32,
+    /// The lock file, held locked while this run owns the marker.
+    _lock: Option<std::fs::File>,
 }
 
 impl RunMarker {
@@ -80,11 +97,25 @@ impl RunMarker {
         Self {
             path: None,
             streak: 0,
+            _lock: None,
         }
     }
 
     /// Reads what the last run left in `dir`, then marks this run as begun.
+    /// With another Strobe running on the same folder there is no last run
+    /// to read: the marker is that Strobe's, and this one writes none.
     pub fn open(dir: &Path) -> (Self, Previous) {
+        let lock = match lock(dir) {
+            Lock::Held(file) => Some(file),
+            Lock::Unknown => None,
+            Lock::Elsewhere => {
+                log::info!(
+                    "another Strobe is running on {}; its run marker is left alone",
+                    dir.display()
+                );
+                return (Self::off(), Previous::default());
+            }
+        };
         let path = dir.join(FILE);
         let previous = match std::fs::read_to_string(&path) {
             Ok(text) => parse(&text),
@@ -93,6 +124,7 @@ impl RunMarker {
         let marker = Self {
             path: Some(path),
             streak: previous.streak,
+            _lock: lock,
         };
         marker.write(None, None);
         (marker, previous)
@@ -137,6 +169,43 @@ impl RunMarker {
         }
         if let Err(error) = std::fs::write(path, text) {
             log::debug!("run marker {}: {error}", path.display());
+        }
+    }
+}
+
+/// Whose the marker in a folder is.
+enum Lock {
+    /// This process's: the file is held locked until it ends.
+    Held(std::fs::File),
+    /// Another running Strobe's.
+    Elsewhere,
+    /// The lock could not be asked for (a folder that cannot be written, a
+    /// file system without locks): the marker works as it did without one.
+    Unknown,
+}
+
+/// Takes the marker's lock in `dir` without waiting.
+fn lock(dir: &Path) -> Lock {
+    let opened = std::fs::create_dir_all(dir).and_then(|()| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(LOCK_FILE))
+    });
+    let file = match opened {
+        Ok(file) => file,
+        Err(error) => {
+            log::debug!("run marker lock in {}: {error}", dir.display());
+            return Lock::Unknown;
+        }
+    };
+    match file.try_lock() {
+        Ok(()) => Lock::Held(file),
+        Err(std::fs::TryLockError::WouldBlock) => Lock::Elsewhere,
+        Err(std::fs::TryLockError::Error(error)) => {
+            log::debug!("run marker lock in {}: {error}", dir.display());
+            Lock::Unknown
         }
     }
 }
@@ -292,14 +361,47 @@ mod tests {
         let dir = scratch("died")?;
         let (marker, _) = RunMarker::open(&dir);
         marker.loading("aurora");
+        // The process dies: nothing is removed, and its lock goes with it.
+        drop(marker);
         let (marker, second) = RunMarker::open(&dir);
         assert!(second.died_on("aurora"), "the scene it was loading");
         assert!(!second.died_on("other"), "no other scene");
         assert!(!second.gives_up(), "one unclean exit is not yet two");
         marker.loading("glow");
+        drop(marker);
         let (_marker, third) = RunMarker::open(&dir);
         assert!(third.gives_up(), "two unclean exits in a row: no scene");
         assert!(third.died_on("glow"), "and the latest scene is named");
+        Ok(())
+    }
+
+    #[test]
+    fn a_second_strobe_is_not_told_the_running_one_died() -> Result<()> {
+        let dir = scratch("two")?;
+        let (host, _) = RunMarker::open(&dir);
+        host.loading("aurora");
+        // A controller, a Spout receiver or a second click on the icon,
+        // while the first Strobe plays.
+        let (second, seen) = RunMarker::open(&dir);
+        assert_eq!(
+            seen,
+            Previous::default(),
+            "the running Strobe did not die, and its scene is not skipped"
+        );
+        second.loading("glow");
+        second.clean_exit();
+        let text = std::fs::read_to_string(dir.join(FILE))?;
+        assert!(
+            text.contains("scene=aurora"),
+            "the second neither rewrote nor removed the first's marker: {text}"
+        );
+        // And a third start, the first still running, opens a scene.
+        let (_third, seen) = RunMarker::open(&dir);
+        assert!(!seen.gives_up(), "no streak grows while the first runs");
+        // When the first does die, the next start is told so.
+        drop(host);
+        let (_next, seen) = RunMarker::open(&dir);
+        assert!(seen.died_on("aurora"), "a real death is still seen");
         Ok(())
     }
 
@@ -309,6 +411,7 @@ mod tests {
         let (marker, _) = RunMarker::open(&dir);
         marker.no_scene();
         marker.cue(3, "aurora");
+        drop(marker);
         let (marker, second) = RunMarker::open(&dir);
         assert_eq!(
             second.cue,
@@ -317,6 +420,7 @@ mod tests {
         );
         assert!(!second.died_on("aurora"), "but no scene is blamed (D881)");
         marker.loading("glow");
+        drop(marker);
         let (_marker, third) = RunMarker::open(&dir);
         assert_eq!(third.cue, None, "a later single scene clears the cue");
         Ok(())

@@ -302,7 +302,9 @@ impl Config {
                 format!("cannot read {path}: {error}")
             })
         })?;
-        serde_json::from_str(&text)
+        // A byte-order mark is not text: Windows PowerShell and older
+        // Notepads write one when a person saves the file (D1186).
+        serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(&text))
             .map_err(|error| ConfigError(format!("invalid JSON in {}: {error}", path.display())))
     }
 
@@ -543,6 +545,20 @@ mod tests {
         assert!(config.problems().is_empty(), "{:?}", config.problems());
         let again: Config = serde_json::from_str(&serde_json::to_string(&config)?)?;
         assert_eq!(again, config, "round trip");
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_saved_with_a_byte_order_mark_loads() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("strobe-projector-bom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(FILE_NAME);
+        // What Windows PowerShell's `Set-Content -Encoding UTF8` writes.
+        std::fs::write(&path, format!("\u{feff}{EXAMPLE}"))?;
+        let read = Config::read_or_default(&path);
+        std::fs::remove_dir_all(&dir)?;
+        let config = read.map_err(|error| anyhow::anyhow!("{error}"))?;
+        assert_eq!(config.projectors.len(), 2, "both projectors are read");
         Ok(())
     }
 
