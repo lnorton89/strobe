@@ -56,6 +56,9 @@ Nothing yet — the latest release is the tip of `master`.
 
 ### Fixed
 
+- a clean install no longer asks whether the drive of its own user-scenes folder is connected ([`144d6a2`](https://github.com/lnorton89/strobe/commit/144d6a2a6b16cf5bda7cbdadb489a0acf99d8b35))
+- letting go of a scene passed over on ANGLE no longer holds the show for its untaken programs (G-15, D1183) ([`3e69e7e`](https://github.com/lnorton89/strobe/commit/3e69e7e1c6e683b89b0c727eab8aeefc2e415855))
+- a freeze with a preview open is not put down to the scene playing, and the Strobe that takes over opens the show and not the preview (R-07, D1182) ([`fdb82be`](https://github.com/lnorton89/strobe/commit/fdb82bedcd6f73a677592c8de95a6e68caf4787e))
 - the log says when the GPU was late with NDI pictures and when reopening a sender held a frame up (D1209) ([`a117c5d`](https://github.com/lnorton89/strobe/commit/a117c5db1d85f33c5333c74aecfc10b61a29f4d3))
 - a scene's #include opens again on a RAM disk or network drive that cannot resolve a path (D1208) ([`266d9b6`](https://github.com/lnorton89/strobe/commit/266d9b6f65f50f276e7f2010b873fd6ba39a6301))
 - importing a Shadertoy shader again never takes or replaces a scene you named yourself; it is imported beside it (D1207) ([`33b5b53`](https://github.com/lnorton89/strobe/commit/33b5b53dd390515b53762ac7e4b4ea1f6e36dc65))
@@ -201,6 +204,7 @@ Nothing yet — the latest release is the tip of `master`.
 
 ### Documentation
 
+- the T480's runs before v0.7.0: ninety minutes, a freeze with a preview open, and three gaps left on ANGLE (R-07, G-15, R-25) ([`b7f8698`](https://github.com/lnorton89/strobe/commit/b7f86989763511625995d301badd4d63537bb1c6))
 - the README names v0.7.0 ([`eb3b59c`](https://github.com/lnorton89/strobe/commit/eb3b59cbeee291951c79e73f5fc48bd73f5add52))
 - five changelog subjects name the hardware and not the machine ([`fce7e4f`](https://github.com/lnorton89/strobe/commit/fce7e4f410c1f1735c14cda0defa3991a75e7899))
 - a doc comment no longer links to a constant inside the function it describes, which rustdoc refuses ([`ed0e3d7`](https://github.com/lnorton89/strobe/commit/ed0e3d751e7bd0fbba0f4e57fa259d98437383d4))
