@@ -488,23 +488,20 @@ fn kept_textures(old: &Path) -> Result<BTreeMap<String, Vec<u8>>, ImportError> {
 ///
 /// A copy of an import keeps its `SOURCE`, so more than one folder can name
 /// the shader, and a Replace must not land on a copy (D1149). In order: the
-/// folder this import would be given (`folder`), one the importer named for
-/// the id under an earlier title, then any other, which is an import the
-/// person renamed. The generated-controls copy (`<name>-auto.synScene`) is
-/// never taken for the import. Ties go to the first by name.
+/// folder this import would be given (`folder`), then one the importer named
+/// for the id under an earlier title. A folder under any other name is one a
+/// person named, a copy they work on or an import they renamed, and which of
+/// the two cannot be told, so it is never taken: the shader is imported
+/// beside it (D1207). Ties go to the first by name.
 fn earlier_import(library: &Path, id: &str, folder: &str) -> Option<String> {
-    /// What `strobe_autocontrol::output_name` ends a generated copy with.
-    const GENERATED_COPY: &str = "-auto.synScene";
     let named_for_id = convert::folder_ending(id);
     let rank = |name: &str| {
         if name == folder {
             Some(0)
         } else if name.ends_with(&named_for_id) {
             Some(1)
-        } else if name.ends_with(GENERATED_COPY) {
-            None
         } else {
-            Some(2)
+            None
         }
     };
     let mut found: Vec<(u8, String)> = std::fs::read_dir(library)
@@ -872,11 +869,28 @@ mod tests {
                 );
             }
         }
-        // With the import gone, the generated copy alone is not taken for it.
-        std::fs::remove_dir_all(&first.dir)?;
-        std::fs::remove_dir_all(&copies[1])?;
-        let fresh = import_json(SINGLE, &ImportOptions::offline(&library))?;
-        assert_eq!(fresh.dir, first.dir, "a new import, nothing to ask");
+        // With the import gone, neither copy is taken for it, with or
+        // without Replace: the shader is imported beside them (D1207).
+        for replacing in [false, true] {
+            std::fs::remove_dir_all(&first.dir)?;
+            let fresh = import_json(
+                SINGLE,
+                &ImportOptions {
+                    replace: replacing,
+                    ..ImportOptions::offline(&library)
+                },
+            )?;
+            assert_eq!(fresh.dir, first.dir, "a new import, nothing to ask");
+            assert!(!fresh.replaced, "replace {replacing}: nothing is replaced");
+            for (copy, mark) in copies.iter().zip(["g", "m"]) {
+                assert_eq!(
+                    std::fs::read_to_string(copy.join("main.glsl"))?,
+                    mark,
+                    "replace {replacing}: {} is left as it was",
+                    copy.display()
+                );
+            }
+        }
         std::fs::remove_dir_all(&library)?;
         Ok(())
     }
