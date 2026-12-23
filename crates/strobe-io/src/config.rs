@@ -264,7 +264,7 @@ impl ShowControl {
     /// Reads the file at `path`. A missing file is the defaults with no
     /// problem; an unreadable one is the defaults with the reason.
     pub fn load(path: &Path) -> Loaded {
-        match std::fs::read_to_string(path) {
+        match read_text(path) {
             Ok(text) => Self::from_text(&text),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Loaded::default(),
             Err(error) => Loaded {
@@ -275,9 +275,65 @@ impl ShowControl {
     }
 }
 
+/// Reads the file as text. UTF-16 with its byte-order mark, which Windows
+/// PowerShell's `>` writes, is decoded (D1203); anything else that is not
+/// UTF-8 fails with words that say what to do.
+fn read_text(path: &Path) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    let invalid = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, why.to_string());
+    let big_endian = match bytes.get(..2) {
+        Some([0xFF, 0xFE]) => false,
+        Some([0xFE, 0xFF]) => true,
+        Some(_) | None => {
+            return String::from_utf8(bytes)
+                .map_err(|_| invalid("it is not UTF-8 text; save it again as UTF-8 in an editor"));
+        }
+    };
+    let units: Vec<u16> = bytes
+        .get(2..)
+        .unwrap_or_default()
+        .chunks(2)
+        .filter_map(|pair| match pair {
+            [a, b] if big_endian => Some(u16::from_be_bytes([*a, *b])),
+            [a, b] => Some(u16::from_le_bytes([*a, *b])),
+            _ => None,
+        })
+        .collect();
+    String::from_utf16(&units)
+        .map_err(|_| invalid("it is UTF-16 that does not decode; save it again as UTF-8"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_saved_as_utf_16_keeps_everything() -> Result<()> {
+        let config = sample();
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in config.to_text()?.encode_utf16() {
+            bytes.extend(unit.to_le_bytes());
+        }
+        let dir = std::env::temp_dir().join(format!("strobe-io-utf16-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("show-control.json");
+        std::fs::write(&path, bytes)?;
+        let loaded = ShowControl::load(&path);
+        std::fs::write(&path, b"{\"hotkeys\": {\"caf\xe9\": \"Q\"}}")?;
+        let latin = ShowControl::load(&path);
+        std::fs::remove_dir_all(&dir)?;
+        assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+        assert_eq!(loaded.config, config, "every mapping and setting is read");
+        assert!(
+            latin
+                .problems
+                .iter()
+                .any(|why| why.contains("save it again as UTF-8")),
+            "a file in another encoding says what to do: {:?}",
+            latin.problems
+        );
+        Ok(())
+    }
     use crate::event::Source;
     use crate::macros::Macro;
     use crate::target::Target;

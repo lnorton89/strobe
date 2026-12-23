@@ -771,7 +771,7 @@ impl Prefs {
     /// not be read, or which values were dropped (D780). Either way the
     /// caller keeps a copy before writing over it.
     pub fn load(path: &Path) -> (Self, Option<String>) {
-        match std::fs::read_to_string(path) {
+        match read_text(path) {
             Ok(text) => match Self::parse(&text) {
                 Ok((prefs, dropped)) if dropped.is_empty() => (prefs, None),
                 Ok((prefs, dropped)) => (
@@ -998,6 +998,40 @@ fn not_kept(path: &Path, why: String) {
     );
 }
 
+/// Reads a settings file as text, whatever Windows saved it as. UTF-8 with
+/// or without a byte-order mark is read as it is (the parsers skip the
+/// mark); UTF-16 with its mark, which Windows PowerShell's `>` and
+/// `Out-File` write, is decoded (D1203). Anything else fails with words
+/// that say what to do.
+pub fn read_text(path: &Path) -> std::io::Result<String> {
+    decode_text(std::fs::read(path)?)
+}
+
+/// [`read_text`] for bytes already read.
+fn decode_text(bytes: Vec<u8>) -> std::io::Result<String> {
+    let invalid = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, why.to_string());
+    let big_endian = match bytes.get(..2) {
+        Some([0xFF, 0xFE]) => false,
+        Some([0xFE, 0xFF]) => true,
+        Some(_) | None => {
+            return String::from_utf8(bytes)
+                .map_err(|_| invalid("it is not UTF-8 text; save it again as UTF-8 in an editor"));
+        }
+    };
+    let units: Vec<u16> = bytes
+        .get(2..)
+        .unwrap_or_default()
+        .chunks(2)
+        .filter_map(|pair| match pair {
+            [a, b] if big_endian => Some(u16::from_be_bytes([*a, *b])),
+            [a, b] => Some(u16::from_le_bytes([*a, *b])),
+            _ => None,
+        })
+        .collect();
+    String::from_utf16(&units)
+        .map_err(|_| invalid("it is UTF-16 that does not decode; save it again as UTF-8"))
+}
+
 /// Where the preferences file lives.
 pub fn path() -> PathBuf {
     strobe_diag::paths::base_dir().join(FILE)
@@ -1144,6 +1178,45 @@ fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use anyhow::Result;
+
+    #[test]
+    fn a_file_saved_as_utf_16_is_read_and_one_in_no_known_encoding_says_what_to_do() -> Result<()> {
+        let text = "theme = \"graphite\"\n[fades]\nmanual = \"crossfade\"\n";
+        // What `"..." > ui.toml` writes in Windows PowerShell: FF FE, then
+        // little-endian UTF-16.
+        let mut little = vec![0xFF, 0xFE];
+        let mut big = vec![0xFE, 0xFF];
+        for unit in text.encode_utf16() {
+            little.extend(unit.to_le_bytes());
+            big.extend(unit.to_be_bytes());
+        }
+        let dir = std::env::temp_dir().join(format!("strobe-prefs-utf16-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(FILE);
+        for (how, bytes) in [("little-endian", little), ("big-endian", big)] {
+            std::fs::write(&path, bytes)?;
+            let (prefs, problem) = Prefs::load(&path);
+            assert!(
+                problem.is_none(),
+                "{how}: read without complaint: {problem:?}"
+            );
+            assert_eq!(prefs.theme, "graphite", "{how}: the theme");
+            assert_eq!(prefs.fades.manual, "crossfade", "{how}: the fades");
+        }
+        // Latin-1 with an accent: not UTF-8, no mark.
+        std::fs::write(&path, b"theme = \"caf\xe9\"\n")?;
+        let (prefs, problem) = Prefs::load(&path);
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(prefs, Prefs::default(), "the defaults are used");
+        assert!(
+            problem
+                .as_deref()
+                .is_some_and(|why| why.contains("save it again as UTF-8")),
+            "and the reason says what to do: {problem:?}"
+        );
+        Ok(())
+    }
 
     fn sample() -> Prefs {
         let mut panes = Panes::default();
