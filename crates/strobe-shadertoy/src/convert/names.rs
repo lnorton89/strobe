@@ -266,11 +266,47 @@ pub(super) fn asset_file_name(src: &str) -> String {
             }
         })
         .collect();
-    let cleaned = cleaned.trim_start_matches('.');
+    // Windows drops a dot at the end, so the scene would name another file.
+    let cleaned = shortened(cleaned.trim_matches('.'));
     if cleaned.is_empty() {
-        "asset".to_string()
+        return "asset".to_string();
+    }
+    // Windows keeps `con.png` and `nul.jpg` for its devices, whatever follows
+    // the first dot: writing one sends the texture to the device, and the
+    // import reads black without saying why.
+    let device = cleaned
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    if WINDOWS_DEVICES.contains(&device.as_str()) {
+        format!("tex-{cleaned}")
     } else {
-        cleaned.to_string()
+        cleaned
+    }
+}
+
+/// The most characters a texture's file name keeps: a stranger's address can
+/// hold any number, a file name has 255 and Windows' whole path 260.
+const MAX_ASSET_NAME: usize = 100;
+
+/// `name`, all ASCII, cut to [`MAX_ASSET_NAME`] with its extension kept.
+fn shortened(name: &str) -> String {
+    /// More than any picture's extension has.
+    const MAX_EXTENSION: usize = 8;
+    if name.len() <= MAX_ASSET_NAME {
+        return name.to_string();
+    }
+    match name.rsplit_once('.') {
+        Some((stem, extension)) if extension.len() <= MAX_EXTENSION => {
+            let room = MAX_ASSET_NAME - extension.len() - 1;
+            let stem: String = stem.chars().take(room).collect();
+            format!("{}.{extension}", stem.trim_end_matches('.'))
+        }
+        Some(_) | None => {
+            let cut: String = name.chars().take(MAX_ASSET_NAME).collect();
+            cut.trim_end_matches('.').to_string()
+        }
     }
 }
 
@@ -421,6 +457,27 @@ mod tests {
             "odd characters"
         );
         assert_eq!(asset_file_name("/"), "asset", "nothing left");
+        assert_eq!(asset_file_name("/a/pic."), "pic", "no dot at the end");
+    }
+
+    #[test]
+    fn a_texture_never_gets_a_name_windows_cannot_keep() {
+        for (src, name) in [
+            ("/media/con.png", "tex-con.png"),
+            ("/media/NUL.jpg", "tex-NUL.jpg"),
+            ("/media/com1", "tex-com1"),
+            ("/media/aux.old.png", "tex-aux.old.png"),
+            ("/media/console.png", "console.png"),
+        ] {
+            assert_eq!(asset_file_name(src), name, "{src}");
+        }
+        let long = asset_file_name(&format!("/media/{}.png", "a".repeat(400)));
+        assert!(
+            long.len() == MAX_ASSET_NAME && long.ends_with("a.png"),
+            "a long name is cut and stays a PNG: {long}"
+        );
+        let no_extension = asset_file_name(&format!("/media/x.{}", "b".repeat(400)));
+        assert_eq!(no_extension.len(), MAX_ASSET_NAME, "{no_extension}");
     }
 
     #[test]
