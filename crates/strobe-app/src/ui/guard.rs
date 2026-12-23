@@ -81,6 +81,32 @@ pub fn quit_reasons(model: &Model<'_>) -> Vec<&'static str> {
     reasons
 }
 
+/// The question for a close that did not come through Strobe's own close
+/// button: Alt+F4, the taskbar's Close window, or the system's title bar
+/// (D1204). Only work that would be lost asks, since a running show is
+/// what a venue's `taskkill` is there to end (D298); `None` when nothing is
+/// unsaved. Closing a second time is the yes.
+#[must_use]
+pub fn unsaved_on_close(playlist_dirty: bool, editor_dirty: bool) -> Option<Ask> {
+    let what = match (playlist_dirty, editor_dirty) {
+        (false, false) => return None,
+        (true, false) => "the playlist's unsaved edits",
+        (false, true) => "the Editor's unsaved files",
+        (true, true) => "the playlist's unsaved edits and the Editor's unsaved files",
+    };
+    Some(Ask {
+        pending: Pending::Quit,
+        question: Confirmation {
+            title: "Quit Strobe?".to_string(),
+            body: format!("Closing now loses {what}. Closing the window again quits too."),
+            confirm: "Quit".to_string(),
+            cancel: "Keep running".to_string(),
+            other: None,
+            destructive: true,
+        },
+    })
+}
+
 /// Quits, or asks first when something would be lost or dropped.
 pub fn quit(model: &mut Model<'_>, actions: &mut Vec<Action>) {
     let reasons = quit_reasons(model);

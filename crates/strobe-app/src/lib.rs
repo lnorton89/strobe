@@ -67,6 +67,7 @@ pub mod audio;
 pub mod awake;
 pub mod behind;
 pub mod brand;
+pub mod carryover;
 pub mod cli;
 pub mod color;
 pub mod command_palette;

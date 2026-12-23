@@ -69,12 +69,45 @@ enum Job {
     Stop,
 }
 
+/// Device keys whose output port is to be opened afresh
+/// ([`Sender::device_changed`]). Beside the queue and not in it: a full
+/// queue must not lose one.
+#[derive(Clone, Debug, Default)]
+struct Changed(Arc<Mutex<Vec<String>>>);
+
+impl Changed {
+    fn push(&self, key: &str) {
+        let mut keys = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !keys.iter().any(|k| k == key) {
+            keys.push(key.to_string());
+        }
+    }
+
+    #[cfg(any(feature = "midi", test))]
+    fn take(&self) -> Vec<String> {
+        let mut keys = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Nothing to take is the case of every message but a few a night.
+        if keys.is_empty() {
+            Vec::new()
+        } else {
+            std::mem::take(&mut *keys)
+        }
+    }
+}
+
 /// The sending thread and its queue.
 #[derive(Debug)]
 pub struct Sender {
     jobs: SyncSender<Job>,
     dropped: Arc<AtomicU64>,
     undelivered: Undelivered,
+    changed: Changed,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -97,15 +130,28 @@ impl Sender {
         let (jobs, queue) = sync_channel(QUEUE);
         let undelivered = Undelivered::default();
         let theirs = undelivered.clone();
+        let changed = Changed::default();
+        let seen = changed.clone();
         let thread = std::thread::Builder::new()
             .name("strobe-midi-out".to_string())
-            .spawn(move || run(&queue, theirs))?;
+            .spawn(move || run(&queue, theirs, &seen))?;
         Ok(Self {
             jobs,
             dropped: Arc::new(AtomicU64::new(0)),
             undelivered,
+            changed,
             thread: Some(thread),
         })
+    }
+
+    /// The device `key` left or came back, as the input side's port list
+    /// says: the output port held for it is let go, and the next message
+    /// opens the one it has now. A port whose device was pulled out can
+    /// go on taking messages without an error, so a send that fails is not
+    /// to be waited for: the controller, back in its socket, would get no
+    /// feedback until feedback was switched off and on (D1200). Never waits.
+    pub fn device_changed(&self, key: &str) {
+        self.changed.push(key);
     }
 
     /// Queues every message in `out` (which it empties) without waiting. A
@@ -186,22 +232,35 @@ struct Router<B: Backend> {
     /// Device key to when it is next reported as undelivered.
     pending: std::collections::HashMap<String, std::time::Instant>,
     undelivered: Undelivered,
+    changed: Changed,
 }
 
 #[cfg(any(feature = "midi", test))]
 impl<B: Backend> Router<B> {
-    fn new(backend: B, undelivered: Undelivered) -> Self {
+    fn new(backend: B, undelivered: Undelivered, changed: Changed) -> Self {
         Self {
             backend,
             open: std::collections::HashMap::new(),
             pending: std::collections::HashMap::new(),
             undelivered,
+            changed,
+        }
+    }
+
+    /// Lets go of the ports of devices that left or came back since the
+    /// last message ([`Sender::device_changed`]).
+    fn drop_changed(&mut self) {
+        for key in self.changed.take() {
+            if self.open.remove(&key).is_some() {
+                log::info!("MIDI feedback: {key} left or came back; its port is opened again");
+            }
         }
     }
 
     /// Sends one message, opening the port first if need be. A message with
     /// nowhere to go is dropped, and its device is marked for a retry.
     fn handle(&mut self, out: &MidiOut, now: std::time::Instant) {
+        self.drop_changed();
         let key = out.device.as_ref();
         if !self.open.contains_key(key) {
             match self.backend.open(key) {
@@ -216,18 +275,32 @@ impl<B: Backend> Router<B> {
                 }
             }
         }
-        if let Some(connection) = self.open.get_mut(key)
-            && let Err(error) = connection.send(&out.bytes)
+        let Some(connection) = self.open.get_mut(key) else {
+            return;
+        };
+        let Err(error) = connection.send(&out.bytes) else {
+            return;
+        };
+        log::warn!("MIDI feedback: {key} stopped taking messages ({error}); closed");
+        self.open.remove(key);
+        // The port is one the device had before it was pulled out. If it is
+        // back, this message goes to its new port now: the next one would
+        // open it and clear the retry, and this value would never be sent
+        // again, a light left wrong until its control next moves (D1191).
+        if let Ok(mut fresh) = self.backend.open(key)
+            && fresh.send(&out.bytes).is_ok()
         {
-            log::warn!("MIDI feedback: {key} stopped taking messages ({error}); closed");
-            self.open.remove(key);
-            self.pending.insert(key.to_string(), now + RETRY);
+            log::info!("MIDI feedback: sending to {key} again");
+            self.open.insert(key.to_string(), fresh);
+            return;
         }
+        self.pending.insert(key.to_string(), now + RETRY);
     }
 
     /// Reports each device whose retry is due, so the frame sends its
     /// values again and the next message tries the port.
     fn tick(&mut self, now: std::time::Instant) {
+        self.drop_changed();
         for (key, due) in &mut self.pending {
             if *due <= now {
                 *due = now + RETRY;
@@ -292,11 +365,11 @@ mod ports {
 }
 
 #[cfg(feature = "midi")]
-fn run(queue: &Receiver<Job>, undelivered: Undelivered) {
+fn run(queue: &Receiver<Job>, undelivered: Undelivered, changed: &Changed) {
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::{Duration, Instant};
 
-    let mut router = Router::new(ports::Midir::default(), undelivered);
+    let mut router = Router::new(ports::Midir::default(), undelivered, changed.clone());
     loop {
         match queue.recv_timeout(Duration::from_secs(1)) {
             Ok(Job::Send(out)) => router.handle(&out, Instant::now()),
@@ -308,7 +381,7 @@ fn run(queue: &Receiver<Job>, undelivered: Undelivered) {
 }
 
 #[cfg(not(feature = "midi"))]
-fn run(queue: &Receiver<Job>, _undelivered: Undelivered) {
+fn run(queue: &Receiver<Job>, _undelivered: Undelivered, _changed: &Changed) {
     while let Ok(job) = queue.recv() {
         if let Job::Stop = job {
             return;
@@ -346,6 +419,7 @@ mod tests {
             jobs,
             dropped: Arc::new(AtomicU64::new(0)),
             undelivered: Undelivered::default(),
+            changed: Changed::default(),
             thread: None,
         };
         let value = |device: &str, value| MidiOut {
@@ -379,6 +453,151 @@ mod tests {
         }
     }
 
+    /// A port that takes messages until its device is pulled out.
+    struct Pulled {
+        gone: Rc<Cell<bool>>,
+        mine: bool,
+        got: Rc<std::cell::RefCell<Vec<u8>>>,
+    }
+    impl Connection for Pulled {
+        fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+            // A port opened before the device went stays dead when it is back.
+            if self.gone.get() {
+                self.mine = false;
+            }
+            if !self.mine {
+                return Err("the device is gone".to_string());
+            }
+            self.got.borrow_mut().extend(bytes.get(2).copied());
+            Ok(())
+        }
+    }
+
+    struct Replug {
+        gone: Rc<Cell<bool>>,
+        got: Rc<std::cell::RefCell<Vec<u8>>>,
+    }
+    impl Backend for Replug {
+        type Conn = Pulled;
+        fn open(&mut self, _key: &str) -> Result<Pulled, ()> {
+            if self.gone.get() {
+                return Err(());
+            }
+            Ok(Pulled {
+                gone: Rc::clone(&self.gone),
+                mine: true,
+                got: Rc::clone(&self.got),
+            })
+        }
+    }
+
+    /// A port that goes on taking messages after its device was pulled out,
+    /// and delivers none of them: `alive` is the plugging-in it belongs to.
+    struct Quiet {
+        mine: u32,
+        alive: Rc<Cell<u32>>,
+        got: Rc<std::cell::RefCell<Vec<u8>>>,
+    }
+    impl Connection for Quiet {
+        fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+            if self.mine == self.alive.get() {
+                self.got.borrow_mut().extend(bytes.get(2).copied());
+            }
+            Ok(())
+        }
+    }
+
+    struct QuietPorts {
+        alive: Rc<Cell<u32>>,
+        got: Rc<std::cell::RefCell<Vec<u8>>>,
+    }
+    impl Backend for QuietPorts {
+        type Conn = Quiet;
+        fn open(&mut self, _key: &str) -> Result<Quiet, ()> {
+            Ok(Quiet {
+                mine: self.alive.get(),
+                alive: Rc::clone(&self.alive),
+                got: Rc::clone(&self.got),
+            })
+        }
+    }
+
+    #[test]
+    fn a_replugged_device_whose_old_port_fails_nothing_gets_a_new_port() -> Result<()> {
+        let alive = Rc::new(Cell::new(1));
+        let got = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let changed = Changed::default();
+        let mut router = Router::new(
+            QuietPorts {
+                alive: Rc::clone(&alive),
+                got: Rc::clone(&got),
+            },
+            Undelivered::default(),
+            changed.clone(),
+        );
+        let value = |device: &str, value| MidiOut {
+            device: Arc::from(device),
+            bytes: [0xB0, 7, value],
+        };
+        let start = Instant::now();
+        router.handle(&value("pads", 1), start);
+        router.handle(&value("faders", 9), start);
+        // Pulled out and put back: the input side sees it leave and return.
+        alive.set(2);
+        changed.push("pads");
+        changed.push("pads");
+        router.handle(&value("pads", 2), start);
+        router.handle(&value("pads", 3), start);
+        assert_eq!(
+            *got.borrow(),
+            [1, 9, 2, 3],
+            "what is sent after the replug reaches the controller"
+        );
+        assert!(
+            router.open.contains_key("faders"),
+            "another device's port stays"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn every_value_sent_after_a_replug_arrives_the_first_too() -> Result<()> {
+        let gone = Rc::new(Cell::new(false));
+        let got = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let undelivered = Undelivered::default();
+        let mut router = Router::new(
+            Replug {
+                gone: Rc::clone(&gone),
+                got: Rc::clone(&got),
+            },
+            undelivered.clone(),
+            Changed::default(),
+        );
+        let value = |value| MidiOut {
+            device: Arc::from("pads"),
+            bytes: [0xB0, 7, value],
+        };
+        let start = Instant::now();
+        router.handle(&value(1), start);
+        // Pulled out and put back with nothing sent meanwhile: the router
+        // still holds the old port. The app sends every value again.
+        gone.set(true);
+        if let Some(port) = router.open.get_mut("pads") {
+            let _ = port.send(&[0, 0, 0]);
+        }
+        got.borrow_mut().clear();
+        gone.set(false);
+        for n in 2..=4 {
+            router.handle(&value(n), start);
+        }
+        let mut keys = Vec::new();
+        router.tick(start + RETRY * 2);
+        undelivered.take(&mut keys);
+        assert!(keys.is_empty(), "and nothing is asked for again: {keys:?}");
+        assert_eq!(*got.borrow(), [2, 3, 4], "all three, in order");
+        Ok(())
+    }
+
     /// Refuses the first `busy` opens, as a port another program holds.
     struct Scripted {
         busy: u32,
@@ -405,6 +624,7 @@ mod tests {
                 sent: Rc::clone(&sent),
             },
             undelivered.clone(),
+            Changed::default(),
         );
         let message = MidiOut {
             device: Arc::from("pads"),

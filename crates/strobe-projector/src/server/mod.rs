@@ -119,9 +119,26 @@ pub struct Shared {
     pub audit: Audit,
     /// The power sequence's timings.
     pub timing: Timing,
+    /// The page was switched off ([`Self::close`]).
+    pub closed: Arc<AtomicBool>,
 }
 
 impl Shared {
+    /// Switches the page off for good: from now every request is refused,
+    /// and a power command still waiting out a cool-down is not sent. The
+    /// listener closes when its supervisor gets to it, which can be many
+    /// seconds later if it is in the middle of an address lookup; what the
+    /// operator was told is "Off", so nothing is taken from this moment
+    /// (D1199).
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+
+    /// Whether [`Self::close`] was called.
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
     /// A copy of the configuration as it is now.
     pub fn config(&self) -> Config {
         self.config
@@ -134,7 +151,10 @@ impl Shared {
     fn units(&self, config: &Config, target: &str) -> Result<Vec<Unit>, config::ConfigError> {
         Ok(unit::units_for(config, target)?
             .into_iter()
-            .map(|unit| unit.with_timing(self.timing))
+            .map(|unit| {
+                unit.with_timing(self.timing)
+                    .with_cancel(Arc::clone(&self.closed))
+            })
             .collect())
     }
 }
@@ -159,9 +179,9 @@ fn bearer(head: &Head) -> Option<String> {
 enum Credential {
     /// The configured password, or a live cookie made from it.
     Valid,
-    /// A password or cookie that is wrong or has expired.
+    /// A password that is wrong.
     Wrong,
-    /// Neither.
+    /// Neither, or only a cookie whose session is over.
     Missing,
 }
 
@@ -183,8 +203,15 @@ fn credential(head: &Head, password: &str) -> Credential {
         .is_some_and(|given| auth::session_valid(given, password, auth::unix_now()));
     if bearer_ok || cookie_ok {
         Credential::Valid
-    } else {
+    } else if given.is_some() {
         Credential::Wrong
+    } else {
+        // A cookie that does not verify is a session that is over (it ran
+        // out, or Strobe was started again and signs with another secret),
+        // not a guess at the password: nobody can make one without the
+        // secret. Counted as guesses, the page a phone had open spent the
+        // phone's tries before its owner typed anything (D1193).
+        Credential::Missing
     }
 }
 
@@ -237,6 +264,9 @@ fn status_route(path: &str) -> Option<&str> {
 /// The reply to `head` from `peer`. Power and status block while the
 /// projectors answer.
 pub fn handle(head: &Head, peer: IpAddr, shared: &Shared) -> Reply {
+    if shared.is_closed() {
+        return Reply::json(503, &json!({"error": "the projector page is switched off"}));
+    }
     let source = peer.to_string();
     let path = head.path();
     let config = shared.config();
@@ -533,6 +563,7 @@ mod tests {
             config: Arc::new(RwLock::new(config)),
             audit: Audit::none(),
             timing: Timing::default(),
+            closed: Arc::default(),
         }
     }
 
@@ -579,6 +610,63 @@ mod tests {
             shared.config().api_warning().is_some(),
             "and the config warns about it"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_that_is_over_is_not_a_wrong_password() -> Result<()> {
+        // The page left open on a phone while Strobe was started again asks
+        // every 30 s with the cookie it has.
+        let peer = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 79));
+        let shared = shared();
+        for _ in 0..6 {
+            let reply = request_from(
+                peer,
+                "GET /api/units HTTP/1.1\r\nCookie: pj_session=1.00",
+                &shared,
+            )?;
+            assert_eq!(reply.status, 401, "it has to sign in again");
+        }
+        let right = request_from(
+            peer,
+            &format!("GET /api/units HTTP/1.1\r\nAuthorization: Bearer {PASSWORD}"),
+            &shared,
+        )?;
+        assert_eq!(
+            right.status, 200,
+            "and can: the old cookie did not use up its tries"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_page_promises_the_wait_the_power_sequence_keeps() {
+        let seconds = Timing::default().transition_limit().as_secs();
+        let promise = format!("up to {} minutes", seconds / 60);
+        assert_eq!(seconds % 60, 0, "whole minutes: {seconds} s");
+        assert_eq!(
+            PAGE.matches("is waited out, up to").count(),
+            PAGE.matches(&format!("is waited out, {promise}")).count(),
+            "every wait the page names is {promise}"
+        );
+        assert!(PAGE.contains(&promise), "and it names one");
+    }
+
+    #[test]
+    fn a_page_that_was_switched_off_takes_nothing_more() -> Result<()> {
+        let peer = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 80));
+        let shared = shared();
+        let power = format!("POST /api/power/sony/on HTTP/1.1\r\nAuthorization: Bearer {PASSWORD}");
+        let units = format!("GET /api/units HTTP/1.1\r\nAuthorization: Bearer {PASSWORD}");
+        assert_eq!(request_from(peer, &units, &shared)?.status, 200, "open");
+        shared.close();
+        for text in [&power, &units, &"GET / HTTP/1.1".to_string()] {
+            assert_eq!(
+                request_from(peer, text, &shared)?.status,
+                503,
+                "refused, with the right password too: {text}"
+            );
+        }
         Ok(())
     }
 

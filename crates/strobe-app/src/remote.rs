@@ -278,6 +278,8 @@ pub struct FeedbackOut {
     lookup: Option<(String, u16)>,
     /// The OSC settings as last applied, for the loop check on an answer.
     settings: OscSettings,
+    /// When a lookup that failed is made again ([`Self::LOOKUP_AGAIN`]).
+    retry: Option<Instant>,
     /// Resolves host names, if not the system's (a test's).
     resolver: Option<strobe_io::feedback::Resolver>,
     /// Why the feedback setting cannot be used, for the MAP pane.
@@ -285,6 +287,11 @@ pub struct FeedbackOut {
 }
 
 impl FeedbackOut {
+    /// How long after a host name was not found it is looked up again: a
+    /// tablet that joins the Wi-Fi after Strobe started would otherwise get
+    /// no feedback until the setting was touched (D1200).
+    const LOOKUP_AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
+
     /// Applies the settings: starts the sender the first time it has
     /// somewhere to send (never without the workers, as in screenshot
     /// mode), and sends everything again to a new target. A host name is
@@ -341,6 +348,7 @@ impl FeedbackOut {
     }
 
     fn apply_target(&mut self, target: Option<std::net::SocketAddr>, workers: bool) {
+        self.retry = None;
         if target == self.target {
             return;
         }
@@ -355,14 +363,21 @@ impl FeedbackOut {
     }
 
     /// Takes the answer of a host name lookup, if one has ended.
-    fn poll_lookup(&mut self) {
+    fn poll_lookup(&mut self, now: Instant) {
         let Some(answer) = self.sender.as_ref().and_then(|s| s.take_resolved()) else {
+            if self.retry.is_some_and(|at| now >= at)
+                && let (Some((host, port)), Some(sender)) = (&self.lookup, &self.sender)
+            {
+                self.retry = None;
+                sender.resolve(host, *port);
+            }
             return;
         };
         if self.lookup.as_ref() != Some(&(answer.host.clone(), answer.port)) {
             // The setting moved on while it was looking.
             return;
         }
+        let not_found = answer.address.is_err();
         let checked = answer
             .address
             .and_then(|a| strobe_io::feedback::check_loop(&self.settings, a).map(|()| a));
@@ -378,6 +393,9 @@ impl FeedbackOut {
             }
         };
         self.apply_target(target, true);
+        if not_found {
+            self.retry = Some(now + Self::LOOKUP_AGAIN);
+        }
     }
 
     /// Where feedback is going, if anywhere.
@@ -400,7 +418,7 @@ impl FeedbackOut {
         meta: Option<&strobe_scene::control::ControlBank>,
         state: strobe_io::feedback::ShowState,
     ) {
-        self.poll_lookup();
+        self.poll_lookup(now);
         let Some(sender) = self.sender.as_ref().filter(|_| self.target.is_some()) else {
             return;
         };
@@ -443,6 +461,13 @@ impl MidiFeedbackOut {
     /// Whether feedback is being sent.
     pub fn running(&self) -> bool {
         self.sender.is_some()
+    }
+
+    /// The device left or came back: its feedback port is opened afresh.
+    fn device_changed(&self, key: &str) {
+        if let Some(sender) = &self.sender {
+            sender.device_changed(key);
+        }
     }
 
     /// Messages dropped because the sender's queue was full.
@@ -706,6 +731,9 @@ impl Remote {
             Status::Devices(list) => self.devices = list,
             Status::DeviceFound(key) => {
                 log::info!("MIDI: {key} connected");
+                // The port feedback held for it belongs to before it left
+                // (D1200).
+                self.midi_feedback.device_changed(&key);
                 // A controller that came after Strobe has not been lit yet.
                 self.midi_feedback.differ.resend_device(&key);
                 self.activity
@@ -714,6 +742,7 @@ impl Remote {
             Status::DeviceLost(key) => {
                 log::warn!("MIDI: {key} disconnected");
                 self.engine.device_lost(&key);
+                self.midi_feedback.device_changed(&key);
                 self.activity
                     .note(at, format!("MIDI: {key} disconnected"), String::new(), None);
             }
@@ -789,6 +818,13 @@ impl Remote {
         }
         if let Some(hub) = &self.hub {
             hub.set_midi(&self.midi);
+        }
+        // Its faders are not heard while it is off, and can be anywhere when
+        // it is back: each picks its control up again, as after a replug.
+        // The worker closes a device switched off without saying it was
+        // lost (D1191).
+        if !enabled {
+            self.engine.device_lost(key);
         }
     }
 
@@ -1072,11 +1108,56 @@ mod tests {
         );
         let deadline = Instant::now() + std::time::Duration::from_secs(10);
         while remote.feedback.target().is_none() && Instant::now() < deadline {
-            remote.feedback.poll_lookup();
+            remote.feedback.poll_lookup(Instant::now());
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert_eq!(remote.feedback.target(), Some(to), "the answer is used");
         assert!(remote.feedback.note.is_none(), "the note clears");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn a_host_that_was_not_there_yet_is_looked_up_again() -> Result<()> {
+        let dir = dir("latelookup")?;
+        let mut remote = Remote::new(&dir, &quiet(), Instant::now());
+        let to: std::net::SocketAddr = "127.0.0.1:9000".parse()?;
+        // The tablet is not on the Wi-Fi when Strobe starts.
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let count = std::sync::Arc::clone(&asked);
+        remote.feedback.resolver = Some(strobe_io::feedback::Resolver::new(move |host, _| {
+            if count.fetch_add(1, std::sync::atomic::Ordering::AcqRel) == 0 {
+                Err(format!("feedback host \"{host}\": no such host is known"))
+            } else {
+                Ok(to)
+            }
+        }));
+        let settings = OscSettings {
+            feedback: true,
+            feedback_host: "tablet.local".to_string(),
+            feedback_port: 9000,
+            ..OscSettings::default()
+        };
+        remote.feedback.configure(&settings, true);
+        let start = Instant::now();
+        let deadline = start + std::time::Duration::from_secs(10);
+        while remote.feedback.retry.is_none() && Instant::now() < deadline {
+            remote.feedback.poll_lookup(start);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            remote.feedback.note.is_some(),
+            "it says the name is unknown"
+        );
+        assert_eq!(remote.feedback.target(), None, "and sends nowhere");
+        // Half a minute later it has joined.
+        let later = start + std::time::Duration::from_secs(31);
+        while remote.feedback.target().is_none() && Instant::now() < deadline {
+            remote.feedback.poll_lookup(later);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(remote.feedback.target(), Some(to), "it is found then");
+        assert!(remote.feedback.note.is_none(), "and the note clears");
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
@@ -1105,6 +1186,34 @@ mod tests {
             .any(|mapping| mapping.runtime.pickup.engaged());
         std::fs::remove_dir_all(&dir)?;
         assert!(!driving, "unplugged, it no longer is");
+        Ok(())
+    }
+
+    #[test]
+    fn a_device_switched_off_leaves_its_faders_to_pick_their_controls_up_again() -> Result<()> {
+        use strobe_io::Takeover;
+        let dir = dir("off-device")?;
+        let mut remote = Remote::new(&dir, &quiet(), Instant::now());
+        let mut mapping = strobe_io::Mapping::new(
+            strobe_io::Source::MidiCc {
+                device: Some("pads".to_string()),
+                channel: 1,
+                controller: 7,
+            },
+            strobe_io::Target::control("speed"),
+        );
+        mapping.runtime.pickup.filter(Takeover::Pickup, 0.1, 0.1);
+        remote.engine.mappings.push(mapping);
+        remote.set_device_enabled("pads", false);
+        // Moved to 0.9 while it was off, and switched on again.
+        remote.set_device_enabled("pads", true);
+        let jumped = remote
+            .engine
+            .mappings
+            .first_mut()
+            .and_then(|mapping| mapping.runtime.pickup.filter(Takeover::Pickup, 0.9, 0.1));
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(jumped, None, "the control does not jump to the fader");
         Ok(())
     }
 

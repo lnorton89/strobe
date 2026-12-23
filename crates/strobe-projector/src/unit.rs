@@ -42,6 +42,7 @@ use crate::pjlink::PjLink;
 use serde::Serialize;
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -234,6 +235,9 @@ pub struct Unit {
     lock: Arc<Mutex<()>>,
     via: Cell<Via>,
     timing: Timing,
+    /// Set by whoever asked, to take the command back before it is sent
+    /// ([`Self::with_cancel`], D1199).
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Unit {
@@ -257,7 +261,31 @@ impl Unit {
             lock: lock_for(key),
             via: Cell::new(Via::PjLink),
             timing: Timing::default(),
+            cancel: None,
         }
+    }
+
+    /// The same unit, whose power command is not sent once `cancel` is set:
+    /// a command waiting out a cool-down for minutes must not switch a
+    /// projector after the page it came from was switched off (D1199).
+    #[must_use]
+    pub fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Self {
+        self.cancel = Some(cancel);
+        self
+    }
+
+    /// `Err` once the command was taken back.
+    fn still_wanted(&self) -> Result<(), Error> {
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(|cancel| cancel.load(Ordering::Acquire))
+        {
+            return Err(Error::Failed(
+                "the projector page was switched off; power command not sent".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     /// The same unit with other timings (tests).
@@ -444,6 +472,7 @@ impl Unit {
         let transition = began + self.timing.transition_limit();
         let mut state = self.power_state(Some(deadline))?;
         while state.transitional() {
+            self.still_wanted()?;
             if Instant::now() > transition {
                 return Err(Error::Failed(format!(
                     "still {} after {:.0}s; not sending power command",
@@ -477,6 +506,7 @@ impl Unit {
                     });
                 }
                 if now != target {
+                    self.still_wanted()?;
                     self.call(Call::SetPower(on))?;
                     commanded = true;
                 }

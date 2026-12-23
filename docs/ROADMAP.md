@@ -146,12 +146,64 @@ which backend proved a claim.
   M-04's overlay, M-06's sender list, G-07's Apple provider. The rest waits on
   a machine, a device or a person; the backlog's execution queue lists them.
 - **Library prepared behind a show, and a reset while preparing (2026-12-20, D1115 to D1123, #348 to #354, #358).** G-15: a scene prepared behind a playing scene is finished in steps (D1117), allocates its mip chains with zero levels (D1118), and is built with one-texel targets and finals that are made at full size when it is shown (D1119, D1121); its files, folder stamp and presets are read on a worker (D1122). On the T480 the worst gap behind a show with the library cold went 229.9 to 81.0 to 63.3 ms (warm 59.5 and 44.8; BENCHMARKS.md, `hardware/T480.md`). The two cold gaps of about 50 ms that were left are closed by #354 (D1123): a scene's source text is built once and on the read worker, its programs are looked up in the cache a few a frame, and the link helper hands back the binary it wrote; the worst gap is now 37.4 ms cold and 33.1 ms warm, with none over 100 ms, at the price of about 6 s more to prepare the library cold (51.5 s against 45.5 s; `hardware/T480.md`). Since D1131 a prepared scene's binaries are read on the read worker, and G-15 is Built: a T480 thumbnail-pass log is owed. R-22: a loss blames a scene only when one could have caused it, with several nobody is blamed and scenes are prepared one at a time (D1115, D1116), and a scene set aside after a lost context is said to be, not to have failed to compile or hung the GPU (D1120); driven on the RX 580 and the T480.
+- **Release review of what draws, for v0.7.0 (2026-12-22, D1188, D1189).** The 22 scenes of
+  v0.6.0 draw the same frames, bit for bit, on today's renderer as on v0.6.0's: at 640x360,
+  1365x767, half scale and 1x1, in both dialects (Mesa llvmpipe); the library's own edits change
+  only the four VR scenes that moved work into smaller buffers (D1151, D1152). All 29 compile in
+  both dialects and draw at 4K. Fixed: a script that spends its frames in slow built-in calls is
+  paused like one that loops (D1188); a global named like a swizzle (`x`, `rgb`) has its
+  initializer moved into `main` again, which the array rule of #398 stopped and ANGLE refused;
+  Plasma Pulse passes the flash rule (D1189). A shader with one expression of 400,000 terms
+  overflows the stack inside Mesa's compiler; that is the driver's, and nothing here stops it.
+  One difference from v0.6.0 is left as it is: a mipmapped scene picture's smaller levels are
+  cut on the decoding thread since G-10 and no longer by `glGenerateMipmap`, and they differ from
+  the driver's by up to 3 steps in 255 (measured on an RX 580, whose own levels round down). Of
+  45 scenes of an installed Synesthesia library that draw without their scripts, 39 are
+  identical to v0.6.0 and the 6 that differ all read such a picture small.
+- **An update offers to bring your scenes along, and smaller losses closed (2026-12-22, D1202 to
+  D1204).** A new version started beside an older version's folder shows one notice with one
+  button and copies `user-scenes` and the presets on shipped scenes: copy only, nothing replaced,
+  links not followed, off the frame thread (`carryover`). The audio input chosen in Settings is
+  opened again at the next start. `ui.toml` and `show-control.json` saved as UTF-16 are read. A
+  close by Alt+F4, the taskbar or the system's title bar asks before unsaved Editor files or
+  playlist edits are lost. CONTRIBUTING says what to press when a release run is red only for a
+  macOS job that got no runner.
 - **The show-safety work of the week, looked at together (2026-12-22, D1182 to D1184).** R-07,
   G-15: a scene that hangs in the preview is set aside and not the live one, which used to leave
   the output black; a playlist opened while a thumbnail was half made could wait for it for ever; on
   ANGLE going past scenes to the one wanted stopped the show for 0.8 s at each; a scene asked for with
   the control window minimised was compiled on the frame thread; and an edit no longer puts an anchored
   show behind. Driven on the RX 580 before and after; the T480 is owed.
+- **Release review of running a show (2026-12-22, D1191 to D1193).** Read for v0.7.0:
+  the playlist clock and its edits, controllers, the projector page. A fader mapped to the
+  staged deck picks the mix up instead of throwing the staged scene onto the output; a MIDI
+  device switched off drops its pick-ups, and the first value sent to a replugged one is no
+  longer lost (D1191). An edit to the live cue no longer sends the show to a twin of it
+  further down the set (D1192). An unreadable `projectors.json` is kept before a switch writes
+  a new one, a session that is over does not count as a wrong password, and the phone page
+  names the five-minute wait the power sequence keeps (D1193). Nothing here was tried on a
+  hardware controller or a projector.
+- **Release review of running a show, second round (2026-12-22, D1199 to D1201).** What the
+  first round left, and the audio, the scene cache, macros and OSC feedback read. The projector
+  page takes nothing from the moment it is switched off, and a power command waiting out a
+  cool-down is not sent after it (D1199). MIDI feedback opens a new port when its device left
+  and came back, a feedback host name is sent to over IPv4, and a name that was not found is
+  looked up again every 30 s (D1200). An autosave no longer lands after a Save; a playing show
+  whose schedule has no place for now carries on after a sleep instead of standing still until
+  its anchor; the audio delay is as long as set; a device that fails as soon as it opens is
+  said to, and a lost one is named; a tapped tempo is not a new song (D1201).
+  show behind. Closing a playlist that compiles no longer stops the show there either, a feed or a headset
+  counts as a picture everywhere, and a load survives a lost context (D1205). Driven on the RX 580 before and after; the T480 is owed.
+- **The release review's suspicions about what draws, each settled (2026-12-22, D1207 to D1209).**
+  A Shadertoy re-import no longer takes a folder a person named for the earlier import, so a
+  hand-made copy is never offered for replacing or replaced. `#include` opens again on a volume
+  that cannot resolve a path (some RAM disks and network drives), where v0.6.0 opened it. The
+  log says when the GPU was late with NDI pictures and when reopening a sender held a frame.
+  Refuted: a Spout sender that resizes between the connect and the read (Spout checks again
+  before it writes), stale NDI pictures while a receiver stays, and a 400,000-term expression
+  on the RX 580 (its own driver and ANGLE's three backends compile it; only Mesa falls over,
+  R-24). Measured and left: a preset save is 2.7 ms on an NVMe SSD (C-17). Not measurable
+  here: how long the NDI runtime takes to open a sender (M-14).
 - **Upgrading from v0.6.0, checked with v0.6.0's own files (2026-12-22, D1185 to D1187).** The
   files v0.6.0 writes are a fixture (`crates/strobe-app/tests/fixtures/v0.6.0/`) and `upgrade.rs`
   loads each with today's code: no setting, mapping, cue, preset, projector or paired phone is

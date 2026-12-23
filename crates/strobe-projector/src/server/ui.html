@@ -281,7 +281,7 @@ button.ghost { min-height: 36px; padding: 8px 4px; background: none; color: var(
   </section>
 </main>
 <footer>
-  <p>Power switches the projectors themselves. A warming or cooling unit is waited out, up to 90 s.</p>
+  <p>Power switches the projectors themselves. A warming or cooling unit is waited out, up to 5 minutes.</p>
   <button id="install" type="button" class="ghost" hidden>Install app</button>
 </footer>
 <script>
@@ -358,7 +358,7 @@ document.addEventListener('click', async e => {
   if (a === 'off') disarm(b);
   const name = t === 'all' ? 'all projectors' : (units[t] ? units[t].name : t);
   lock(true);
-  say(a === 'status' ? 'Asking ' + name + '…' : `Sending ${a} to ${name}… a warming or cooling unit is waited out, up to 90 s.`, true);
+  say(a === 'status' ? 'Asking ' + name + '…' : `Sending ${a} to ${name}… a warming or cooling unit is waited out, up to 5 minutes.`, true);
   try {
     if (a !== 'status') {
       const [, r] = await api(`/api/power/${t}/${a}`, 'POST');

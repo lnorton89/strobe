@@ -407,3 +407,126 @@ fn one_read_serves_every_sender_and_comes_back_with_the_tag_it_began_with() -> R
     }
     Ok(())
 }
+
+/// A host that stops asking for pixels and asks again (the last NDI receiver
+/// left and another came) forgets the reads still in the ring: the first
+/// picture after that was drawn after it, not before the pause.
+#[test]
+fn reads_forgotten_after_a_pause_bring_no_picture_from_before_it() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut stage = ShareStage::new(gl, &caps).map_err(|e| anyhow!("{e}"))?;
+        let red = source(gl, 2, 2, &[RED, RED])?;
+        let green = source(gl, 2, 2, &[GREEN, GREEN])?;
+        let want = pixels_only(None, false);
+        arrival(gl, &mut stage, &red, want)?;
+        // Two more reads of red under way and one arrived, none taken.
+        for _ in 0..2 {
+            stage.prepare(&red, want).map_err(|e| anyhow!("{e}"))?;
+            gl.finish();
+        }
+        // The pause: frames that ask for no pixels.
+        let texture_only = Want {
+            pixels: false,
+            texture: true,
+            ..want
+        };
+        stage
+            .prepare(&red, texture_only)
+            .map_err(|e| anyhow!("{e}"))?;
+        stage.forget_reads();
+        let (bytes, _) = arrival(gl, &mut stage, &green, want)?;
+        for (index, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
+            assert_pair(chunk, pair(GREEN_UYVY), &format!("{api:?} pair {index}"));
+        }
+    }
+    Ok(())
+}
+
+/// The picture's size changes while a sender reads it (a new output size, a
+/// render scale): no picture of the old size, and none of the old bytes at
+/// the new size, is handed over after the change.
+#[test]
+fn a_size_that_changes_mid_stream_hands_over_only_whole_pictures_of_the_new_size() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut stage = ShareStage::new(gl, &caps).map_err(|e| anyhow!("{e}"))?;
+        let red = source(gl, 2, 2, &[RED, RED])?;
+        let green = source(gl, 2, 2, &[GREEN, GREEN])?;
+        arrival(gl, &mut stage, &red, pixels_only(Some([8, 4]), false))?;
+        // Reads of the old size are under way when the size changes.
+        stage
+            .prepare(&red, pixels_only(Some([8, 4]), false))
+            .map_err(|e| anyhow!("{e}"))?;
+        let mut taken = 0;
+        for _ in 0..PATIENCE {
+            stage
+                .prepare(&green, pixels_only(Some([4, 2]), false))
+                .map_err(|e| anyhow!("{e}"))?;
+            gl.finish();
+            if let Some((bytes, size)) = stage.take_pixels() {
+                taken += 1;
+                assert_eq!(size, [4, 2], "{api:?}: only the new size");
+                assert_eq!(bytes.len(), 4 * 2 * 2, "{api:?}: and its bytes");
+                for (index, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
+                    assert_pair(chunk, pair(GREEN_UYVY), &format!("{api:?} pair {index}"));
+                }
+            }
+        }
+        assert!(taken > 0, "{api:?}: pictures flow again at the new size");
+        if let Some(code) = gl.error() {
+            return Err(anyhow!("{api:?}: GL error 0x{code:x}"));
+        }
+    }
+    Ok(())
+}
+
+/// Sizes no multiple of anything: an odd width and height at the picture's
+/// own size, and one pixel. Rows stay top first and whole, with no padding.
+#[test]
+fn odd_sizes_and_one_pixel_pack_whole_rows_top_first() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut stage = ShareStage::new(gl, &caps).map_err(|e| anyhow!("{e}"))?;
+        // GL's first row is the bottom: green everywhere but the top row.
+        let mut rows = vec![GREEN; 766];
+        rows.push(RED);
+        let picture = source(gl, 1365, 767, &rows)?;
+        let (bytes, size) = arrival(gl, &mut stage, &picture, pixels_only(None, false))?;
+        assert_eq!(size, [1364, 767], "{api:?}: the even width below");
+        assert_eq!(bytes.len(), 1364 * 2 * 767, "{api:?}: two bytes a pixel");
+        let row = 1364 * 2;
+        let (top, rest) = bytes.split_at(row);
+        for (index, chunk) in top.as_chunks::<4>().0.iter().enumerate() {
+            assert_pair(chunk, pair(RED_UYVY), &format!("{api:?} top pair {index}"));
+        }
+        for (index, chunk) in rest.as_chunks::<4>().0.iter().enumerate() {
+            assert_pair(
+                chunk,
+                pair(GREEN_UYVY),
+                &format!("{api:?} lower pair {index}"),
+            );
+        }
+
+        let dot = source(gl, 1, 1, &[RED])?;
+        let (bytes, size) = arrival(gl, &mut stage, &dot, pixels_only(None, false))?;
+        assert_eq!(size, [2, 1], "{api:?}: one pixel is sent as a pair");
+        assert_pair(&bytes, pair(RED_UYVY), &format!("{api:?} the one pair"));
+        if let Some(code) = gl.error() {
+            return Err(anyhow!("{api:?}: GL error 0x{code:x}"));
+        }
+    }
+    Ok(())
+}

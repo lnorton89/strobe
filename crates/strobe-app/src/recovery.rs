@@ -1329,6 +1329,14 @@ pub enum Blame {
     Nobody,
 }
 
+/// Whether a scene that was still being loaded when the context was lost is
+/// asked for again in the new one (D1205): somebody wanted it. Not when the
+/// loss was put down to it, nor when it is `out` for the run.
+#[must_use]
+pub fn ask_again(loading: &str, blame: &Blame, out: bool) -> bool {
+    !out && !matches!(blame, Blame::Prepared { scene, .. } if scene == loading)
+}
+
 /// The scene a recovery puts on the output when it does not load the one
 /// that was playing again (left out, quarantined or blamed as the
 /// culprit): the scene that was on the output before it in this run, one
@@ -2179,6 +2187,31 @@ mod tests {
             "the one that never got past it"
         );
         assert!(!culprits.quarantined("live"), "the live scene plays on");
+    }
+
+    #[test]
+    fn a_load_that_was_under_way_at_a_loss_is_asked_for_again_unless_it_did_it() {
+        let blamed = |scene: &str| Blame::Prepared {
+            scene: scene.to_string(),
+            job: Job::Load,
+            losses: 1,
+            driver: false,
+            quarantined: false,
+        };
+        assert!(!ask_again("new", &blamed("new"), false), "the suspect");
+        assert!(ask_again("new", &blamed("other"), false), "another one");
+        assert!(
+            ask_again("new", &Blame::Playing { quarantined: true }, false),
+            "the scene that played"
+        );
+        assert!(
+            ask_again("new", &Blame::Innocent { preparing: None }, false),
+            "another program"
+        );
+        assert!(
+            !ask_again("new", &Blame::Nobody, true),
+            "left out for the run"
+        );
     }
 
     #[test]
