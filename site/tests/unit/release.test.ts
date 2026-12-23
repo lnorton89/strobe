@@ -207,7 +207,11 @@ describe("the browser's lookup", () => {
 });
 
 describe("a hand-written list of what the next release adds", () => {
-  const released = (slugs: string[]) => ({ tag: "v9.8.7", slugs: new Set(slugs) });
+  const released = (slugs: string[], decisions: string[] = []) => ({
+    tag: "v9.8.7",
+    slugs: new Set(slugs),
+    decisions: new Set(decisions),
+  });
 
   it("is shown against the release that lacks what it promises", () => {
     expect(nextListTag("29-new-scene", released(["01-old-scene"]))).toBe("v9.8.7");
@@ -218,6 +222,11 @@ describe("a hand-written list of what the next release adds", () => {
     // The site is rebuilt when a release is published (deploy-site.yml): that
     // build's release ships the promised scene, and must not call it unreleased.
     expect(nextListTag("29-new-scene", released(["01-old-scene", "29-new-scene"]))).toBeUndefined();
+  });
+
+  it("may name a decision, for a feature that brings no scene", () => {
+    expect(nextListTag("D902", released(["01-old-scene"], ["D901"]))).toBe("v9.8.7");
+    expect(nextListTag("D902", released(["01-old-scene"], ["D901", "D902"]))).toBeUndefined();
   });
 
   it("is left out when the build could not read the release's scenes", () => {

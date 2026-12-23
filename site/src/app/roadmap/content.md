@@ -4,48 +4,30 @@ What is built, what comes next, and what is verified on which machine.
 
 <!-- @next-release-until -->
 
-29-cymatic-macro
+D1219
 
 <!-- @next-release -->
 
-### Seven new scenes
+### Any control can react
 
-A black hole, a jellyfish, ink in water, a paper theatre, liquid chrome, rain on a
-window and water in slow motion. They already play in the browser.
+Right-click a slider, switch, list, colour or button, choose *React to the music*,
+and it moves with the bass at once. Your own value is kept, and comes back when you
+stop it.
 
-### A staged scene
+### Bands, events and LFOs
 
-Set a scene up beside the live one, mix it in on a fader at any level, then Take it
-or Eject it, over a running playlist too.
+Follow a band of the sound, a beat, a downbeat, a drop, a breakdown or a new song, or
+an LFO in time with the music. Attack, release and amount shape the movement.
 
-### Playlists built by clicking
+### Presets that move
 
-Pick scenes in the Library or add them from a card's menu, then save the playlist
-from the app. Writing the file by hand still works.
+A preset saves what reacts as well as the values, so a playlist cue can bring its own
+movement with it.
 
-### A Back button
+### A limit on flashing
 
-Clicked the wrong scene? Back loads the one before, with its controls as they were.
-
-### More senders
-
-Up to eight Spout and NDI senders, each with its own name and picture. An NDI
-stream can carry the sound Strobe hears, from a switch that is off by default.
-
-### A tempo setting
-
-When Strobe reads a track at half or double its tempo, a setting says which to
-prefer.
-
-### Fewer pauses
-
-Scenes are prepared behind the one playing, and five of the slowest scenes in the
-library take 14 to 37% less time at 1080p on an RX 580.
-
-### Recovery from a GPU reset
-
-The show comes back after a graphics reset, and a scene that caused one is set
-aside instead of being loaded again.
+An LFO turns at most three times a second, and a switch, list or button is moved by a
+reaction no more often than that.
 
 <!-- @activity-note -->
 

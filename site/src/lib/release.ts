@@ -217,15 +217,21 @@ export function formatBytes(bytes: number): string {
 /**
  * The release a hand-written "in the next release" list is still ahead of, or
  * undefined once it is not. The list names one thing it promises (`until`, a
- * scene's folder name): while the release the build compared the checkout with
- * does not ship that scene, the list is news; once a release ships it, the
+ * scene's folder name, or a decision's number for a feature with no scene of
+ * its own, D1226): while the release the build compared the checkout with
+ * does not have it, the list is news; once a release ships it, the
  * list describes the download and is not shown, with no edit on the day of
  * the release (D1196). A build that could not read the release's scenes shows
  * nothing, as it marks nothing.
  */
 export function nextListTag(
   until: string,
-  released: { tag: string; slugs: ReadonlySet<string> } | undefined,
+  released:
+    | { tag: string; slugs: ReadonlySet<string>; decisions: ReadonlySet<string> }
+    | undefined,
 ): string | undefined {
-  return released && !released.slugs.has(until.trim()) ? released.tag : undefined;
+  const name = until.trim();
+  return released && !released.slugs.has(name) && !released.decisions.has(name)
+    ? released.tag
+    : undefined;
 }
