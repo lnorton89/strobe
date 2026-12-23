@@ -261,6 +261,7 @@ impl SceneRead {
     /// nothing else: any thread may call it.
     pub fn read(dir: &Path, presets: bool, prepare: Option<Prepare>) -> Result<Self, LoadError> {
         let t0 = std::time::Instant::now();
+        crate::prerender::slow_disk(dir);
         let scene = SceneFolder::load(dir)?;
         let presets = presets.then(|| preset::load_all(dir));
         let read_ms = t0.elapsed().as_secs_f64() * 1000.0;

@@ -114,6 +114,7 @@
 //! frees the scene and the egui painter explicitly first. A lost context
 //! skips the explicit frees: the driver reclaims them.
 
+use crate::arriving::{Arrival, Arriving};
 use crate::audio::AudioInput;
 use crate::behind::{self, Behind};
 use crate::cli::{AudioArg, Cli};
@@ -897,11 +898,9 @@ struct HandFade {
 struct Loading {
     /// The library scene being loaded.
     index: usize,
-    /// Its folder's stamp, taken before it was read (D542).
-    stamp: Option<Stamp>,
     /// When the load was asked for, for its log line.
     started: Instant,
-    pending: session::PendingSession,
+    scene: Arriving,
     /// The driver has gone too long without finishing it (D1164).
     overdue: bool,
 }
@@ -974,9 +973,7 @@ struct Carried {
 struct PreviewLoading {
     /// Its library row when it was asked for.
     index: usize,
-    /// Its folder's stamp, taken before it was read.
-    stamp: Option<Stamp>,
-    pending: session::PendingSession,
+    scene: Arriving,
 }
 
 /// A scene given up while it was being built (D1183).
@@ -1336,6 +1333,9 @@ struct Running {
     warnings: crate::warnings::Warnings,
     /// Which library entry the browser's preview holds.
     preview_index: Option<usize>,
+    /// The folder's stamp from before that scene was read, for when it is
+    /// taken live and later parked.
+    preview_stamp: Option<Stamp>,
     /// A preview the UI asked for, prepared after the frame is painted
     /// (preparing compiles shaders, like a load).
     pending_preview: Option<usize>,
@@ -1819,6 +1819,9 @@ impl Running {
             previous = crate::runmarker::Previous::default();
         }
         let faults = Faults::from_env();
+        if let Some(each) = faults.slow_disk() {
+            prerender::make_disk_slow(each, "");
+        }
         let opened = stack.output.window().inner_size();
         let opened_size = [opened.width, opened.height];
         let output_place = stack.output.window().outer_position().ok();
@@ -1858,6 +1861,7 @@ impl Running {
             notice: None,
             warnings: crate::warnings::Warnings::default(),
             preview_index: None,
+            preview_stamp: None,
             pending_preview: None,
             preview_clock: now,
             deck: crate::deck::Deck::default(),
@@ -3246,7 +3250,7 @@ impl Running {
             .or_else(|| {
                 self.loading
                     .as_ref()
-                    .map(|loading| loading.pending.dir().to_path_buf())
+                    .map(|loading| loading.scene.dir().to_path_buf())
             })
             .and_then(|dir| {
                 let index = self.library_index_of(&dir)?;
@@ -3409,6 +3413,7 @@ impl Running {
             // The preview and a load that was waiting belonged to the lost
             // context; the scene that was playing is reloaded below.
             preview_index: None,
+            preview_stamp: None,
             pending_preview: None,
             deck: crate::deck::Deck::default(),
             controls_staged: false,
@@ -3849,6 +3854,14 @@ impl Running {
         self.step_thumbnails();
         self.store_pictures();
         self.poll_generate();
+        // A load goes on at the output's rate, not at that of a control window
+        // nobody sees: twice a second behind a fullscreen output.
+        if now >= self.next_output && self.loading.is_some() {
+            self.poll_loading();
+            if self.rebuild.is_some() {
+                return Instant::now();
+            }
+        }
         if now >= self.next_output {
             // A minimised output gets no `RedrawRequested` and has nothing
             // to swap to: its frames run from here as if it were hidden, so
@@ -4674,6 +4687,17 @@ impl Running {
 
     /// Loads scene `index` with its clock starting at `start` seconds.
     fn load_from(&mut self, index: usize, start: f32) {
+        // The folder as it is now, before it is read (D542).
+        let stamp = self
+            .library
+            .entries
+            .get(index)
+            .and_then(|entry| prerender::stamp(&entry.dir));
+        self.load_stamped(index, start, stamp);
+    }
+
+    /// [`Self::load_from`] for a folder that was just looked at.
+    fn load_stamped(&mut self, index: usize, start: f32, stamp: Option<Stamp>) {
         let Some(entry) = self.library.entries.get(index).cloned() else {
             return;
         };
@@ -4696,8 +4720,6 @@ impl Running {
             self.stack.gfx.caps().info.max_texture_size,
         );
         let started = Instant::now();
-        // The folder as it is now, before it is read (D542).
-        let stamp = prerender::stamp(&entry.dir);
         let parked = self
             .stack
             .prerendered
@@ -4736,38 +4758,24 @@ impl Running {
         let Some(entry) = self.library.entries.get(index).cloned() else {
             return self.cancel_loading();
         };
-        // The folder as it is now, before it is read (D542).
-        let stamp = prerender::stamp(&entry.dir);
-        // Asked for again while it is being built: a second click, a pad that
+        // Asked for again while it is on its way: a second click, a pad that
         // bounces. Beginning again would only make it later (D1183).
-        if stamp.is_some()
-            && self
-                .loading
-                .as_ref()
-                .is_some_and(|had| had.stamp == stamp && had.pending.dir() == entry.dir)
+        if let Some(had) = self
+            .loading
+            .as_mut()
+            .filter(|had| had.scene.dir() == entry.dir)
         {
+            had.scene.ask_again();
             return;
         }
         self.cancel_loading();
-        // A parked copy its folder has moved on from (its picture was made
-        // since, or it was edited) is a whole load, not a parked scene's.
-        let parked = self.stack.prerendered.is_fresh(&entry.dir, stamp);
-        if parked && self.picture_is_live() && self.undrawn.settling(&entry.dir, Instant::now()) {
-            // Prepared a moment ago, and the driver is not done with it: it
-            // stays asked for, unless something else was meanwhile, and the
-            // scene there is plays on (D1210).
-            self.pending_load.get_or_insert(entry.dir);
-            return;
-        }
-        if parked || !self.stack.gfx.gl().links_off_thread() {
+        if !self.stack.gfx.gl().links_off_thread() {
             self.load(index);
             return;
         }
         if !self.make_current(Surface::Output) {
             return;
         }
-        // A copy that is out of date is let go of.
-        drop(self.stack.prerendered.take(&entry.dir, None));
         if self.stack.show.is_some() {
             self.unload_show("a scene was loaded by hand");
         }
@@ -4777,51 +4785,28 @@ impl Running {
             self.render_scale,
             self.stack.gfx.caps().info.max_texture_size,
         );
-        let started = Instant::now();
         // In preparation until it is installed or gives up (D1113).
         self.prep_begin(Job::Load, &entry.name);
-        match Session::begin(
-            self.stack.gfx.gl(),
-            self.stack.gfx.caps(),
-            &entry.dir,
-            &entry.name,
-            size,
-            self.start_time,
-            &mut self.audio,
-        ) {
-            Ok(pending) => {
-                log::debug!(
-                    "loading {}: shaders handed to the driver in {:.0} ms",
-                    entry.name,
-                    started.elapsed().as_secs_f64() * 1000.0
-                );
-                // In a headset's immersive mode the scene's eyes compile
-                // beside its own shaders (D860).
-                #[cfg(feature = "vr")]
-                if let Some(vr) = self.vr.as_ref() {
-                    vr.begin_eyes(
-                        &mut self.stack.vr,
-                        self.stack.gfx.gl(),
-                        self.stack.gfx.caps(),
-                        &pending,
-                    );
-                }
-                self.run_marker.coming(Some(&entry.name));
-                self.loading = Some(Loading {
-                    index,
-                    stamp,
-                    started,
-                    pending,
-                    overdue: false,
-                });
-                // A driver that was already done needs no extra frame.
-                self.poll_loading();
-            }
-            Err(error) => {
-                self.load_failed(index, &entry, &error);
-                self.prep_end(Job::Load, &entry.name);
-            }
-        }
+        self.run_marker.coming(Some(&entry.name));
+        // Its folder is read, and compared with the copy that is parked, on a
+        // worker (D1211).
+        self.loading = Some(Loading {
+            index,
+            started: Instant::now(),
+            scene: Arriving::ask(
+                self.stack.gfx.gl(),
+                self.stack.gfx.caps(),
+                &entry.dir,
+                &entry.name,
+                size,
+                self.start_time,
+                self.stack.prerendered.parked_stamp(&entry.dir),
+            ),
+            overdue: false,
+        });
+        // With no picture to hold up the read is waited for, and a driver that
+        // was already done needs no extra frame.
+        self.poll_loading();
     }
 
     /// Swaps in the scene [`Self::begin_load`] started, once the driver has
@@ -4831,40 +4816,84 @@ impl Running {
         if self.loading.is_none() || !self.make_current(Surface::Output) {
             return;
         }
-        let gl = self.stack.gfx.gl();
-        if !self.loading.as_mut().is_some_and(|loading| {
-            loading
-                .pending
-                .ready_to_draw(gl, self.stack.gfx.caps(), strobe_gfx::Settle::Asked)
-        }) {
-            // Asked for, so it is waited for; but the library behind it is not
-            // kept waiting as well (D1164).
-            if let Some(loading) = self.loading.as_mut()
-                && !loading.overdue
-                && loading.pending.overdue(gl)
-            {
-                loading.overdue = true;
-                log::warn!(
-                    "{}: {}; still waiting for it, and the library is prepared meanwhile",
-                    loading.pending.name(),
-                    strobe_gfx::helper::TIMED_OUT
-                );
+        let gl = self.stack.gfx.gl().clone();
+        gl.picture_is_live(self.picture_is_live());
+        let Some(loading) = self.loading.as_mut() else {
+            return;
+        };
+        if loading.scene.is_outdated() {
+            // Edited, and asked for again since: from the start.
+            let dir = loading.scene.dir().to_path_buf();
+            self.cancel_loading();
+            if let Some(index) = self.library_index_of(&dir) {
+                self.begin_load(index);
             }
             return;
         }
-        // The pictures go up a frame's budget at a time (G-10).
-        if self
-            .loading
-            .as_mut()
-            .is_some_and(|loading| !loading.pending.stage_pictures(gl))
+        let polled = loading.scene.poll(
+            &gl,
+            self.stack.gfx.caps(),
+            &mut self.audio,
+            strobe_gfx::Settle::Asked,
+        );
+        // In a headset's immersive mode the scene's eyes compile beside its own
+        // shaders (D860).
+        #[cfg(feature = "vr")]
+        if let Some(vr) = self.vr.as_ref()
+            && let Some(pending) = loading.scene.just_begun()
         {
-            return;
+            vr.begin_eyes(&mut self.stack.vr, &gl, self.stack.gfx.caps(), pending);
+        }
+        match polled {
+            Ok(Arrival::Waiting) => {
+                // Asked for, so it is waited for; but the library behind it is
+                // not kept waiting as well (D1164).
+                if !loading.overdue && loading.scene.overdue(&gl) {
+                    loading.overdue = true;
+                    log::warn!(
+                        "{}: {}; still waiting for it, and the library is prepared meanwhile",
+                        loading.scene.name(),
+                        strobe_gfx::helper::TIMED_OUT
+                    );
+                }
+                return;
+            }
+            Ok(Arrival::Parked) => {
+                let (dir, stamp) = (loading.scene.dir().to_path_buf(), loading.scene.stamp());
+                if self.picture_is_live() && self.undrawn.settling(&dir, Instant::now()) {
+                    // Prepared a moment ago, and the driver is not done with it:
+                    // the scene there is plays on (D1210).
+                    return;
+                }
+                self.loading = None;
+                self.prep_end_job(Job::Load);
+                let Some(index) = self.library_index_of(&dir) else {
+                    self.run_marker.coming(None);
+                    return;
+                };
+                if self.stack.prerendered.is_fresh(&dir, stamp) {
+                    self.load_stamped(index, self.start_time, stamp);
+                } else {
+                    // Let go of meanwhile: it is read after all.
+                    self.begin_load(index);
+                }
+                return;
+            }
+            // The pictures go up a frame's budget at a time (G-10).
+            Ok(Arrival::Ready)
+                if loading
+                    .scene
+                    .pending_mut()
+                    .is_some_and(|pending| !pending.stage_pictures(&gl)) =>
+            {
+                return;
+            }
+            Ok(Arrival::Ready) | Err(_) => {}
         }
         let Some(Loading {
             index,
-            stamp,
             started,
-            pending,
+            scene,
             overdue: _,
         }) = self.loading.take()
         else {
@@ -4872,13 +4901,24 @@ impl Running {
         };
         // Found by folder: a rescan meanwhile (an import landing, the drop
         // folder) may have moved it to another row (D753).
-        let Some((index, entry)) = pending_entry(&self.library.entries, index, pending.dir())
-        else {
+        let Some((index, entry)) = pending_entry(&self.library.entries, index, scene.dir()) else {
             // The scene has left the library.
             self.run_marker.coming(None);
             self.prep_end_job(Job::Load);
             return;
         };
+        let stamp = scene.stamp();
+        let pending = match (polled, scene.into_pending()) {
+            (Ok(_), Some(pending)) => pending,
+            (Ok(_), None) => return self.prep_end(Job::Load, &entry.name),
+            (Err(error), _) => {
+                self.load_failed(index, &entry, &error);
+                self.prep_end(Job::Load, &entry.name);
+                return;
+            }
+        };
+        // A copy that is out of date is let go of.
+        drop(self.stack.prerendered.take(&entry.dir, None));
         let finishing = Instant::now();
         let finished = pending.finish(self.stack.gfx.gl(), self.stack.gfx.caps());
         log::debug!(
@@ -5204,7 +5244,7 @@ impl Running {
         let Some(entry) = self.library.entries.get(index).cloned() else {
             return;
         };
-        let stamp = prerender::stamp(&entry.dir);
+        let stamp = self.preview_stamp.take();
         self.deck_commit = true;
         self.install(index, &entry, stamp, Instant::now(), false, session);
         self.deck_commit = false;
@@ -5237,8 +5277,10 @@ impl Running {
             && let Some(loading) = self.loading.take()
         {
             // Not by its row: a rescan may have given that to another (D1182).
-            let name = loading.pending.name().to_string();
-            self.give_up_building(loading.pending);
+            let name = loading.scene.name().to_string();
+            if let Some(pending) = loading.scene.into_pending() {
+                self.give_up_building(pending);
+            }
             self.run_marker.coming(None);
             self.prep_end(Job::Load, &name);
         }
@@ -5878,9 +5920,8 @@ impl Running {
         let Some(dir) = self.undrawn.take_next(now, live) else {
             return;
         };
-        let stamp = prerender::stamp(&dir);
-        let Some(mut session) = self.stack.prerendered.take(&dir, stamp) else {
-            // Shown meanwhile, or changed: its load draws it.
+        let Some((mut session, stamp)) = self.stack.prerendered.take_to_park(&dir) else {
+            // Shown meanwhile: its load drew it.
             return;
         };
         if !self.make_current(Surface::Output) {
@@ -5891,9 +5932,7 @@ impl Running {
         session.prime_background(&mut self.audio, self.start_time);
         session.player.release_targets();
         log::debug!("prerender: {name}: its first draw is made (D1178)");
-        if let Some(stamp) = stamp {
-            self.stack.prerendered.park(dir, session, stamp);
-        }
+        self.stack.prerendered.park(dir, session, stamp);
         self.prep_end(Job::Prerender, &name);
         if !live {
             self.prerender_next = prerender::next_step(now, Instant::now());
@@ -6100,50 +6139,41 @@ impl Running {
             return;
         }
         let size = self.preview_size();
-        // Asked for again while it is being built (D1183).
-        let stamp = prerender::stamp(&entry.dir);
-        if stamp.is_some()
-            && self
-                .stack
-                .preview_loading
-                .as_ref()
-                .is_some_and(|had| had.stamp == stamp && had.pending.dir() == entry.dir)
+        // Asked for again while it is on its way (D1183).
+        if let Some(had) = self
+            .stack
+            .preview_loading
+            .as_mut()
+            .filter(|had| had.scene.dir() == entry.dir)
         {
+            had.scene.ask_again();
             return;
         }
         // The one being built was for an earlier click: the last one wins.
         self.cancel_preview_loading();
         self.prep_begin(Job::Load, &entry.name);
-        let begun = Session::begin(
-            self.stack.gfx.gl(),
-            self.stack.gfx.caps(),
-            &entry.dir,
-            &entry.name,
-            size,
-            self.start_time,
-            &mut self.audio,
-        );
-        match begun {
-            Ok(pending) => {
-                self.stack.preview_loading = Some(PreviewLoading {
-                    index,
-                    stamp,
-                    pending,
-                });
-                self.poll_preview_loading();
-            }
-            Err(error) => {
-                self.prep_end(Job::Load, &entry.name);
-                self.preview_failed(index, &entry, &error);
-            }
-        }
+        self.stack.preview_loading = Some(PreviewLoading {
+            index,
+            scene: Arriving::ask(
+                self.stack.gfx.gl(),
+                self.stack.gfx.caps(),
+                &entry.dir,
+                &entry.name,
+                size,
+                self.start_time,
+                None,
+            ),
+        });
+        self.poll_preview_loading();
     }
 
     /// Lets go of a preview that is still being built.
     fn cancel_preview_loading(&mut self) {
         if let Some(loading) = self.stack.preview_loading.take() {
-            let name = loading.pending.name().to_string();
-            self.give_up_building(loading.pending);
+            let name = loading.scene.name().to_string();
+            if let Some(pending) = loading.scene.into_pending() {
+                self.give_up_building(pending);
+            }
             self.prep_end(Job::Load, &name);
         }
     }
@@ -6155,37 +6185,56 @@ impl Running {
         if self.stack.preview_loading.is_none() || !self.make_current(Surface::Control) {
             return;
         }
-        let gl = self.stack.gfx.gl();
-        let caps = self.stack.gfx.caps();
         let live = self.picture_is_live();
-        let blocking = !gl.links_off_thread();
-        let Some(PreviewLoading { pending, .. }) = self.stack.preview_loading.as_mut() else {
+        let gl = self.stack.gfx.gl();
+        gl.picture_is_live(live);
+        let caps = self.stack.gfx.caps();
+        let Some(PreviewLoading { index, scene }) = self.stack.preview_loading.as_mut() else {
             return;
         };
-        if !blocking && !pending.ready_to_draw(gl, caps, strobe_gfx::Settle::Asked) {
+        let index = *index;
+        if scene.is_outdated() {
+            let dir = scene.dir().to_path_buf();
+            self.cancel_preview_loading();
+            if let Some(index) = self.library_index_of(&dir) {
+                self.preview_load(index);
+            }
             return;
         }
-        let built = if pending.stage_pictures(gl) {
-            let budget = if live {
-                behind::LIVE_BUILD
-            } else {
-                behind::IDLE_STEP
-            };
-            pending.advance(gl, caps, budget)
-        } else {
-            Ok(false)
+        let built = match scene.poll(gl, caps, &mut self.audio, strobe_gfx::Settle::Asked) {
+            Ok(Arrival::Waiting | Arrival::Parked) => return,
+            Err(error) => Err(error),
+            Ok(Arrival::Ready) => match scene.pending_mut() {
+                Some(pending) => {
+                    if pending.stage_pictures(gl) {
+                        let budget = if live {
+                            behind::LIVE_BUILD
+                        } else {
+                            behind::IDLE_STEP
+                        };
+                        pending
+                            .advance(gl, caps, budget)
+                            .map_err(session::LoadError::from)
+                    } else {
+                        Ok(false)
+                    }
+                }
+                None => Ok(false),
+            },
         };
         if matches!(built, Ok(false)) {
             return;
         }
-        let Some(PreviewLoading { index, pending, .. }) = self.stack.preview_loading.take() else {
+        let Some(PreviewLoading { scene, .. }) = self.stack.preview_loading.take() else {
             return;
         };
-        let name = pending.name().to_string();
-        let found = pending_entry(&self.library.entries, index, pending.dir());
-        let finished = match built {
-            Ok(_) => pending.finish(gl, caps),
-            Err(error) => Err(session::LoadError::from(error)),
+        let stamp = scene.stamp();
+        let name = scene.name().to_string();
+        let found = pending_entry(&self.library.entries, index, scene.dir());
+        let finished = match (built, scene.into_pending()) {
+            (Ok(_), Some(pending)) => pending.finish(gl, caps),
+            (Ok(_), None) => return self.prep_end(Job::Load, &name),
+            (Err(error), _) => Err(error),
         };
         self.prep_end(Job::Load, &name);
         // Found by folder: a rescan meanwhile may have moved it.
@@ -6206,6 +6255,7 @@ impl Running {
                     self.rest(old);
                 }
                 self.preview_index = Some(index);
+                self.preview_stamp = stamp;
                 self.preview_clock = Instant::now();
                 self.set_health(index, Health::Ready);
                 log::info!("Previewing {} ({width}x{height})", entry.name);

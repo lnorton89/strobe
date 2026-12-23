@@ -49,9 +49,36 @@ pub struct Stamp {
 /// stamped, and a scene that cannot be stamped is never handed out parked.
 const MAX_WALK: u64 = 4000;
 
+/// A disk made slow on purpose: how long each read of a scene folder takes, and
+/// text the folder's path has to hold.
+static SLOW: std::sync::Mutex<Option<(Duration, String)>> = std::sync::Mutex::new(None);
+
+/// Makes every read of a scene folder whose path holds `within` take `each`
+/// longer (`STROBE_FAULT=slow-disk@<ms>`, and the tests), as a busy computer, a
+/// spinning disk or a network drive does.
+pub fn make_disk_slow(each: Duration, within: &str) {
+    *SLOW
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((each, within.to_string()));
+}
+
+/// Where a scene's folder is read: waits when [`make_disk_slow`] says so.
+pub(crate) fn slow_disk(path: &Path) {
+    let slow = SLOW
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some((each, within)) = slow
+        && path.to_string_lossy().contains(&within)
+    {
+        std::thread::sleep(each);
+    }
+}
+
 /// The stamp of the scene folder `dir`: every file under it, counted,
 /// summed and dated. `None` when it cannot be read or holds too much.
 pub fn stamp(dir: &Path) -> Option<Stamp> {
+    slow_disk(dir);
     let mut total = Stamp {
         files: 0,
         bytes: 0,
@@ -141,6 +168,18 @@ impl<T> Prerender<T> {
     pub fn take(&mut self, dir: &Path, now: Option<Stamp>) -> Option<T> {
         let parked = self.parked.remove(dir)?;
         (Some(parked.stamp) == now).then_some(parked.item)
+    }
+
+    /// The stamp of the scene parked for `dir`.
+    pub fn parked_stamp(&self, dir: &Path) -> Option<Stamp> {
+        self.parked.get(dir).map(|parked| parked.stamp)
+    }
+
+    /// Takes the parked scene in `dir` with its stamp, to park it again: the
+    /// folder is not looked at, and [`Self::take`] still is the check.
+    pub fn take_to_park(&mut self, dir: &Path) -> Option<(T, Stamp)> {
+        let parked = self.parked.remove(dir)?;
+        Some((parked.item, parked.stamp))
     }
 
     /// Whether a scene is parked for `dir`, without taking it or checking
@@ -357,9 +396,21 @@ impl<T: Send + 'static> Reading<T> {
         dir: PathBuf,
         read: impl FnOnce(&Path) -> T + Send + 'static,
     ) -> Self {
+        Self::spawn_with(index, dir, |dir, _| read(dir))
+    }
+
+    /// [`Self::spawn`] for a read that depends on the folder's stamp.
+    pub fn spawn_with(
+        index: usize,
+        dir: PathBuf,
+        read: impl FnOnce(&Path, Option<Stamp>) -> T + Send + 'static,
+    ) -> Self {
         let work = {
             let dir = dir.clone();
-            move || (stamp(&dir), read(&dir))
+            move || {
+                let stamp = stamp(&dir);
+                (stamp, read(&dir, stamp))
+            }
         };
         let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(work)));
         let theirs = std::sync::Arc::clone(&slot);

@@ -57,9 +57,10 @@ use super::resume::{EndGrace, ResumeWriter, SaveTimer};
 use super::start::{self, Start};
 use super::view::{self, CueRow};
 use super::watch::{self, Watch};
+use crate::arriving::{Arrival, Arriving};
 use crate::audio::AudioInput;
 use crate::library::Library;
-use crate::prerender::{Stamp, stamp};
+use crate::prerender::{Reading, Stamp, stamp};
 use crate::session::{PendingSession, SceneClock, Session};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -437,7 +438,7 @@ struct InFlight {
     /// Where it was found, for its report.
     found: Resolved,
     started: std::time::Instant,
-    pending: PendingSession,
+    pending: Arriving,
 }
 
 /// How many scenes of a playlist the driver compiles side by side. Each
@@ -458,6 +459,8 @@ struct Custom {
     /// The file as it was when it was read.
     seen: Option<watch::Stamp>,
     done: bool,
+    /// Its file, being read on a worker: when it was, and its text (D1211).
+    reading: Option<Reading<(Option<watch::Stamp>, std::io::Result<String>)>>,
     /// With the link helper (G-15, D996), the transition while it builds.
     pending: Option<strobe_gfx::PendingCustom>,
 }
@@ -776,6 +779,7 @@ impl Show {
                     lease: None,
                     seen: None,
                     done: false,
+                    reading: None,
                     pending: None,
                 });
             }
@@ -1018,7 +1022,7 @@ impl Show {
     pub fn settling_names(&self) -> Vec<String> {
         self.in_flight
             .iter()
-            .filter(|flight| flight.pending.build_time().is_some())
+            .filter(|flight| flight.pending.is_settling())
             .map(|flight| flight.found.name.clone())
             .collect()
     }
@@ -1052,7 +1056,7 @@ impl Show {
     pub fn in_flight_names(&self) -> Vec<String> {
         self.in_flight
             .iter()
-            .filter(|flight| flight.pending.build_time().is_none())
+            .filter(|flight| !flight.pending.is_settling())
             .map(|flight| flight.found.name.clone())
             .collect()
     }
@@ -1062,8 +1066,11 @@ impl Show {
     /// wait for the driver, so the app decides when (D1183, D1205).
     pub fn take_unwanted(&mut self, all: bool) -> Vec<PendingSession> {
         if all {
-            self.unwanted
-                .extend(self.in_flight.drain(..).map(|f| f.pending));
+            self.unwanted.extend(
+                self.in_flight
+                    .drain(..)
+                    .filter_map(|f| f.pending.into_pending()),
+            );
         }
         std::mem::take(&mut self.unwanted)
     }
@@ -1174,7 +1181,7 @@ impl Show {
                         .slot_of(&f.scene)
                         .is_some_and(|slot| cache.is_pending(slot))
                 })
-                .map(|f| f.pending),
+                .filter_map(|f| f.pending.into_pending()),
         );
         // One that only settles has nothing more to do at the driver, so the
         // next goes on beside it.
@@ -1182,7 +1189,7 @@ impl Show {
         let at_the_driver = self
             .in_flight
             .iter()
-            .filter(|f| self.serial || f.pending.build_time().is_none())
+            .filter(|f| self.serial || !f.pending.is_settling())
             .count();
         if at_the_driver < self.in_flight_limit()
             && let Some(step) = self.begin_next(env)
@@ -1192,11 +1199,18 @@ impl Show {
         if self.in_flight.is_empty() {
             return None;
         }
-        let Some(at) = self
-            .in_flight
-            .iter_mut()
-            .position(|f| f.pending.ready_to_draw(env.gl, env.caps, settle))
-        else {
+        let mut done = None;
+        for (at, flight) in self.in_flight.iter_mut().enumerate() {
+            match flight.pending.poll(env.gl, env.caps, env.audio, settle) {
+                Ok(Arrival::Waiting | Arrival::Parked) => {}
+                Ok(Arrival::Ready) => done = Some((at, None)),
+                Err(error) => done = Some((at, Some(error))),
+            }
+            if done.is_some() {
+                break;
+            }
+        }
+        let Some((at, failed)) = done else {
             // One the driver never finishes would keep the show from
             // starting for good: its cues are passed over instead (D1164).
             let late = self
@@ -1227,6 +1241,7 @@ impl Show {
                 found,
                 started,
                 Err(error),
+                None,
                 env,
             )));
         };
@@ -1237,9 +1252,14 @@ impl Show {
             pending,
         } = self.in_flight.remove(at);
         let slot = self.cache.slot_of(&scene)?;
-        let loaded = pending.finish(env.gl, env.caps);
+        let read = pending.stamp();
+        let loaded = match (failed, pending.into_pending()) {
+            (Some(error), _) => Err(error),
+            (None, Some(pending)) => pending.finish(env.gl, env.caps),
+            (None, None) => return Some(Step::Waiting),
+        };
         Some(Step::Finished(
-            self.settle(slot, scene, found, started, loaded, env),
+            self.settle(slot, scene, found, started, loaded, read, env),
         ))
     }
 
@@ -1285,34 +1305,23 @@ impl Show {
                 failure: Some("unresolved".to_string()),
             }));
         };
-        let started = std::time::Instant::now();
-        match Session::begin(
+        // Its folder is read on a worker (D1211).
+        let pending = Arriving::ask(
             env.gl,
             env.caps,
             &found.dir,
             &found.name,
             PARKED,
             env.start_time,
-            env.audio,
-        ) {
-            Ok(pending) => {
-                self.in_flight.push(InFlight {
-                    scene,
-                    found,
-                    started,
-                    pending,
-                });
-                None
-            }
-            Err(error) => Some(Step::Finished(self.settle(
-                slot,
-                scene,
-                found,
-                started,
-                Err(error),
-                env,
-            ))),
-        }
+            None,
+        );
+        self.in_flight.push(InFlight {
+            scene,
+            found,
+            started: std::time::Instant::now(),
+            pending,
+        });
+        None
     }
 
     fn compile_scene(&mut self, slot: usize, env: &mut Env<'_>) -> StepReport {
@@ -1326,6 +1335,7 @@ impl Show {
             };
         };
         let started = std::time::Instant::now();
+        let read = stamp(&found.dir);
         let loaded = Session::load(
             env.gl,
             env.caps,
@@ -1335,10 +1345,15 @@ impl Show {
             env.start_time,
             env.audio,
         );
-        self.settle(slot, scene, found, started, loaded, env)
+        self.settle(slot, scene, found, started, loaded, read, env)
     }
 
     /// Records how scene `slot`'s load went: parks it, primed, or fails it.
+    /// `read` is its folder's stamp from before it was read.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a scene in flight, taken apart, and how it went"
+    )]
     fn settle(
         &mut self,
         slot: usize,
@@ -1346,6 +1361,7 @@ impl Show {
         found: Resolved,
         started: std::time::Instant,
         loaded: Result<Session, crate::session::LoadError>,
+        read: Option<Stamp>,
         env: &mut Env<'_>,
     ) -> StepReport {
         let failure_text = match loaded {
@@ -1372,7 +1388,7 @@ impl Show {
             Err(error) => {
                 let summary = error.to_string();
                 self.cache.fill(slot, Err(summary.clone()));
-                self.failed_at.insert(scene.clone(), stamp(&found.dir));
+                self.failed_at.insert(scene.clone(), read);
                 self.note_unplayable(&scene, &summary);
                 Some(summary)
             }
@@ -1435,11 +1451,26 @@ impl Show {
                 .finish_custom(pending)
                 .map_err(|e| format!("{}: {e}", full.display())),
             None => {
-                let seen = watch::stamp(&full);
+                let read = |path: &Path| {
+                    crate::prerender::slow_disk(path);
+                    (watch::stamp(path), std::fs::read_to_string(path))
+                };
+                let reading = self
+                    .customs
+                    .get_mut(position)
+                    .and_then(|custom| custom.reading.take())
+                    .unwrap_or_else(|| Reading::spawn(0, full.clone(), read));
+                if env.gl.a_picture_is_live() && !reading.finished() {
+                    if let Some(custom) = self.customs.get_mut(position) {
+                        custom.reading = Some(reading);
+                    }
+                    return Step::Waiting;
+                }
+                let (seen, text) = reading.take().map_or_else(|| read(&full), |(_, read)| read);
                 if let Some(custom) = self.customs.get_mut(position) {
                     custom.seen = seen;
                 }
-                match std::fs::read_to_string(&full) {
+                match text {
                     Err(e) => Err(format!("{}: {e}", full.display())),
                     Ok(source) => {
                         let handed = if env.gl.has_link_helper() {

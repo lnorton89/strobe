@@ -759,6 +759,11 @@ impl Gl {
         self.live.set(live);
     }
 
+    /// What [`Self::picture_is_live`] was last told.
+    pub fn a_picture_is_live(&self) -> bool {
+        self.live.get()
+    }
+
     /// Whether a program should be left to settle before its first draw.
     pub(crate) fn settles(&self) -> bool {
         self.live.get() && self.first_draw() == FirstDraw::Settles
