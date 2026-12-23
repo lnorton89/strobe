@@ -277,7 +277,7 @@ fn secret(ui: &mut Ui, theme: &Palette, name: &str, text: &mut String, hint: &st
             .placeholder(hint)
             .width(FIELD),
     );
-    widgets::name_text_box(ui, field.id, name);
+    widgets::name_control(ui, field.id, name);
 }
 
 fn connections(

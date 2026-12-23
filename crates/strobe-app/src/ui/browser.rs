@@ -543,7 +543,7 @@ fn search_field(
     let response = shown.response;
     // The library's field has no name of its own; a screen reader read an
     // empty edit box (U-10, D999).
-    widgets::name_text_box(ui, search_edit_id(), "Search the library");
+    widgets::name_control(ui, search_edit_id(), "Search the library");
     if shown.trailing_icon_clicked {
         model.ui.browser.query.clear();
     }

@@ -117,6 +117,9 @@ struct Scenario {
     playlist: bool,
     /// Show control has mappings, macros and fav slots in every state.
     mapped: bool,
+    /// Two NDI senders with groups, and a mapping driven by an endless
+    /// encoder: the fields no other state draws.
+    extra_fields: bool,
     /// A generate-controls worker is running.
     generating: bool,
     /// A generate-controls result is waiting for review.
@@ -254,6 +257,7 @@ const BASE: Scenario = Scenario {
     replace: false,
     playlist: false,
     mapped: false,
+    extra_fields: false,
     generating: false,
     generated: false,
     unmeasured: false,
@@ -1624,6 +1628,20 @@ fn draw_core(
     let mut remote = sample_remote(scenario.mapped)?;
     if let Some(fader_first) = scenario.wide_conflict {
         meet_a_wide_fader(&mut remote.engine, fader_first);
+    }
+    if scenario.extra_fields {
+        use crate::senders::{SenderKind, SenderPref};
+        ui_state.sharing.live.senders = [1, 2]
+            .map(|id| SenderPref {
+                id,
+                kind: SenderKind::Ndi,
+                ndi_groups: "Public".to_string(),
+                ..SenderPref::default()
+            })
+            .to_vec();
+        for mapping in &mut remote.engine.mappings {
+            mapping.encoder = strobe_io::mapping::Encoder::SignBit;
+        }
     }
     let starts_again = scenario.starts_again.map(|ended| {
         use crate::show::run::{ended_text, finished_text};
@@ -4406,38 +4424,84 @@ fn accessible_name(
     (name, Some(found.role()))
 }
 
-/// Every text box in every scenario has a name of its own. A value does not
-/// count here: a filled box would pass with nothing to say what it is for.
+/// Every control that takes input, in every scenario, has a name of its
+/// own. A value does not count here: a filled box would pass with nothing to
+/// say what it is for.
 #[test]
-fn every_text_box_has_a_name() -> Result<()> {
+fn every_input_control_has_a_name() -> Result<()> {
     use egui::Role;
     let mut failures = std::collections::BTreeSet::new();
-    let mut boxes = 0;
-    for scenario in scenarios() {
+    let mut met = std::collections::BTreeSet::new();
+    let mut names = std::collections::BTreeSet::new();
+    let extra = [
+        Scenario {
+            name: "two NDI senders",
+            extra_fields: true,
+            panes: &[Pane::Settings],
+            ..BASE
+        },
+        Scenario {
+            name: "an endless encoder",
+            extra_fields: true,
+            mapped: true,
+            panes: &[Pane::Inspector, Pane::Map],
+            map_open: true,
+            ..BASE
+        },
+    ];
+    for scenario in scenarios().into_iter().chain(extra) {
         let name = scenario.name;
         let drawn = draw_events_with(scenario, (1440.0, 1600.0), vec![Vec::new(); 3], true)?;
         let Some(tree) = &drawn.tree else {
             anyhow::bail!("{name}: no AccessKit tree");
         };
         for (_, node) in &tree.nodes {
-            if !matches!(
-                node.role(),
+            let role = node.role();
+            let kind = if matches!(
+                role,
                 Role::TextInput | Role::MultilineTextInput | Role::PasswordInput
             ) {
+                "text box"
+            } else if role == Role::SpinButton {
+                "spin button"
+            } else if role == Role::Slider {
+                "slider"
+            } else if role == Role::ComboBox {
+                "combo box"
+            } else if matches!(role, Role::CheckBox | Role::Switch | Role::RadioButton) {
+                "check box"
+            } else {
                 continue;
-            }
-            boxes += 1;
+            };
+            met.insert(kind);
+            names.extend(node.label().map(str::to_owned));
             let labelled = node.label().is_some_and(|l| !l.trim().is_empty());
             if !labelled && node.labelled_by().is_empty() {
                 failures.insert(format!(
-                    "placeholder {:?}, value {:?} (first seen: {name})",
+                    "{role:?} at {:?}, placeholder {:?}, value {:?}/{:?} ({name})",
+                    node.bounds(),
                     node.placeholder(),
-                    node.value()
+                    node.value(),
+                    node.numeric_value()
                 ));
             }
         }
     }
-    assert!(boxes > 0, "the sweep met no text box");
+    assert_eq!(met.len(), 5, "the sweep met every kind of control: {met:?}");
+    for wanted in [
+        "Range from",
+        "Range to",
+        "Glide seconds",
+        "Press at",
+        "Click size",
+        "Name of sender 2",
+        "Groups of sender 2",
+    ] {
+        assert!(
+            names.contains(wanted),
+            "the sweep met {wanted:?}: {names:?}"
+        );
+    }
     assert!(
         failures.is_empty(),
         "{}",

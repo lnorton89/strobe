@@ -222,7 +222,7 @@ pub fn draw(ctx: &Context, theme: &Palette, model: &mut Model<'_>, actions: &mut
                             .leading_icon("search")
                             .fill_width(true),
                     );
-                    widgets::name_text_box(ui, field.id, "Search commands");
+                    widgets::name_control(ui, field.id, "Search commands");
                     if just_opened {
                         field.request_focus();
                     }
