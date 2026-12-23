@@ -331,9 +331,14 @@ fn osc_group(
         changed |= group.toggle(row, &mut settings.enabled).changed();
         group.row(Row::new("Port"), |ui| {
             let saved = settings.port.to_string();
-            if let Some(typed) =
-                committed_field(ui, theme, &mut map.port_text, &saved, "9000", SHORT_FIELD)
-                && let Ok(port) = typed.parse::<u16>()
+            if let Some(typed) = committed_field(
+                ui,
+                theme,
+                &mut map.port_text,
+                &saved,
+                ("Port", "9000"),
+                SHORT_FIELD,
+            ) && let Ok(port) = typed.parse::<u16>()
                 && port != settings.port
             {
                 settings.port = port;
@@ -420,7 +425,7 @@ fn feedback_rows(
                 theme,
                 &mut map.feedback_port_text,
                 &saved,
-                "9001",
+                ("Feedback port", "9001"),
                 SHORT_FIELD,
             ) && let Ok(number) = typed.parse::<u16>()
                 && number != settings.feedback_port
@@ -434,7 +439,7 @@ fn feedback_rows(
                 theme,
                 &mut map.feedback_host_text,
                 &settings.feedback_host,
-                "127.0.0.1",
+                ("Feedback host", "127.0.0.1"),
                 FIELD,
             ) {
                 settings.feedback_host = typed;
@@ -453,10 +458,10 @@ fn committed_field(
     theme: &Palette,
     text: &mut String,
     saved: &str,
-    hint: &str,
+    (name, hint): (&str, &str),
     width: f32,
 ) -> Option<String> {
-    let edit = form::field(ui, theme, text, hint, width);
+    let edit = form::field(ui, theme, name, text, hint, width);
     // What was typed is read before the field goes back to the setting: on
     // the frame focus leaves, `has_focus` is already false, and resetting
     // first threw the edit away (the port snapped back and nothing was sent).
@@ -1055,7 +1060,14 @@ fn macro_options(group: &mut form::Group<'_>, theme: &Palette, remote: &mut Remo
     };
     let before = found.clone();
     group.row(Row::new("Name"), |ui| {
-        form::field(ui, theme, &mut found.name, "Macro name", FIELD);
+        form::field(
+            ui,
+            theme,
+            "Macro name",
+            &mut found.name,
+            "Macro name",
+            FIELD,
+        );
     });
     group.toggle(
         Row::new("On").description("Off keeps the macro and its mappings, and does nothing."),
@@ -1071,6 +1083,7 @@ fn macro_options(group: &mut form::Group<'_>, theme: &Palette, remote: &mut Remo
             if form::field(
                 ui,
                 theme,
+                "Other names",
                 &mut aliases,
                 "other names, comma separated",
                 FIELD,
@@ -1244,7 +1257,14 @@ fn mappings_group(
         }
         group.block(|ui| {
             let width = ui.available_width();
-            form::field(ui, theme, &mut map.search, "Search mappings", width);
+            form::field(
+                ui,
+                theme,
+                "Search mappings",
+                &mut map.search,
+                "Search mappings",
+                width,
+            );
         });
         let needle = map.search.trim().to_lowercase();
         let known_devices: Vec<String> = remote.devices.iter().map(|d| d.key.clone()).collect();
@@ -1615,7 +1635,14 @@ fn add_rows(
             }
         }
         AddKind::Cue => {
-            form::field(ui, theme, &mut form.text, "cue number", SHORT_FIELD);
+            form::field(
+                ui,
+                theme,
+                "Cue number",
+                &mut form.text,
+                "cue number",
+                SHORT_FIELD,
+            );
         }
         AddKind::Fav => {
             let slots: Vec<String> = (1..=strobe_scene::preset::FAV_SLOTS)
@@ -1654,7 +1681,14 @@ fn add_rows(
                     form.text = chosen;
                 }
             }
-            form::field(ui, theme, &mut form.text, "preset name", FIELD * 0.8);
+            form::field(
+                ui,
+                theme,
+                "Preset name",
+                &mut form.text,
+                "preset name",
+                FIELD * 0.8,
+            );
         }
         AddKind::Deck => {
             ui.label("The staged deck's fader");
@@ -1828,7 +1862,7 @@ fn control_picker(
         }
     }
     // A typed name is a new control: its component starts over.
-    if form::field(ui, theme, &mut form.text, hint, FIELD * 0.8).changed() {
+    if form::field(ui, theme, "Target name", &mut form.text, hint, FIELD * 0.8).changed() {
         form.component = 0;
     }
 }
@@ -2331,7 +2365,7 @@ mod tests {
             testing::run(&ctx, testing::input(size, events), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     if let Some(typed) =
-                        committed_field(ui, &theme, &mut text, "9000", "9000", 80.0)
+                        committed_field(ui, &theme, &mut text, "9000", ("Port", "9000"), 80.0)
                     {
                         committed.push(typed);
                     }

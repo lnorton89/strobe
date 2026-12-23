@@ -108,7 +108,14 @@ fn shadertoy(
                 actions.push(Action::Browse(Purpose::Shadertoy));
             }
             let width = ui.available_size_before_wrap().x;
-            let field = form::field(ui, theme, panel.text, "file, shader id or URL", width);
+            let field = form::field(
+                ui,
+                theme,
+                "Shader to import",
+                panel.text,
+                "file, shader id or URL",
+                width,
+            );
             let submitted = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (clicked || submitted) && ready {
                 actions.push(Action::Import(panel.text.trim().to_string()));

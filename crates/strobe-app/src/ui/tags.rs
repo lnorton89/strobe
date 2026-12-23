@@ -138,6 +138,7 @@ pub fn row(
         let field = form::field(
             ui,
             theme,
+            "Scene tags",
             &mut editing.text,
             "dark, tunnel, audio reactive",
             width,

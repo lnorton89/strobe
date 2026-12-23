@@ -110,7 +110,7 @@ pub fn save_row(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &m
         let save_room = if can_rename { 140.0 } else { 72.0 };
         let width = (ui.available_width() - save_room - SPACE_SM).max(60.0);
         let field = &mut panel.ui.preset_name;
-        super::form::field(ui, theme, field, "A name for the look", width);
+        super::form::field(ui, theme, "Preset name", field, "A name for the look", width);
         let name = field.trim().to_string();
         let usable = strobe_scene::preset::valid_name(&name);
         // Saving over an existing name says so before it happens (P-07).

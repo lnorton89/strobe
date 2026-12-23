@@ -193,6 +193,14 @@ pub fn describe_slider(response: &Response, enabled: bool, name: &str, value: f6
     response.widget_info(|| egui::WidgetInfo::slider(enabled, value, name));
 }
 
+/// Names the text box `id` for a screen reader. The library's fields give
+/// UI Automation a placeholder at most, which leaves Name empty. The string
+/// is made only while AccessKit is on.
+pub fn name_text_box(ui: &Ui, id: egui::Id, name: &str) {
+    ui.ctx()
+        .accesskit_node_builder(id, |node| node.set_label(name));
+}
+
 /// Names `response` "`what` `card`" for a screen reader, so a library
 /// card's "More" and "Favourite" say which scene they act on (U-10, D999).
 /// The string is made only while AccessKit is on.
