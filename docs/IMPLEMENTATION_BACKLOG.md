@@ -218,6 +218,13 @@
 - **Work:** #401: a show wakes a display that is off, a windowed playlist or a phone counts as a show for keep-awake, and Diagnostics says when the display is off.
 - **Acceptance:** on the T480, with the display off before the show starts, the display comes on and `perf:` reads the panel's rate; the log says which of the two events woke it. Met on the T480 on 2026-12-22: woken 2.5 s after it was found off, windowed and fullscreen, then 60.0 fps.
 
+### R-24 Mesa's shader compiler overflows its stack on one enormous expression
+- **Status:** Open; Linux only. Found by the v0.7.0 release review (#422, 2026-12-22).
+- **Priority and effort:** P3, S.
+- **Evidence:** a scene whose `main.glsl` is one expression of 400,000 `+ 1.0` terms ends `strobe-bench` with `fatal runtime error: stack overflow` (exit 134) inside Mesa 25.0.7's GLSL compiler (llvmpipe, WSL Debian), in desktop GLSL and GLSL ES. Strobe's own passes over the same text run on a 2 MiB thread. On the RX 580 desktop (Windows, driver 26.5.2) the same scene compiles in 1.7 s on the native driver and in about 1 s on ANGLE's Direct3D 11, OpenGL and Vulkan backends, and one of 4,000,000 terms compiles in 15 s and 11 s: no crash on the shipping platform.
+- **Work:** on Linux, find the number of terms Mesa survives, and refuse a statement past a limit well under it at load, naming the line, with a count that a table of constants does not reach (an initializer list is not nested).
+- **Acceptance:** a render test with such a scene gets a load error on Mesa, and the corpus still loads.
+
 ## Epic U — Performer UI and app workflows
 
 ### U-01 Command palette and command discovery
@@ -577,6 +584,13 @@
 - **Evidence:** `strobe-gfx/src/player.rs` `pass_size` and `check_absolute_sizes` clamp each side to the texture limit and nothing sums the bytes or counts the passes; two 16384-square float double-buffered passes, or hundreds of passes (a program each), are accepted and fail late in the driver, or page a 2 GB laptop. `resize` and `restart` allocate the new targets while the old are alive, by design ("on failure the player is unchanged"), so a 4K float feedback scene peaks at twice its size on each adaptive step.
 - **Work:** none left.
 - **Acceptance:** a render test in the style of `a_literal_pass_larger_than_the_texture_limit_is_a_load_error_naming_it` for two huge float passes and for 100 passes.
+
+### C-17 A preset save waits for the disk on the frame thread
+- **Status:** Open; measured on an NVMe SSD only, where it costs nothing a show sees.
+- **Priority and effort:** P3, S.
+- **Evidence:** `strobe-scene/src/preset.rs` `save` copies the old file to `.bak`, writes a `.tmp`, `sync_all`s it and renames it (D912, D968), and `strobe-app/src/app.rs` `save_preset` calls it from the frame loop. On the RX 580 desktop's NVMe SSD 200 such saves took 2.7 ms each at the median and 4.1 ms at worst (0.5 ms without the sync): a sixth to a quarter of a 60 Hz frame. A spinning disk, where a sync is a seek or more, was not measured.
+- **Work:** time it on a laptop with a spinning disk. If a save is over a frame there, hand the write to a writer thread as `prefs` does for settings, and report a failure from it.
+- **Acceptance:** a preset saved mid-show on that laptop shows no frame over the display's interval in `perf:`.
 
 ## Epic I — Import and auto-controls
 
@@ -1050,6 +1064,13 @@
 - **Evidence:** the NDI path reads pictures back two frames behind, and with a frame-rate cap those are the sender's frames: at 15 fps a receiver gets a blackout about 130 ms after it is pressed.
 - **Work:** none left.
 - **Acceptance:** met by `a_capped_senders_next_frame_after_a_blackout_is_black` (15 fps on 60 Hz).
+
+### M-14 A sender that is down is opened again on the render thread
+- **Status:** Open; not measured. The log now says when a try took 20 ms or longer (D1209).
+- **Priority and effort:** P2, M.
+- **Evidence:** `strobe-app/src/output.rs` `revive` calls `NdiSender::open` (the NDI runtime's `send_create`) from `Sharing::frame`, every 30 s at most while a sender is down (D570, D1078). Spout must be opened there, with the context current; NDI need not be. How long `send_create` takes with a slow network or discovery server is the runtime's, and could not be timed on the RX 580 desktop: a test program that opens an NDI sender needs a firewall rule.
+- **Work:** time `NdiSender::open` and its drop with a real runtime, the network up, down and with an unreachable discovery server (the program is 30 lines; run it from a path the firewall already allows). If any is over a few milliseconds, open NDI senders on a worker thread and hand the sink over when it is ready.
+- **Acceptance:** with an NDI sender held down for five minutes on the ThinkPad T480, no frame is longer than the display's interval because of a try, and the log has no "held the frame" line.
 
 ## Epic L — LAN remote and PWA
 
