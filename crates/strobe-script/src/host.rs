@@ -45,7 +45,9 @@
 //! the budget a *watchdog*, not a hard real-time guarantee: a single
 //! native call that takes long (a huge `Array.prototype.sort`) runs to
 //! completion, and the overrun shows up in the next check. For the loops a
-//! script can write by accident it is tight.
+//! script can write by accident it is tight. A frame that comes back by
+//! itself at more than twice its budget is counted as one over it, so a
+//! script made of slow native calls is paused like any other (D1188).
 
 use crate::budget::Budget;
 use crate::error::ScriptError;
@@ -64,6 +66,12 @@ use strobe_scene::control::{ControlBank, ControlKind};
 
 /// Consecutive faulted frames after which the script is switched off.
 const MAX_CONSECUTIVE_FAULTS: u32 = 3;
+
+/// How many times its budget a frame that returned by itself may take before
+/// it counts as one over the budget (D1188). The watchdog cuts a loop off
+/// within a check of the deadline, so only a frame it could not see, or a
+/// machine that stalled, gets this far.
+const LATE: u32 = 2;
 
 /// File name shown in stack traces.
 const SCRIPT_NAME: &str = "script.js";
@@ -735,7 +743,8 @@ impl ScriptHost {
         self.interrupted.set(false);
         self.stage_final_pass(inputs);
 
-        self.shared.deadline.set(Some(Instant::now() + budget));
+        let began = Instant::now();
+        self.shared.deadline.set(Some(began + budget));
         let bank: &ControlBank = controls;
         let outcome = self
             .context
@@ -751,9 +760,13 @@ impl ScriptHost {
             Ok(()) => {
                 self.shared.state.borrow_mut().uniforms.commit();
                 self.consecutive_faults = 0;
-                self.consecutive_timeouts = 0;
-                self.pauses = 0;
-                ScriptStatus::Running
+                if began.elapsed() > budget.saturating_mul(LATE) {
+                    self.late()
+                } else {
+                    self.consecutive_timeouts = 0;
+                    self.pauses = 0;
+                    ScriptStatus::Running
+                }
             }
             Err(message) => self.fault(&message, self.interrupted.get()),
         };
@@ -949,6 +962,44 @@ impl ScriptHost {
         }
     }
 
+    /// A frame that returned by itself long after its budget ([`LATE`]): the
+    /// watchdog never saw it, because the interpreter asks the interrupt
+    /// handler only every ten thousand loops and calls, and a few hundred
+    /// slow native calls (`TypedArray.prototype.fill` over megabytes) are
+    /// fewer than that. What it wrote is kept, since it finished; but it
+    /// counts as a frame over the budget, so three in a row pause the script
+    /// as three cut off do, and the show is not held at two seconds a frame
+    /// for as long as the scene plays (D1188).
+    fn late(&mut self) -> ScriptStatus {
+        self.consecutive_timeouts += 1;
+        if self.consecutive_timeouts >= MAX_CONSECUTIVE_FAULTS {
+            self.pause()
+        } else {
+            ScriptStatus::Running
+        }
+    }
+
+    /// Pauses the script after [`MAX_CONSECUTIVE_FAULTS`] frames over the
+    /// time budget: 2 s the first time and 10 s each time after (D911).
+    fn pause(&mut self) -> ScriptStatus {
+        let wait = if self.pauses == 0 {
+            self.budget.pause_first
+        } else {
+            self.budget.pause_later
+        };
+        self.pauses += 1;
+        self.retry_at = Some(Instant::now() + wait);
+        self.shared.state.borrow_mut().log(
+            ConsoleLevel::Error,
+            format!(
+                "{SCRIPT_NAME} ran over its time budget {MAX_CONSECUTIVE_FAULTS} frames in \
+                 a row; paused for {:.0} s, then it runs again",
+                wait.as_secs_f32()
+            ),
+        );
+        ScriptStatus::Paused
+    }
+
     /// Records a fault and decides what follows it. Three thrown errors in
     /// a row switch the script off for good. Three frames in a row cut off
     /// by the time budget (`timed_out`) pause it instead, for 2 s and then
@@ -977,22 +1028,8 @@ impl ScriptHost {
             };
         }
         if timed_out && self.consecutive_timeouts >= MAX_CONSECUTIVE_FAULTS {
-            let wait = if self.pauses == 0 {
-                self.budget.pause_first
-            } else {
-                self.budget.pause_later
-            };
-            self.pauses += 1;
-            self.retry_at = Some(Instant::now() + wait);
-            state.log(
-                ConsoleLevel::Error,
-                format!(
-                    "{SCRIPT_NAME} ran over its time budget {MAX_CONSECUTIVE_FAULTS} frames in \
-                     a row; paused for {:.0} s, then it runs again",
-                    wait.as_secs_f32()
-                ),
-            );
-            return ScriptStatus::Paused;
+            drop(state);
+            return self.pause();
         }
         self.disabled = true;
         state.log(

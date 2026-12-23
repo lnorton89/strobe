@@ -644,13 +644,22 @@ fn read_before_main<'a>(
     }
 }
 
-/// The names and numbers in `source[from..end]`, comments left out.
+/// The names and numbers in `source[from..end]`, comments left out, and
+/// what follows a `.` with them: a swizzle or a struct field (`size.x`) is
+/// not a read of a global called `x`.
 fn words(source: &str, from: usize, end: usize) -> impl Iterator<Item = &str> {
     let mut at = from;
+    let mut after_dot = false;
     std::iter::from_fn(move || {
-        let (start, stop) = next_token(source.as_bytes(), at, end)?;
-        at = stop;
-        source.get(start..stop)
+        loop {
+            let (start, stop) = next_token(source.as_bytes(), at, end)?;
+            at = stop;
+            let word = source.get(start..stop)?;
+            let field = std::mem::replace(&mut after_dot, word == ".");
+            if !field {
+                return Some(word);
+            }
+        }
     })
 }
 
@@ -1307,6 +1316,20 @@ mod branch_tests {
             "b is read by the array and a by b; c by neither"
         );
         assert_eq!(hoisted.len(), 3, "and all three are assigned in main");
+    }
+
+    /// A swizzle or a struct field is not a read of the global of that
+    /// name: `x` here has an initializer GLSL ES refuses at global scope, and
+    /// it moved into `main` before the array rule (D192).
+    #[test]
+    fn a_field_of_the_same_name_does_not_keep_a_global_where_it_is() {
+        let source = "float x = RENDERSIZE.x;\nconst float k = vec2(1.0, 2.0).x;\n";
+        let (code, hoisted) = hoist_global_initializers(source, Branches::default());
+        assert_eq!(
+            code, "float x               ;\nconst float k = vec2(1.0, 2.0).x;\n",
+            "the const reads a field called x, not the global"
+        );
+        assert_eq!(hoisted.len(), 1, "and x is assigned in main");
     }
 
     #[test]

@@ -2395,6 +2395,69 @@ fn three_over_budget_frames_pause_the_script_and_it_runs_again_afterwards() -> R
     Ok(())
 }
 
+/// `update` spends its time in a few native calls the interpreter does not
+/// look at the clock inside, far too few for it to look between them, while
+/// `TIME` is below 1; it publishes `v` every frame.
+const NATIVE_SLOW_THEN_QUIET: &str = r#"
+    var block = new Float64Array(2000000);
+    function update() {
+        if (TIME < 1) { for (var k = 0; k < 40; k++) { block.fill(k); } }
+        setUniform("v", 1);
+    }
+"#;
+
+/// The watchdog only looks at the clock every ten thousand loops and calls,
+/// so forty fills of 16 MiB come back uninterrupted, many times over the
+/// budget. Every frame then cost that long for as long as the scene played,
+/// with the script reported as running (D1188).
+#[test]
+fn frames_that_come_back_late_by_themselves_pause_the_script_too() -> Result<()> {
+    let budget = Budget {
+        frame: Duration::from_millis(2),
+        ..quick_pauses()
+    };
+    let mut rig = Rig::with_budget(NATIVE_SLOW_THEN_QUIET, &[], budget)?;
+    for frame in 0..2 {
+        let started = Instant::now();
+        let late = rig.at_time(0.0);
+        let took = started.elapsed();
+        assert!(
+            took > budget.frame * 2,
+            "the frame is one the watchdog did not cut off: {took:?}"
+        );
+        assert_eq!(
+            late.status,
+            ScriptStatus::Running,
+            "late frame {frame} finished, so it is not a fault"
+        );
+        expect_uniform(&late, "v", ExtraType::Float, &[1.0])?;
+    }
+    assert_eq!(
+        rig.at_time(0.0).status,
+        ScriptStatus::Paused,
+        "the third late frame in a row pauses the script"
+    );
+    assert!(
+        !rig.host.is_disabled(),
+        "and does not switch it off for good"
+    );
+    let started = Instant::now();
+    assert_eq!(
+        rig.at_time(0.0).status,
+        ScriptStatus::Paused,
+        "inside the pause"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(2),
+        "a paused script costs the frame nothing"
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    let back = rig.at_time(5.0);
+    assert_eq!(back.status, ScriptStatus::Running, "after the pause");
+    assert!(!rig.host.is_paused(), "a frame on time clears the count");
+    Ok(())
+}
+
 #[test]
 fn a_script_that_is_still_slow_after_a_pause_pauses_again_for_longer() -> Result<()> {
     let mut rig = Rig::with_budget(SLOW_THEN_QUIET, &[], quick_pauses())?;

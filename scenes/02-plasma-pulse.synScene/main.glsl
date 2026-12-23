@@ -14,6 +14,8 @@ vec4 renderMain(void) {
     vec3 col = vec3(sin(v * PI), sin(v * PI + 2.094), sin(v * PI + 4.188)) * 0.5 + 0.5;
     col = mix(col, col * tint * 1.6, 0.6);
     col = _invert(col, invert);
-    col += (syn_Hits * 0.35 + flash) * vec3(1.0);
+    // 0.2, not more: at 0.35 the hits of a 120 BPM track flashed a quarter of
+    // the picture 3.3 times a second, over the limit of three (D1189).
+    col += (syn_Hits * 0.2 + flash) * vec3(1.0);
     return vec4(col, 1.0);
 }
