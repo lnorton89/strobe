@@ -1342,6 +1342,53 @@ mod tests {
     }
 
     #[test]
+    fn a_fader_meets_a_reacting_control_at_the_operators_value() -> Result<()> {
+        // D1219: the reaction has the shader at the top of the range, and
+        // the fader still compares itself with where the operator left it.
+        use strobe_scene::control::react::{Rate, Shape, Source as From};
+        use strobe_scene::control::{Reaction, Signals};
+        let mut rig = Rig::new()?;
+        rig.map(7, Target::control("speed"));
+        let index = rig
+            .scene
+            .find("speed")
+            .ok_or_else(|| anyhow::anyhow!("no speed"))?;
+        rig.scene.set_reaction(
+            index,
+            Reaction {
+                source: From::Lfo {
+                    shape: Shape::Square,
+                    rate: Rate::Hz(0.01),
+                    both: false,
+                },
+                attack: 0.0,
+                release: 0.0,
+                amount: 0.5,
+                axes: Default::default(),
+            },
+        );
+        let quiet = Signals::SILENT;
+        rig.scene.tick_with(1.0 / 60.0, 1.0, &quiet);
+        let shown = rig.scene.output(index).map_or(0.0, |v| v[0]);
+        assert!(near(shown, 10.0), "the shader has it at the top: {shown}");
+        assert_eq!(rig.cc(7, 127), Outcome::Waiting, "not where it looks");
+        assert_eq!(rig.cc(7, 60), Outcome::Applied(1), "but where it was set");
+        let set = 10.0 * 60.0 / 127.0;
+        assert!(near(rig.value("speed")?, set), "the fader moves the base");
+        rig.scene.tick_with(1.0 / 60.0, 1.0, &quiet);
+        let shown = rig.scene.output(index).map_or(0.0, |v| v[0]);
+        assert!(
+            near(shown, set + 5.0),
+            "and the reaction goes on from it: {shown}"
+        );
+        rig.scene.clear_reaction(index);
+        rig.scene.tick_with(1.0 / 60.0, 1.0, &quiet);
+        let shown = rig.scene.output(index).map_or(0.0, |v| v[0]);
+        assert_eq!(shown, rig.value("speed")?, "off, it is exactly the base");
+        Ok(())
+    }
+
+    #[test]
     fn a_fader_moved_while_its_device_was_unplugged_does_not_jump_its_control() -> Result<()> {
         let mut rig = Rig::new()?;
         rig.map(7, Target::control("speed"));

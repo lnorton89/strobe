@@ -111,8 +111,8 @@ fn idle(main: Option<Pane>) -> &'static str {
             "Click a scene to make it live; Ctrl+L shows its controls. Ctrl+K opens every command."
         }
         Some(Pane::Controls) => {
-            "Drag a control, or right-click it to map it to MIDI or pin it as a macro. Ctrl+L goes \
-             back to the library."
+            "Drag a control, or right-click it to make it react, map it to MIDI or pin it as a \
+             macro. Ctrl+L goes back to the library."
         }
         Some(Pane::Import) => "Paste a Shadertoy URL or id, or drop a file: it becomes a scene.",
         Some(Pane::Playlist) => {

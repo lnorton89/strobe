@@ -240,6 +240,8 @@ until you change it, it follows Windows' *Show animations in Windows*.
   the same controls twice.
   The camera button in the status strip, or *Use frame as picture* in the
   Scene tab, saves the current frame as the scene's library picture.
+- **Any control can react**: right-click it, or see *Making a control react*
+  below.
 - **Presets** (a tab of the panel): save the current look under a name in
   *Save the controls*, and click a preset in the list to recall it, or
   recall it from a controller. The active preset's cross deletes it (two
@@ -251,6 +253,43 @@ until you change it, it follows Windows' *Show animations in Windows*.
   again. *Revert* and *Restore backup* are in the **...** menu. If
   `scene.json` would not load, *Save and reload* writes nothing and shows
   the error with a button to its line and column.
+
+### Making a control react
+
+Right-click any control, on its row or on its card along the bottom, and
+choose **React to the music**. It starts moving
+with the bass at once, and its settings open under the row:
+
+- **React to**: a *Band* of the sound (all of it, bass, mid, mid-high, high),
+  by each hit or by loudness; an *Event* (beat, downbeat, drop, breakdown, new
+  song), with *Try it* to see a drop without waiting for one; or an *LFO*, a
+  steady movement in time with the music (one turn in 1 beat to 16 bars) or
+  *Free*, at a speed you set.
+- **Attack** and **Release**: how long it takes to rise and to fall back.
+- **Amount**: how far it goes, as a share of the control's range. Below zero
+  it goes down instead of up.
+
+The bar stays at your value and the bright line beside it is where the
+control is now. Drag the slider, or move the fader mapped to it, and it reacts
+round the new place. *Stop reacting* puts it back at exactly your value. For the
+scene's own controls, Undo in *All controls* brings the reaction back, and *Stop
+all reactions* is there too.
+
+The word on the row (*Bass*, *Drop*, *LFO*) opens the settings again. Without
+a mouse, press the Menu key or Shift+F10 on a control.
+
+Sliders, knobs, pads and colours move; a colour goes lighter, or darker below
+zero. A speed control runs faster or slower. A switch flips, a list steps
+through its options and a button is pressed. Three output controls stay in your hands:
+Master, Reactivity and Audio speed.
+
+A preset saves what reacts as well as the values, so a playlist cue with a
+preset brings its reactions. A cue without one starts still.
+
+**Flashing.** An LFO turns at most three times a second, and a switch, list or
+button is moved by a reaction no more often than that. A slider that follows
+hits has no such limit, so keep the amount low on brightness and the like when
+flashing could harm someone in the room.
 
 ## Audio
 

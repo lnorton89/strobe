@@ -32,8 +32,8 @@
 //!   command, a cue, a fav slot or a preset.
 //!
 //! The widget writes the same [`ControlBank`] entry the inspector and a
-//! fader do, so there is one control model. Right-click a card for Learn,
-//! Unpin and the order. A scene change never deletes or reorders a macro;
+//! fader do, so there is one control model. Right-click a card for Reset and
+//! what its control reacts to (D1225), Learn, Unpin and the order. A scene change never deletes or reorders a macro;
 //! one whose control the new scene lacks goes muted until a scene that has
 //! it plays.
 //!
@@ -44,6 +44,7 @@
 use super::controls;
 use super::map;
 use super::model::Action;
+use super::reactions::Ask;
 use super::state::UiState;
 use super::theme::{self, SPACE_SM, SPACE_XS};
 use super::widgets;
@@ -53,7 +54,7 @@ use crate::remote::{Evaluated, Remote};
 use crate::workspace::Pane;
 use egui::{CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
 use std::rc::Rc;
-use strobe_io::target::{Flat, State, flatten, locate_control};
+use strobe_io::target::{BankId, Flat, State, flatten, locate_control};
 use strobe_io::{Macro, Resolution, Target};
 use strobe_scene::control::{ControlBank, ControlKind, Mode};
 
@@ -194,8 +195,14 @@ fn hover_text(tip: &str, range: Option<[f32; 2]>) -> Option<String> {
     Some(format!("{driven}{}", reach.unwrap_or_default()))
 }
 
-/// Draws the strip.
-pub fn strip(ui: &mut Ui, theme: &Palette, strip: Strip<'_>, actions: &mut Vec<Action>) {
+/// Draws the strip. Returns what a card's menu asked of its control's
+/// reaction, and which bank the control is in.
+pub fn strip(
+    ui: &mut Ui,
+    theme: &Palette,
+    strip: Strip<'_>,
+    actions: &mut Vec<Action>,
+) -> Option<(BankId, Ask)> {
     let Strip {
         mut scene,
         mut meta,
@@ -204,8 +211,7 @@ pub fn strip(ui: &mut Ui, theme: &Palette, strip: Strip<'_>, actions: &mut Vec<A
         view,
     } = strip;
     if remote.engine.macros.is_empty() {
-        legacy(ui, theme, scene, view);
-        return;
+        return legacy(ui, theme, scene, view).map(|ask| (BankId::Scene, ask));
     }
     let evaluated = remote.evaluated(scene.as_deref(), meta.as_deref(), presets);
     let cards = cards(remote, &evaluated);
@@ -215,9 +221,10 @@ pub fn strip(ui: &mut Ui, theme: &Palette, strip: Strip<'_>, actions: &mut Vec<A
             theme,
             "Every macro is unpinned. Pin one in Mappings to put it here.",
         );
-        return;
+        return None;
     }
     let mut intent: Option<(u32, Intent)> = None;
+    let mut react = None;
     let width = cell_width(
         ui.available_width(),
         ui.spacing().item_spacing.x,
@@ -233,10 +240,7 @@ pub fn strip(ui: &mut Ui, theme: &Palette, strip: Strip<'_>, actions: &mut Vec<A
                         scene: scene.as_deref_mut(),
                         meta: meta.as_deref_mut(),
                         width,
-                        ask: Ask {
-                            hover: card.hover.as_deref(),
-                            intent: None,
-                        },
+                        react: &mut react,
                     };
                     if let Some(chosen) = cell(ui, theme, card, reach, remote, view, actions) {
                         intent = Some((card.found.id, chosen));
@@ -263,6 +267,7 @@ pub fn strip(ui: &mut Ui, theme: &Palette, strip: Strip<'_>, actions: &mut Vec<A
             }
         }
     }
+    react
 }
 
 /// What a card's context menu asked for.
@@ -274,25 +279,23 @@ enum Intent {
     Later,
 }
 
-/// The two banks, lent to one card at a time, the card's width, and what
-/// its control and the card around it say to each other.
+/// The two banks, lent to one card at a time, the card's width, and where
+/// what its menu asks of a reaction goes.
 struct Reach<'a> {
     scene: Option<&'a mut ControlBank>,
     meta: Option<&'a mut ControlBank>,
     width: f32,
-    ask: Ask<'a>,
+    react: &'a mut Option<(BankId, Ask)>,
 }
 
-/// What a card's value bar shares with its card: the card's tooltip, which
-/// the bar (covering most of the card) must carry, and the menu choice the
-/// bar's own right-click menu made (D862).
-struct Ask<'a> {
-    hover: Option<&'a str>,
-    intent: Option<Intent>,
-}
-
-/// The stage 1 strip: the playing scene's first controls.
-fn legacy(ui: &mut Ui, theme: &Palette, bank: Option<&mut ControlBank>, view: &mut UiState) {
+/// The stage 1 strip: the playing scene's first controls. Returns what a
+/// card's menu asked of its control's reaction.
+fn legacy(
+    ui: &mut Ui,
+    theme: &Palette,
+    bank: Option<&mut ControlBank>,
+    view: &mut UiState,
+) -> Option<Ask> {
     let gap = ui.spacing().item_spacing.x;
     let count = cells_that_fit(ui.available_width(), gap);
     let Some(bank) = bank else {
@@ -301,13 +304,14 @@ fn legacy(ui: &mut Ui, theme: &Palette, bank: Option<&mut ControlBank>, view: &m
             theme,
             "The playing scene's controls appear here, or the ones you pin.",
         );
-        return;
+        return None;
     };
     let picked = pick(bank, count);
     if picked.is_empty() {
         placeholder(ui, theme, "This scene has no controls to pin.");
-        return;
+        return None;
     }
+    let mut react = None;
     let width = cell_width(ui.available_width(), gap, picked.len());
     ui.horizontal(|ui| {
         for index in picked {
@@ -318,7 +322,7 @@ fn legacy(ui: &mut Ui, theme: &Palette, bank: Option<&mut ControlBank>, view: &m
             else {
                 continue;
             };
-            frame(
+            let response = frame(
                 ui,
                 theme,
                 None,
@@ -329,8 +333,45 @@ fn legacy(ui: &mut Ui, theme: &Palette, bank: Option<&mut ControlBank>, view: &m
                     control_body(ui, theme, bank, (index, None), width, (&mut *view, None));
                 },
             );
+            widgets::context_menu_over(&response, response.rect, |ui| {
+                control_items(ui, &response, bank, (index, None), &mut react);
+            });
         }
     });
+    react
+}
+
+/// The lines a card's menu has for the control it moves: Reset where it has
+/// a bar, then what it reacts to, in the words of the control's own row
+/// (D1225).
+fn control_items(
+    ui: &mut Ui,
+    response: &egui::Response,
+    bank: &mut ControlBank,
+    (index, component): (usize, Option<usize>),
+    react: &mut Option<Ask>,
+) {
+    let defs = bank.shared_defs();
+    let Some(def) = defs.get(index) else {
+        return;
+    };
+    let bar = match def.kind {
+        ControlKind::Slider(_) | ControlKind::Knob(_) => true,
+        ControlKind::Xy(_) | ControlKind::Color { .. } => component.is_some(),
+        ControlKind::Toggle { .. } | ControlKind::Bang(_) | ControlKind::Dropdown { .. } => false,
+    };
+    if bar {
+        let c = component.unwrap_or(0);
+        let now = bank
+            .target(index)
+            .map_or(def.default[c], |target| target[c]);
+        let modified = (now - def.default[c]).abs() > (def.max[c] - def.min[c]).abs() * 0.001;
+        if widgets::menu_item(ui, Some(Icon::Reset), "Reset to the default", modified).clicked() {
+            write_rail(bank, index, component, true, None);
+            ui.close();
+        }
+    }
+    controls::Reacts::of(bank, index).items(ui, response, react);
 }
 
 fn placeholder(ui: &mut Ui, theme: &Palette, text: &str) {
@@ -539,13 +580,31 @@ fn cell(
                 one_line(ui, &card.resolution.reason, theme.warning, width);
             }
             let Ok(flat) = flat else { return };
-            body(ui, theme, &flat, &mut reach, view, width, actions);
+            let hover = card.hover.as_deref();
+            body(ui, theme, &flat, &mut reach, (view, hover), width, actions);
         },
     );
-    // The value bar has its own menu (it covers most of the card); what it
-    // chose counts as the card's.
-    let mut chosen = reach.ask.intent;
-    widgets::context_menu(&response, |ui| card_items(ui, &mut chosen));
+    let mut chosen = None;
+    // Over the whole card: a right click on the bar or the switch, which
+    // cover most of it, is one on the card (D862, D1225).
+    widgets::context_menu_over(&response, response.rect, |ui| {
+        if usable
+            && let Ok(flat) = flatten(&found.target, &remote.engine.macros)
+            && matches!(flat.target, Target::Control { .. } | Target::Meta { .. })
+            && let Ok(at) = locate_control(&flat, reach.scene.as_deref(), reach.meta.as_deref())
+            && let Some(bank) = match at.bank {
+                BankId::Scene => reach.scene.as_deref_mut(),
+                BankId::Meta => reach.meta.as_deref_mut(),
+            }
+        {
+            let mut ask = None;
+            control_items(ui, &response, bank, (at.index, at.component), &mut ask);
+            if let Some(ask) = ask {
+                *reach.react = Some((at.bank, ask));
+            }
+        }
+        card_items(ui, &mut chosen);
+    });
     if let Some(text) = &card.hover {
         super::help::tooltip(response, text);
     }
@@ -574,7 +633,7 @@ fn body(
     theme: &Palette,
     flat: &Flat<'_>,
     reach: &mut Reach<'_>,
-    view: &mut UiState,
+    (view, hover): (&mut UiState, Option<&str>),
     width: f32,
     actions: &mut Vec<Action>,
 ) {
@@ -585,8 +644,8 @@ fn body(
                 return;
             };
             let bank = match found.bank {
-                strobe_io::target::BankId::Scene => reach.scene.as_deref_mut(),
-                strobe_io::target::BankId::Meta => reach.meta.as_deref_mut(),
+                BankId::Scene => reach.scene.as_deref_mut(),
+                BankId::Meta => reach.meta.as_deref_mut(),
             };
             if let Some(bank) = bank {
                 control_body(
@@ -595,7 +654,7 @@ fn body(
                     bank,
                     (found.index, found.component),
                     width,
-                    (&mut *view, Some(&mut reach.ask)),
+                    (&mut *view, hover),
                 );
             }
         }
@@ -633,17 +692,17 @@ fn body(
 
 /// The widget for one control, sized for a card. `at` is the control's
 /// index and the channel of a pad or colour it drives; `with` is the view,
-/// and the card's say when there is a card (the stage 1 strip has none).
+/// and the card's tooltip, which the bar covers and must carry.
 fn control_body(
     ui: &mut Ui,
     theme: &Palette,
     bank: &mut ControlBank,
     at: (usize, Option<usize>),
     width: f32,
-    with: (&mut UiState, Option<&mut Ask<'_>>),
+    with: (&mut UiState, Option<&str>),
 ) {
     let (index, component) = at;
-    let (view, ask) = with;
+    let (view, hover) = with;
     let defs = bank.shared_defs();
     let Some(def) = defs.get(index) else {
         return;
@@ -665,6 +724,8 @@ fn control_body(
                 .copied()
                 .unwrap_or(value);
             let (output, unit) = bar_output(def.kind, eased);
+            let live = bank.live(index).and_then(|live| live.get(c)).copied();
+            let mark = controls::Reacts::of(bank, index).mark(&[]);
             let name = super::cache::display_name(&def.name);
             // The card's header says what the macro is; the bar is the value
             // and its gestures, as a row's (D862).
@@ -673,10 +734,11 @@ fn control_body(
                 min,
                 max,
                 default,
-                output,
+                output: output.filter(|_| live.is_none()),
+                live,
                 unit,
                 tag: None,
-                mark: None,
+                mark: mark.as_deref(),
                 // The finger-sized bar, or what is left under the header and a
                 // conflict's sentence: the bar is never cut off by its card.
                 height: controls::Scale::Touch
@@ -685,27 +747,21 @@ fn control_body(
                     .max(BAR_LEAST),
                 places: None,
                 bare: false,
+                square: false,
             };
             // As a row's: the bank's definitions are in the identity, so a
             // number being typed does not outlive a scene change (D858).
             let identity = (index, c, &def.name, defs.as_ptr() as usize);
             let (response, out) = controls::bar(ui, theme, identity, &spec, &mut value);
             super::widgets::describe_slider(&response, ui.is_enabled(), &name, f64::from(value));
-            let modified = (value - default).abs() > (max - min).abs() * 0.001;
-            let mut reset = out.reset;
-            if let Some(ask) = ask {
-                widgets::context_menu(&response, |ui| {
-                    if widgets::menu_item(ui, Some(Icon::Reset), "Reset to the default", modified)
-                        .clicked()
-                    {
-                        reset = true;
-                        ui.close();
-                    }
-                    card_items(ui, &mut ask.intent);
-                });
-                bar_tip(&response, def, &spec, ask.hover);
-            }
-            write_rail(bank, index, component, reset, out.changed.then_some(value));
+            bar_tip(&response, def, &spec, hover);
+            write_rail(
+                bank,
+                index,
+                component,
+                out.reset,
+                out.changed.then_some(value),
+            );
         }
         (ControlKind::Toggle { .. }, _) => {
             let on = def.normalize(0, target[0]) >= 0.5;

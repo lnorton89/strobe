@@ -29,6 +29,7 @@ compiles. It owns every SSF rule that can be decided without a GPU.
 | `json` | `Raw*` structs that mirror the file as written, tolerant of a number where an array is allowed and of unknown keys. |
 | `control::ControlDef`, `ControlKind` | A validated control and its parsed `TYPE` (slider, knob, toggle, bang, xy, color, dropdown, with the smooth / speed / counter modifiers each accepts). |
 | `control::ControlBank` | The live values of one scene instance: `set`, `set_normalized`, `press`, `set_default`, `randomize`, `reset`, `tick(dt)`, and `uniforms()` for the renderer. `carry_unchanged_from` hands the meta settings to a scene going live (D207); `alias` lets `find` reach a renamed control by its old name (D578). |
+| `control::react`, `Reaction`, `Signals` | What moves a control by itself (D1219 to D1224): a band, an event or an LFO, shaped by an attack and a release and added to the control's output, never to its target. `ControlBank::set_reaction`, `clear_reaction`, `tick_with(dt, rate, &signals)`, `live(index)`. The host fills one `Signals` a frame. |
 | `assemble` | `assemble::fragment(&Request)` and `assemble::vertex(Dialect)` build shader text. `Dialect` is `Glsl330`, `Glsl410` or `Es300`; `PassIndex` is a constant or a uniform; `map_error_line` maps a driver's log line back to a line of `main.glsl`. |
 | `audio::SCALARS` | The one list of `syn_*` scalar audio uniform names, shared by the assembler, the analyser and the script host. |
 | `synthetic` | A deterministic 120 BPM stand-in for audio (`fill`, `bands`, `fill_textures`), a pure function of time. |
@@ -131,6 +132,8 @@ IDs given here; a gap with no ID is by design, with its decision named.
   transition draws from all its values and may repeat, and a family fades
   exponentially (0.207 s without `DURATION`). Whether the time constant
   scales with `DURATION` is unchecked (Q33, backlog C-07).
+- Reactions are one to a control, a pad's has no circle, and a script that
+  reads a reacting control and adds to it climbs (backlog U-35).
 - `bang smooth` peaks on the pressed frame (D702). A dropdown with more
   `LABELS` than `VALUES` sends the last value for the extras, and an untyped
   control with three or four `DEFAULT` numbers is a slider (D704).

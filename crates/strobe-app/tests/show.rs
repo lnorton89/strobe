@@ -3496,3 +3496,105 @@ fn a_scene_asked_for_is_read_on_a_worker_and_an_edit_meanwhile_is_seen() -> Resu
     );
     Ok(())
 }
+
+/// Two scenes that show their one control, in red and in blue, each with a
+/// `moving` preset in which an LFO moves it twice a second (D1222).
+fn reacting_library(tag: &str) -> Result<TempLibrary> {
+    let library = library_of(
+        tag,
+        &[
+            ("red", AMOUNT_JSON, AMOUNT_SHADER),
+            (
+                "blue",
+                AMOUNT_JSON,
+                "vec4 renderMain() { return vec4(0.0, 0.0, amount, 1.0); }",
+            ),
+        ],
+    )?;
+    for name in ["red", "blue"] {
+        let presets = library.root.join(format!("{name}.synScene/presets"));
+        std::fs::create_dir_all(&presets)?;
+        std::fs::write(
+            presets.join("moving.json"),
+            r#"{ "name": "moving", "scene": { "amount": 0.25 },
+                 "reactions": { "amount": { "on": "lfo", "shape": "sine",
+                     "rate": { "hz": 2.0 }, "attack": 0.0, "release": 0.0,
+                     "amount": 0.75 } } }"#,
+        )?;
+    }
+    Ok(library)
+}
+
+#[test]
+fn both_scenes_of_a_crossfade_react_and_a_plain_cue_after_them_is_still() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let library = reacting_library(&format!("react-{api:?}"))?;
+        let mut rig = Rig::new(&headless)?;
+        let mut playlist = Playlist::new("react");
+        let mut section = Section::new("all");
+        for (scene, preset, transition) in [
+            ("red", Some("moving"), TransitionSpec::cut()),
+            ("blue", Some("moving"), TransitionSpec::crossfade(2.0)),
+            ("red", None, TransitionSpec::cut()),
+        ] {
+            let mut cue = cue_of(scene, 3.0, transition);
+            cue.preset = preset.map(str::to_string);
+            section.cues.push(cue);
+        }
+        playlist.sections.push(section);
+        let mut show = Show::new(None, playlist, &library.library, None, None);
+        rig.load(&mut show)?;
+        let compiles = rig.gl.shader_compiles();
+        // The middle second of the crossfade: each scene's channel goes up
+        // and down, which its fading weight alone cannot do.
+        let (mut red, mut blue) = (Vec::new(), Vec::new());
+        let mut mixed = 0;
+        for _ in 0..(9 * 60) {
+            rig.frame(&mut show);
+            match show.clock().current() {
+                Some(1) if show.composited() => {
+                    mixed += 1;
+                    if (20..100).contains(&mixed) {
+                        let [r, _, b] = rig.centre_of_output(&show)?;
+                        red.push(r);
+                        blue.push(b);
+                    }
+                }
+                Some(2) => break,
+                _ => {}
+            }
+            if show.clock().current() == Some(0) {
+                assert!(
+                    (amount(&rig)? - 0.25).abs() < 1e-5,
+                    "{api:?}: the operator's value never moves"
+                );
+            }
+        }
+        let turns = |line: &[u8]| {
+            let rises = line.windows(6).any(|w| w[5] > w[0].saturating_add(3));
+            let falls = line.windows(6).any(|w| w[0] > w[5].saturating_add(3));
+            rises && falls
+        };
+        assert!(turns(&red), "{api:?}: the outgoing scene reacts: {red:?}");
+        assert!(turns(&blue), "{api:?}: the incoming scene reacts: {blue:?}");
+        // The red scene again, with no preset: at its default and still.
+        for _ in 0..30 {
+            rig.frame(&mut show);
+            assert_eq!(
+                live_centre(&rig)?,
+                [0, 0, 0],
+                "{api:?}: the last cue's reaction is not carried in"
+            );
+        }
+        assert_eq!(
+            rig.gl.shader_compiles(),
+            compiles,
+            "{api:?}: reacting compiles nothing"
+        );
+        show.finish();
+    }
+    Ok(())
+}

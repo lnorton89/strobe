@@ -3,8 +3,8 @@
 // Description:  The strip under the preview: previous, hold, next, the cue
 //               state, the tempo and the blackout, then the macros.
 //
-// Dependencies: egui; super::{model, theme, widgets, macros, icon},
-//               crate::icon
+// Dependencies: egui; strobe-io (BankId); super::{model, theme, widgets,
+//               macros, icon, inspector, reactions}, crate::{icon, workspace}
 // ============================================================================
 
 //! The transport and cue strip (UI_IMPLEMENTATION_PLAN section 13).
@@ -49,11 +49,14 @@
 
 use super::macros;
 use super::model::{Action, CueTransport, Model};
+use super::reactions::{self, Ask};
 use super::theme::{self, SPACE_MD, SPACE_SM, SPACE_XS};
 use super::widgets::{self, Look};
 use crate::icon::Icon;
 use crate::palette::Palette;
+use crate::workspace::Pane;
 use egui::{Align, Layout, Sense, Ui, Vec2};
+use strobe_io::target::BankId;
 
 /// The height of the whole strip: the transport row, a gap, and the macros.
 pub const HEIGHT: f32 = theme::TRANSPORT_BUTTON
@@ -163,7 +166,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
             let narrow = ui.ctx().content_rect().width() < NARROW;
             transport_row(ui, model, theme, narrow, actions);
             ui.add_space(SPACE_SM);
-            macros::strip(
+            let asked = macros::strip(
                 ui,
                 theme,
                 macros::Strip {
@@ -175,7 +178,40 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
                 },
                 actions,
             );
+            if let Some((bank, ask)) = asked {
+                react(model, bank, ask, actions);
+            }
         });
+}
+
+/// Does what a macro card's menu asked of its control's reaction (D1225).
+/// The editor is under the control's row, so asking for it goes there: the
+/// Controls page, the live scene's side of it, and nothing filtered out.
+fn react(model: &mut Model<'_>, bank: BankId, ask: Ask, actions: &mut Vec<Action>) {
+    let scene = super::inspector::live_scene_key(model);
+    let ui = &mut *model.ui;
+    let found = match bank {
+        BankId::Scene => model.controls.as_deref_mut(),
+        BankId::Meta => model.meta.as_deref_mut(),
+    };
+    let Some(found) = found else { return };
+    match ask {
+        Ask::Open { .. } => {
+            ui.panes.open(Pane::Controls);
+            if bank == BankId::Scene {
+                ui.control_filter.clear();
+                ui.control_changed_only = false;
+                if model.staged_controls.is_some() {
+                    actions.push(Action::DeckControls(false));
+                }
+            }
+        }
+        // One Undo away from a slip, as a row's is; the output's controls
+        // have none (U-20).
+        Ask::Stop(_) if bank == BankId::Scene => ui.control_undo.push(scene, found),
+        Ask::Stop(_) | Ask::Close => {}
+    }
+    reactions::answer(Some(ask), found, &mut ui.reacting);
 }
 
 fn transport_row(

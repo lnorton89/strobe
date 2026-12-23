@@ -1304,6 +1304,8 @@ struct Drawn {
     live_modified: usize,
     /// How many of the staged scene's controls do (U-34).
     staged_modified: usize,
+    /// What the live scene's controls react to, by name (D1224).
+    reactions: Vec<(String, strobe_scene::control::Reaction)>,
 }
 
 /// A widget that held keyboard focus at the end of a frame (U-10).
@@ -2028,6 +2030,10 @@ fn draw_core(
         early,
         live_modified,
         staged_modified,
+        reactions: bank
+            .reactions()
+            .filter_map(|(index, reaction)| Some((bank.defs().get(index)?.name.clone(), *reaction)))
+            .collect(),
         ctx,
         actions,
         all_actions,
@@ -2829,6 +2835,7 @@ fn draw_viewer(how: crate::desktop::Staged, size: (f32, f32), frames: usize) -> 
     Ok(Drawn {
         early: None,
         live_modified: 0,
+        reactions: Vec::new(),
         staged_modified: 0,
         ctx,
         all_actions: actions.clone(),
@@ -7380,5 +7387,403 @@ fn the_tag_editor_shows_the_whole_word_cancel() -> Result<()> {
         }
         assert_eq!(seen, 2, "the browser's and the panel's, at {size:?}");
     }
+    Ok(())
+}
+
+/// A window on the Controls page, driven step by step: each step draws the
+/// frames so far, finds what it needs and adds its events (D1224).
+struct Drive {
+    scenario: Scenario,
+    frames: Vec<Vec<egui::Event>>,
+}
+
+impl Drive {
+    const SIZE: (f32, f32) = (1440.0, 1000.0);
+
+    fn new() -> Self {
+        let scenario = Scenario {
+            name: "reactions",
+            panes: CONTROLS,
+            ..BASE
+        };
+        Self {
+            scenario,
+            frames: vec![Vec::new(); 3],
+        }
+    }
+
+    fn drawn(&self) -> Result<Drawn> {
+        draw_events_with(self.scenario, Self::SIZE, self.frames.clone(), true)
+    }
+
+    /// Where `line` is drawn now: the last one painted, which is a menu's
+    /// before a row's.
+    fn find(&self, line: &str) -> Result<egui::Pos2> {
+        let drawn = self.drawn()?;
+        texts(&drawn)
+            .into_iter()
+            .rfind(|(_, text, _)| text == line)
+            .map(|(_, _, rect)| rect.center())
+            .ok_or_else(|| anyhow::anyhow!("nothing reads {line:?}: {:?}", texts(&drawn)))
+    }
+
+    fn then(&mut self, events: Vec<Vec<egui::Event>>) {
+        self.frames.extend(events);
+        // A menu takes a frame to size itself.
+        self.frames.extend(vec![Vec::new(); 3]);
+    }
+
+    fn click(&mut self, line: &str) -> Result<()> {
+        let at = self.find(line)?;
+        self.then(click_at(at));
+        Ok(())
+    }
+
+    /// A right click on the first row called `line`: the scene's come before
+    /// the output's, and the macro strip's cards are along the bottom.
+    fn right_click(&mut self, line: &str) -> Result<()> {
+        let at = texts(&self.drawn()?)
+            .into_iter()
+            .find(|(_, text, rect)| text == line && rect.bottom() < 850.0)
+            .map(|(_, _, rect)| rect.center())
+            .ok_or_else(|| anyhow::anyhow!("no row reads {line:?}"))?;
+        self.then(right_click_at(at));
+        Ok(())
+    }
+
+    fn key(&mut self, key: egui::Key) {
+        self.then(tap(key));
+    }
+
+    fn has(&self, line: &str) -> Result<bool> {
+        Ok(texts(&self.drawn()?)
+            .iter()
+            .any(|(_, text, _)| text == line))
+    }
+}
+
+#[test]
+fn a_right_click_makes_a_control_react_and_one_click_takes_it_off() -> Result<()> {
+    use strobe_scene::control::react::{Band, Event, Follow, Source};
+    let mut window = Drive::new();
+    window.right_click("Speed")?;
+    for line in [
+        "Reset to the default",
+        "Pin as a macro",
+        "Map to MIDI or OSC",
+    ] {
+        assert!(window.has(line)?, "the menu still offers {line:?}");
+    }
+    assert!(!window.has("Stop reacting")?, "nothing to stop yet");
+    window.click("React to the music")?;
+    let drawn = window.drawn()?;
+    let [(name, reaction)] = drawn.reactions.as_slice() else {
+        return Err(anyhow::anyhow!("one reacts: {:?}", drawn.reactions));
+    };
+    assert_eq!(name, "speed", "the control that was clicked");
+    assert_eq!(
+        reaction.source,
+        Source::Band {
+            band: Band::Bass,
+            follow: Follow::Hits
+        },
+        "it moves on the bass at once"
+    );
+    assert!(reaction.amount.abs() >= 0.5, "far enough to be seen");
+    for line in ["React to", "Moves with", "Attack", "Release", "Amount"] {
+        assert!(window.has(line)?, "the editor has {line:?} under the row");
+    }
+
+    window.click("Event")?;
+    // Five events are a list in a column this wide; it opens on Beat.
+    window.click("Beat")?;
+    window.click("Drop")?;
+    let source = window.drawn()?.reactions.first().map(|(_, r)| r.source);
+    assert_eq!(
+        source,
+        Some(Source::Event { event: Event::Drop }),
+        "chosen in two clicks"
+    );
+    assert!(window.has("Try it")?, "a drop can be tried without one");
+
+    window.click("Done")?;
+    assert!(!window.has("Attack")?, "the editor closes");
+    assert_eq!(window.drawn()?.reactions.len(), 1, "and it goes on");
+    // A right click on the row's mark is one on the row.
+    let mark = window.find("Drop")?;
+    window.then(right_click_at(mark));
+    assert!(window.has("Stop reacting")?, "the row's menu");
+    assert!(!window.has("Attack")?, "and nothing else");
+    window.key(egui::Key::Escape);
+    // The row's mark says what it reacts to and opens the editor again.
+    window.click("Drop")?;
+    assert!(window.has("Attack")?, "the mark opens it");
+    window.click("Stop reacting")?;
+    assert!(window.drawn()?.reactions.is_empty(), "one click ends it");
+    assert!(!window.has("Attack")?, "and closes the editor");
+    Ok(())
+}
+
+#[test]
+fn a_menu_is_no_wider_than_its_words_need() -> Result<()> {
+    // It was 600 points and lay across the controls (D1225).
+    let mut window = Drive::new();
+    window.right_click("Speed")?;
+    let drawn = window.drawn()?;
+    let tree = drawn
+        .tree
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("no tree"))?;
+    let widths: Vec<f64> = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == egui::accesskit::Role::MenuItem)
+        .filter_map(|(_, node)| node.bounds().map(|bounds| bounds.width()))
+        .collect();
+    assert!(widths.len() >= 3, "the menu's lines: {widths:?}");
+    assert!(widths.iter().all(|width| *width <= 280.0), "{widths:?}");
+    Ok(())
+}
+
+/// The middle of the bottom card called `line`, a little under its name,
+/// where its bar is.
+fn on_card(window: &Drive, line: &str) -> Result<egui::Pos2> {
+    texts(&window.drawn()?)
+        .into_iter()
+        .find(|(_, text, rect)| text == line && rect.top() > 850.0)
+        .map(|(_, _, rect)| rect.center() + egui::vec2(0.0, 24.0))
+        .ok_or_else(|| anyhow::anyhow!("no card reads {line:?}"))
+}
+
+#[test]
+fn a_right_click_on_a_bottom_card_makes_its_control_react_too() -> Result<()> {
+    // Found by hand (D1225): the largest sliders in the window, pinned or
+    // not, had no such line in their menu.
+    for mapped in [false, true] {
+        let mut window = Drive::new();
+        window.scenario.mapped = mapped;
+        window.scenario.panes = &[Pane::Inspector, Pane::Browser];
+        assert_eq!(window.drawn()?.main, Some(Pane::Browser), "in the library");
+        let card = on_card(&window, "Speed")?;
+        window.then(right_click_at(card));
+        assert!(window.has("Reset to the default")?, "the card's menu");
+        assert_eq!(window.has("Unpin")?, mapped, "a macro's lines with a macro");
+        window.click("React to the music")?;
+        let drawn = window.drawn()?;
+        let names: Vec<&str> = drawn.reactions.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["speed"], "mapped {mapped}: the card's control");
+        assert_eq!(drawn.main, Some(Pane::Controls), "its settings are there");
+        assert!(window.has("Attack")?, "and open under the row");
+        let card = on_card(&window, "Speed")?;
+        window.then(right_click_at(card));
+        window.click("Stop reacting")?;
+        assert!(window.drawn()?.reactions.is_empty(), "stopped from there");
+        window.click("All controls")?;
+        window.click("Undo")?;
+        assert_eq!(window.drawn()?.reactions.len(), 1, "and Undo has it");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_card_opens_the_folded_group_its_controls_settings_are_in() -> Result<()> {
+    let mut window = Drive::new();
+    let row = |window: &Drive| -> Result<Option<egui::Pos2>> {
+        Ok(texts(&window.drawn()?)
+            .into_iter()
+            .find(|(_, text, rect)| text == "Speed" && rect.bottom() < 850.0)
+            .map(|(_, _, rect)| rect.center()))
+    };
+    let at = row(&window)?.ok_or_else(|| anyhow::anyhow!("no Speed row"))?;
+    // The group's title is the nearest line above its first row.
+    let header = texts(&window.drawn()?)
+        .into_iter()
+        .filter(|(_, _, rect)| rect.bottom() < at.y - 8.0 && (rect.left() - at.x).abs() < 120.0)
+        .max_by(|(_, _, a), (_, _, b)| a.bottom().total_cmp(&b.bottom()))
+        .map(|(_, _, rect)| rect.center())
+        .ok_or_else(|| anyhow::anyhow!("no title over Speed"))?;
+    window.then(click_at(header));
+    assert!(row(&window)?.is_none(), "the group is folded");
+    let card = on_card(&window, "Speed")?;
+    window.then(right_click_at(card));
+    window.click("React to the music")?;
+    assert!(row(&window)?.is_some(), "it opened again");
+    assert!(window.has("Attack")?, "with the settings in it");
+    // Folding it while they are open is the operator's say.
+    window.then(click_at(header));
+    assert!(row(&window)?.is_none(), "it folds, and stays so");
+    Ok(())
+}
+
+#[test]
+fn every_kind_of_control_can_be_told_to_react_from_its_row() -> Result<()> {
+    for (line, name) in [
+        ("Warp", "warp"),
+        ("Invert", "invert"),
+        ("FLASH", "flash"),
+        ("Centre", "centre"),
+        ("Tint", "tint"),
+        ("Mode", "mode"),
+    ] {
+        let mut window = Drive::new();
+        window.right_click(line)?;
+        window.click("React to the music")?;
+        let reacting: Vec<String> = window
+            .drawn()?
+            .reactions
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect();
+        assert_eq!(reacting, [name], "{line} reacts");
+        window.click("LFO")?;
+        assert!(window.has("One turn")?, "{line}: an LFO has a speed");
+        window.click("Stop reacting")?;
+        assert!(
+            window.drawn()?.reactions.is_empty(),
+            "{line} is still again"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_right_click_on_the_pad_itself_opens_its_menu_and_moves_nothing() -> Result<()> {
+    // Found by hand (D1224): the pad took the right button for the left one
+    // and jumped, and the menu was only on the name above it.
+    let mut window = Drive::new();
+    let name = window.find("Centre")?;
+    let on_the_pad = egui::pos2(name.x + 30.0, name.y + 60.0);
+    window.then(right_click_at(on_the_pad));
+    assert!(window.has("Pin as a macro")?, "the pad has its row's menu");
+    assert_eq!(window.drawn()?.live_modified, 0, "and stays where it was");
+    window.click("React to the music")?;
+    assert_eq!(window.drawn()?.reactions.len(), 1, "it reacts");
+    // An option of a list, which lies on the row, is the row too.
+    let mut window = Drive::new();
+    let row = window.find("Mode")?;
+    let drawn = window.drawn()?;
+    let option = texts(&drawn)
+        .into_iter()
+        .find(|(_, text, rect)| text == "b" && (rect.center().y - row.y).abs() < 6.0)
+        .map(|(_, _, rect)| rect.center())
+        .ok_or_else(|| anyhow::anyhow!("no option b beside Mode"))?;
+    window.then(right_click_at(option));
+    assert!(window.has("React to the music")?, "the option opens it");
+    assert_eq!(window.drawn()?.live_modified, 0, "and is not chosen");
+    Ok(())
+}
+
+#[test]
+fn the_menu_key_does_all_of_it_without_a_mouse() -> Result<()> {
+    let mut window = Drive::new();
+    // Tab to the first slider of the page.
+    let mut found = false;
+    for _ in 0..60 {
+        window.frames.extend(tap(egui::Key::Tab));
+        let drawn = window.drawn()?;
+        if drawn
+            .stops
+            .last()
+            .is_some_and(|stop| stop.name.as_deref() == Some("Speed") && stop.rect.bottom() < 850.0)
+        {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "Tab reaches the slider");
+    window.key(egui::Key::Menu);
+    assert!(
+        window.has("React to the music")?,
+        "the Menu key opens its menu"
+    );
+    // Reset has nothing to reset, so the next line has the keyboard.
+    window.key(egui::Key::Enter);
+    let drawn = window.drawn()?;
+    assert_eq!(drawn.reactions.len(), 1, "Enter made it react");
+    assert_eq!(
+        drawn.stops.last().and_then(|stop| stop.name.clone()),
+        Some("Band".to_string()),
+        "and the keyboard is in the editor: {:?}",
+        drawn.stops.last()
+    );
+    Ok(())
+}
+
+#[test]
+fn esc_gives_the_keyboard_back_to_the_row_its_menu_key_was_pressed_on() -> Result<()> {
+    let mut window = Drive::new();
+    for _ in 0..60 {
+        window.frames.extend(tap(egui::Key::Tab));
+        if window
+            .drawn()?
+            .stops
+            .last()
+            .is_some_and(|stop| stop.name.as_deref() == Some("Speed") && stop.rect.bottom() < 850.0)
+        {
+            break;
+        }
+    }
+    window.key(egui::Key::Menu);
+    window.key(egui::Key::Escape);
+    let drawn = window.drawn()?;
+    assert!(!egui::Popup::is_any_open(&drawn.ctx), "the menu closed");
+    assert_eq!(
+        drawn.stops.last().and_then(|stop| stop.name.clone()),
+        Some("Speed".to_string()),
+        "back on the slider"
+    );
+    Ok(())
+}
+
+#[test]
+fn stopping_every_reaction_can_be_undone() -> Result<()> {
+    let mut window = Drive::new();
+    for line in ["Speed", "Warp"] {
+        window.right_click(line)?;
+        window.click("React to the music")?;
+    }
+    window.click("Done")?;
+    assert_eq!(window.drawn()?.reactions.len(), 2, "two react");
+    window.click("All controls")?;
+    window.click("Stop all reactions")?;
+    assert!(window.drawn()?.reactions.is_empty(), "none does");
+    window.click("All controls")?;
+    window.click("Undo")?;
+    assert_eq!(window.drawn()?.reactions.len(), 2, "both are back");
+    Ok(())
+}
+
+/// Pictures of a reacting row of each kind with an editor open, in the
+/// folder `STROBE_UI_SHOTS` names; without the variable it does nothing.
+#[test]
+fn the_reaction_pictures_when_asked() -> Result<()> {
+    let Some(dir) = std::env::var_os("STROBE_UI_SHOTS") else {
+        return Ok(());
+    };
+    let dir = PathBuf::from(dir);
+    for (line, source) in [("Speed", "Band"), ("Centre", "LFO"), ("Mode", "Event")] {
+        let mut window = Drive::new();
+        window.right_click(line)?;
+        shoot(
+            &mut window.drawn()?,
+            Drive::SIZE,
+            &dir.join(format!("react-menu-{line}.png")),
+        )?;
+        window.click("React to the music")?;
+        window.click(source)?;
+        shoot(
+            &mut window.drawn()?,
+            Drive::SIZE,
+            &dir.join(format!("react-editor-{line}.png")),
+        )?;
+    }
+    let mut window = Drive::new();
+    let card = on_card(&window, "Speed")?;
+    window.then(right_click_at(card));
+    shoot(
+        &mut window.drawn()?,
+        Drive::SIZE,
+        &dir.join("react-menu-card.png"),
+    )?;
     Ok(())
 }

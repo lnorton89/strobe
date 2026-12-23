@@ -2279,3 +2279,21 @@ The ThinkPad T480 was measured afterwards, before and after with one binary
 its means at 1080p were
 36.6 (19), 28.4 (20), 31.1 (21), 36.6 (22) and 20.3 ms (29), and at 720p 16.3,
 12.8, 13.8, 16.3 and 8.9.
+
+## 2026-12-23: controls that react (D1219)
+
+`cargo run --release -p strobe-scene --example reactions-cost` on an RX 580
+desktop: a bank of forty `slider smooth` controls stepped a million times, the
+lowest of seven rounds, CPU time for one frame. The sources are a band, a beat
+and an LFO in turn.
+
+| Reacting | ns a frame |
+|---|---:|
+| the same bank on `origin/master` | 136 |
+| none | 137 |
+| 1 | 170 |
+| 40 | 772 |
+
+Forty reactions are 0.005 % of a 60 fps frame. No frame allocates
+(`react::tests::a_frame_of_forty_reactions_allocates_nothing`), and none asks
+the driver anything. Not measured: the ThinkPad T480.

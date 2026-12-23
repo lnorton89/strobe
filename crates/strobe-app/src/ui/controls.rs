@@ -6,7 +6,8 @@
 //               the grouping of controls by UI_GROUP.
 //
 // Dependencies: egui; strobe-scene (ControlBank, ControlDef, ControlKind,
-//               Mode); super::{theme, widgets, fonts, motion}
+//               Mode, Reaction); super::{theme, widgets, fonts, motion,
+//               reactions}
 // ============================================================================
 
 //! The control widgets (UI_DESIGN section 10).
@@ -61,6 +62,13 @@
 //! the number or the widget, and every mapping in full in the tooltip. It is
 //! outlined where `MACRO` is filled, so the two read apart.
 //!
+//! A control that reacts (D1224) shows both of its values: its own, as
+//! every row does, and where the reaction has it now, a bright line with
+//! the stretch between them filled (a ring round a switch, a strip on a
+//! swatch, a second dot on a pad, an outline on an option). Its mark says
+//! what it reacts to and is a button that opens the editor under the row
+//! ([`super::reactions`]).
+//!
 //! The interaction contract (D511):
 //!
 //! - drag anywhere on the row: relative, so taking hold of a control never
@@ -69,7 +77,9 @@
 //!   Enter or a click away sets it, Esc cancels. The field opens once the
 //!   double-click window has passed, so a double click never opens it;
 //! - double-click or middle-click to reset to the default, as Synesthesia
-//!   does; the right-click menu says Reset too;
+//!   does; the right-click menu says Reset too, and what the control may
+//!   react to. The Menu key, or Shift+F10, opens that menu on the control
+//!   with the keyboard;
 //! - with the row focused, arrows move by 1% of the range (Shift: 0.1%,
 //!   Ctrl: 10%).
 //!
@@ -78,11 +88,12 @@
 //!
 //! Every value is checked for being finite before it is drawn or written.
 
+use super::reactions::{self, Ask};
 use super::theme::{self, Density, SPACE_SM, SPACE_XS};
 use super::widgets;
 use crate::palette::Palette;
 use egui::{CornerRadius, Key, Modifiers, Rect, Response, Sense, Stroke, Ui, Vec2};
-use strobe_scene::control::{Bang, ControlBank, ControlDef, ControlKind, Mode};
+use strobe_scene::control::{Bang, ControlBank, ControlDef, ControlKind, Mode, Reaction};
 
 /// The xy pad's height in the side panel, in points.
 const PAD_HEIGHT: f32 = 108.0;
@@ -211,6 +222,8 @@ pub struct RailOut {
     pub changed: bool,
     /// The operator asked for the default (double or middle click).
     pub reset: bool,
+    /// Where the bar drew its mark, if it had room for one.
+    pub mark: Option<Rect>,
 }
 
 /// One float control drawn as a value bar (D510): what the row shows
@@ -228,6 +241,9 @@ pub struct Bar<'a> {
     /// toward the value. `None` where the output is not a value on this
     /// range (a speed control's is a running phase).
     pub output: Option<f32>,
+    /// Where a reaction has the control now (D1224): the stretch between
+    /// here and the value is filled, and a bright line ends it.
+    pub live: Option<f32>,
     /// Said after the number: `" /s"` for a rate.
     pub unit: &'static str,
     /// A short mark before the number (a pinned macro).
@@ -242,9 +258,29 @@ pub struct Bar<'a> {
     /// Paint no name in the bar: the row it sits in says it (a setting).
     /// The name is still the bar's accessible one.
     pub bare: bool,
+    /// Room goes with the square root of the value: for a time from
+    /// milliseconds to seconds, whose short end needs most of the bar.
+    pub square: bool,
 }
 
 impl Bar<'_> {
+    /// Where `value` sits along the bar, `0..1`.
+    fn place(&self, value: f32) -> f32 {
+        let t = fraction(value, self.min, self.max);
+        if self.square { t.sqrt() } else { t }
+    }
+
+    /// `value` moved along the bar by `by` of its length.
+    fn moved(&self, value: f32, by: f32) -> f32 {
+        let span = self.max - self.min;
+        if self.square {
+            let t = (self.place(value) + by).clamp(0.0, 1.0);
+            self.min + t * t * span
+        } else {
+            value + by * span
+        }
+    }
+
     /// The digits the number shows.
     fn digits(&self) -> usize {
         self.places.unwrap_or_else(|| decimals(self.min, self.max))
@@ -314,16 +350,16 @@ pub fn bar(
             // just before it must not open the field mid-drag.
             ui.data_mut(|d| d.remove::<f64>(after_id));
             let fine = ui.input(|i| i.modifiers.shift);
-            let delta = response.drag_delta().x / rect.width() * span;
-            *value += if fine { delta * 0.1 } else { delta };
+            let by = response.drag_delta().x / rect.width();
+            *value = spec.moved(*value, if fine { by * 0.1 } else { by });
         }
         match super::widgets::bar_request(ui, response.id) {
             Some(super::widgets::BarRequest::Set(to)) => *value = to as f32,
             Some(super::widgets::BarRequest::Up) => {
-                *value += nudge_size(egui::Modifiers::NONE) * span;
+                *value = spec.moved(*value, nudge_size(egui::Modifiers::NONE));
             }
             Some(super::widgets::BarRequest::Down) => {
-                *value -= nudge_size(egui::Modifiers::NONE) * span;
+                *value = spec.moved(*value, -nudge_size(egui::Modifiers::NONE));
             }
             None => {}
         }
@@ -334,7 +370,7 @@ pub fn bar(
                 (step, i.modifiers)
             });
             if step != 0.0 {
-                *value += step * nudge_size(modifiers) * span;
+                *value = spec.moved(*value, step * nudge_size(modifiers));
             }
         }
         // A click no second click followed opens the number for typing.
@@ -359,7 +395,7 @@ pub fn bar(
     }
 
     let font = egui::TextStyle::Body.resolve(ui.style());
-    paint_bar(ui, theme, &response, spec, *value, typing.is_none());
+    out.mark = paint_bar(ui, theme, &response, spec, *value, typing.is_none());
     super::widgets::describe_slider(&response, ui.is_enabled(), spec.label, f64::from(*value));
     if usable {
         super::widgets::declare_bar(
@@ -411,7 +447,7 @@ pub fn bar(
 }
 
 /// Paints a value bar over `response`'s rect, with its number unless a
-/// value is being typed over it.
+/// value is being typed over it. Returns where its mark went.
 fn paint_bar(
     ui: &Ui,
     theme: &Palette,
@@ -419,7 +455,7 @@ fn paint_bar(
     spec: &Bar<'_>,
     value: f32,
     show_number: bool,
-) {
+) -> Option<Rect> {
     let rect = response.rect;
     let (min, max, default) = (spec.min, spec.max, spec.default);
     let span = max - min;
@@ -434,7 +470,7 @@ fn paint_bar(
         widgets::hover_fill(ui, response.id, lifted, theme.raised, theme.hover),
     );
     let x_at = |t: f32| rect.left() + rect.width() * t;
-    let t = fraction(value, min, max);
+    let t = spec.place(value);
     if usable {
         let origin = fill_origin(min, max);
         let (from, to) = (x_at(origin.min(t)), x_at(origin.max(t)));
@@ -462,9 +498,24 @@ fn paint_bar(
             && (output - value).abs() > span.abs() * 0.004
         {
             painter.vline(
-                x_at(fraction(output, min, max)),
+                x_at(spec.place(output)),
                 rect.y_range(),
                 Stroke::new(1.0, theme::rgb(theme.accent).gamma_multiply(0.6)),
+            );
+        }
+        if let Some(live) = spec.live
+            && live.is_finite()
+        {
+            let live = x_at(spec.place(live));
+            painter.rect_filled(
+                Rect::from_x_y_ranges(live.min(x_at(t))..=live.max(x_at(t)), rect.y_range()),
+                CornerRadius::ZERO,
+                theme::rgb(theme.accent).gamma_multiply(0.35),
+            );
+            painter.vline(
+                live.clamp(rect.left() + 1.0, rect.right() - 1.0),
+                rect.y_range(),
+                Stroke::new(2.0, theme::rgb(theme.text)),
             );
         }
         let edge = if held { 1.5 } else { 1.0 };
@@ -474,7 +525,7 @@ fn paint_bar(
             theme::rgb(theme.accent),
         );
         // The default's notch: where reset goes, and that this was changed.
-        let home = fraction(default, min, max);
+        let home = spec.place(default);
         if (home - t).abs() > 0.01 {
             let x = x_at(home);
             let notch = Stroke::new(1.0, theme::rgb(theme.text_muted));
@@ -542,18 +593,21 @@ fn paint_bar(
         painter.galley(chip.center() - size / 2.0, galley, theme::rgb(theme.app));
         right = chip.left() - SPACE_XS;
     }
-    if let Some(mark) = spec.mark {
-        right = paint_mark(
+    let mark = spec.mark.and_then(|mark| {
+        paint_mark(
             ui,
             &painter,
             theme,
             mark,
             (right, center),
             right - rect.left() - NAME_ROOM,
-        );
+        )
+    });
+    if let Some(mark) = mark {
+        right = mark.left() - SPACE_XS;
     }
     if spec.bare {
-        return;
+        return mark;
     }
     let label = widgets::truncated(
         ui,
@@ -568,6 +622,7 @@ fn paint_bar(
         label,
         theme::rgb(theme.text),
     );
+    mark
 }
 
 /// A mapping that drives a control, as its row shows it (D563).
@@ -627,8 +682,8 @@ fn mark_width(ui: &Ui, theme: &Palette, text: &str) -> f32 {
 }
 
 /// Paints a mapping's mark with its right edge and centre at `at`, cut short
-/// to fit `room` (and [`MARK_MAX`]), and returns where the next thing to its
-/// left ends. With too little room it paints nothing and returns `at`'s x.
+/// to fit `room` (and [`MARK_MAX`]), and returns the rect it took. With too
+/// little room it paints nothing.
 fn paint_mark(
     ui: &Ui,
     painter: &egui::Painter,
@@ -636,11 +691,11 @@ fn paint_mark(
     text: &str,
     at: (f32, f32),
     room: f32,
-) -> f32 {
+) -> Option<Rect> {
     let (right, center) = at;
     let room = room.min(MARK_MAX);
     if room < 28.0 {
-        return right;
+        return None;
     }
     let galley = widgets::truncated(ui, text, mark_font(ui), theme.text_muted, room - SPACE_SM);
     let size = galley.size();
@@ -659,7 +714,7 @@ fn paint_mark(
         galley,
         theme::rgb(theme.text_muted),
     );
-    chip.left() - SPACE_XS
+    Some(chip)
 }
 
 /// How far one arrow press moves a slider, as a fraction of its range.
@@ -699,6 +754,11 @@ pub struct Extras<'a> {
     /// A control whose menu chose "Map to MIDI or OSC" this frame: learn is
     /// armed for it (U-19).
     pub learn: Option<String>,
+    /// What was asked of a control's reaction this frame (D1224).
+    pub react: Option<Ask>,
+    /// The control whose reaction is being set, by index: its editor is
+    /// drawn under its row.
+    pub editing: Option<usize>,
     /// The mappings that drive each control, by the control's index in the
     /// bank. Shorter than the bank, or empty, where nothing is mapped.
     pub marks: &'a [Vec<Mark>],
@@ -716,29 +776,149 @@ fn marks_of<'a>(pins: &Option<&mut Extras<'a>>, index: usize) -> &'a [Mark] {
 const MAP_ITEM: &str = "Map to MIDI or OSC";
 const MAP_HINT: &str = "Move a fader or press a pad next to bind it to this control";
 
-/// Gives `response` (a control's name or button) the pin menu.
-fn pin_menu(response: &Response, def: &ControlDef, pins: &mut Option<&mut Extras<'_>>) {
+/// What a row's menu needs to know about its control's reaction.
+#[derive(Clone, Copy)]
+pub(super) struct Reacts {
+    index: usize,
+    /// What it reacts to now.
+    now: Option<Reaction>,
+    /// Whether it may react at all.
+    can: bool,
+}
+
+impl Reacts {
+    pub(super) fn of(bank: &ControlBank, index: usize) -> Self {
+        Self {
+            index,
+            now: bank.reaction(index).copied(),
+            can: bank.can_react(index),
+        }
+    }
+
+    /// The row's mark: what it reacts to, then how many mappings drive it
+    /// too, or the mappings alone.
+    pub(super) fn mark(&self, marks: &[Mark]) -> Option<String> {
+        let Some(reaction) = &self.now else {
+            return mark_text(marks);
+        };
+        let tag = reactions::tag(reaction);
+        Some(match marks.len() {
+            0 => tag.to_string(),
+            n => format!("{tag} +{n}"),
+        })
+    }
+
+    /// The menu's lines (D1224), for a row or a macro card.
+    pub(super) fn items(&self, ui: &mut Ui, response: &Response, react: &mut Option<Ask>) {
+        let words = if self.now.is_some() {
+            "Change what it reacts to"
+        } else {
+            "React to the music"
+        };
+        let item = widgets::menu_item(ui, None, words, self.can);
+        let item = if self.can {
+            item.on_hover_text("Let a band, an event or an LFO move it around your value")
+        } else {
+            item.on_disabled_hover_text(
+                "Only your hand moves this one: it sets the level or what reactions hear",
+            )
+        };
+        if item.clicked() {
+            *react = Some(Ask::Open {
+                index: self.index,
+                by_key: widgets::menu_by_key(response),
+            });
+            ui.close();
+        }
+        if self.now.is_some() && widgets::menu_item(ui, None, "Stop reacting", true).clicked() {
+            *react = Some(Ask::Stop(self.index));
+            ui.close();
+        }
+    }
+
+    /// Makes the mark at `at` a button that opens the reaction's editor, or
+    /// closes it: the way in that needs no right button once it reacts.
+    fn button(
+        &self,
+        ui: &Ui,
+        theme: &Palette,
+        name: &str,
+        at: Option<Rect>,
+        extras: &mut Option<&mut Extras<'_>>,
+    ) {
+        let (Some(reaction), Some(at), Some(extras)) = (self.now, at, extras.as_deref_mut()) else {
+            return;
+        };
+        let response = ui
+            .interact(at, ui.scope_id().with("reaction"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let open = extras.editing == Some(self.index);
+        widgets::describe_with(
+            &response,
+            egui::Role::Button,
+            ui.is_enabled(),
+            || format!("{name}: {}", reactions::sentence(&reaction)),
+            Some(open),
+        );
+        if open || response.hovered() || response.has_focus() {
+            ui.painter().rect_stroke(
+                at,
+                CornerRadius::same(3),
+                Stroke::new(1.5, theme::rgb(theme.accent)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let response = response.on_hover_ui(|ui| {
+            ui.label(reactions::sentence(&reaction));
+            ui.label("Click to change it or stop it.");
+        });
+        if response.clicked() {
+            extras.react = Some(if open {
+                Ask::Close
+            } else {
+                Ask::Open {
+                    index: self.index,
+                    by_key: response.has_focus(),
+                }
+            });
+        }
+    }
+}
+
+/// The menu lines every control's row offers for macros and mappings.
+fn pin_items(ui: &mut Ui, def: &ControlDef, pins: &mut Extras<'_>) {
+    let pinned = pins.pinned.contains(&def.name);
+    let (label, pin) = if pinned {
+        ("Unpin the macro", false)
+    } else {
+        ("Pin as a macro", true)
+    };
+    if widgets::menu_item(ui, None, label, true).clicked() {
+        pins.chosen = Some((def.name.clone(), pin));
+        ui.close();
+    }
+    if widgets::menu_item(ui, None, MAP_ITEM, true)
+        .on_hover_text(MAP_HINT)
+        .clicked()
+    {
+        pins.learn = Some(def.name.clone());
+        ui.close();
+    }
+}
+
+/// Gives `response` (a bang's button) its menu.
+fn pin_menu(
+    response: &Response,
+    def: &ControlDef,
+    reacts: Reacts,
+    pins: &mut Option<&mut Extras<'_>>,
+) {
     let Some(pins) = pins.as_deref_mut() else {
         return;
     };
-    let pinned = pins.pinned.contains(&def.name);
-    widgets::context_menu(response, |ui| {
-        let (label, pin) = if pinned {
-            ("Unpin the macro", false)
-        } else {
-            ("Pin as a macro", true)
-        };
-        if widgets::menu_item(ui, None, label, true).clicked() {
-            pins.chosen = Some((def.name.clone(), pin));
-            ui.close();
-        }
-        if widgets::menu_item(ui, None, MAP_ITEM, true)
-            .on_hover_text(MAP_HINT)
-            .clicked()
-        {
-            pins.learn = Some(def.name.clone());
-            ui.close();
-        }
+    widgets::context_menu_over(response, response.interact_rect, |ui| {
+        reacts.items(ui, response, &mut pins.react);
+        pin_items(ui, def, pins);
     });
 }
 
@@ -821,8 +1001,12 @@ fn describe(response: Response, def: &ControlDef) -> Response {
     }
 }
 
-/// Every mapping that drives a control, one line each, for its tooltip.
-fn mapped_lines(ui: &mut Ui, marks: &[Mark]) {
+/// What a control reacts to and every mapping that drives it, one line
+/// each, for its tooltip.
+fn driven_lines(ui: &mut Ui, reacts: Reacts, marks: &[Mark]) {
+    if let Some(reaction) = &reacts.now {
+        ui.label(reactions::sentence(reaction));
+    }
     for mark in marks {
         ui.label(format!("Mapped to {}", mark.full));
     }
@@ -830,22 +1014,28 @@ fn mapped_lines(ui: &mut Ui, marks: &[Mark]) {
 
 /// A row's tooltip: the description and every mapping that drives the
 /// control (D563). No tooltip when there is neither.
-fn row_tip(response: Response, def: &ControlDef, marks: &[Mark]) -> Response {
-    if def.description.is_none() && marks.is_empty() {
+fn row_tip(response: Response, def: &ControlDef, reacts: Reacts, marks: &[Mark]) -> Response {
+    if def.description.is_none() && marks.is_empty() && reacts.now.is_none() {
         return response;
     }
     response.on_hover_ui(|ui| {
         if let Some(text) = &def.description {
             ui.label(text);
         }
-        mapped_lines(ui, marks);
+        driven_lines(ui, reacts, marks);
     })
 }
 
 /// A value bar's tooltip: the description, then the range and the default,
 /// then the mappings, so the bar itself carries no more words than its name
 /// and number.
-fn bar_tip(response: Response, def: &ControlDef, spec: &Bar<'_>, marks: &[Mark]) -> Response {
+fn bar_tip(
+    response: Response,
+    def: &ControlDef,
+    spec: &Bar<'_>,
+    reacts: Reacts,
+    marks: &[Mark],
+) -> Response {
     let places = spec.digits();
     response.on_hover_ui(|ui| {
         if let Some(text) = &def.description {
@@ -855,20 +1045,23 @@ fn bar_tip(response: Response, def: &ControlDef, spec: &Bar<'_>, marks: &[Mark])
             "{:.places$} to {:.places$}{}, default {:.places$}",
             spec.min, spec.max, spec.unit, spec.default
         ));
-        mapped_lines(ui, marks);
+        driven_lines(ui, reacts, marks);
     })
 }
 
-/// A row's right-click menu: Reset, and pinning as a macro where the row
-/// offers it (D210). True when Reset was chosen.
+/// A row's right-click menu: Reset, then what it reacts to, and pinning as
+/// a macro and mapping where the row offers them (D210, U-19). True when
+/// Reset was chosen. `area` is what the row's menu key works over, for a row
+/// whose keyboard stop is a widget beside it.
 fn row_menu(
-    response: &Response,
+    (response, area): (&Response, Rect),
     def: &ControlDef,
     modified: bool,
+    reacts: Reacts,
     pins: &mut Option<&mut Extras<'_>>,
 ) -> bool {
     let mut reset = false;
-    widgets::context_menu(response, |ui| {
+    widgets::context_menu_over(response, area, |ui| {
         if widgets::menu_item(
             ui,
             Some(crate::icon::Icon::Reset),
@@ -881,23 +1074,8 @@ fn row_menu(
             ui.close();
         }
         if let Some(pins) = pins.as_deref_mut() {
-            let pinned = pins.pinned.contains(&def.name);
-            let (label, pin) = if pinned {
-                ("Unpin the macro", false)
-            } else {
-                ("Pin as a macro", true)
-            };
-            if widgets::menu_item(ui, None, label, true).clicked() {
-                pins.chosen = Some((def.name.clone(), pin));
-                ui.close();
-            }
-            if widgets::menu_item(ui, None, MAP_ITEM, true)
-                .on_hover_text(MAP_HINT)
-                .clicked()
-            {
-                pins.learn = Some(def.name.clone());
-                ui.close();
-            }
+            reacts.items(ui, response, &mut pins.react);
+            pin_items(ui, def, pins);
         }
     });
     reset
@@ -934,19 +1112,23 @@ fn slider_row(
         .as_deref()
         .is_some_and(|pins| pins.pinned.contains(&def.name));
     let marks = marks_of(pins, index);
-    let mark = mark_text(marks);
+    let reacts = Reacts::of(bank, index);
+    let live = bank.live(index).map(|values| values[0]);
+    let mark = reacts.mark(marks);
     let spec = Bar {
         label: &name,
         min,
         max,
         default,
-        output,
+        output: output.filter(|_| live.is_none()),
+        live,
         unit,
         tag: pinned.then_some("MACRO"),
         mark: mark.as_deref(),
         height: scale.bar_height(theme::density()),
         places: None,
         bare: false,
+        square: false,
     };
     let modified = (value - default).abs() > (max - min).abs() * 0.001;
     // The bar's identity carries the bank's definitions too, so a number
@@ -954,8 +1136,16 @@ fn slider_row(
     // scene's control at the same index.
     let identity = (index, &def.name, bank.defs().as_ptr() as usize);
     let (response, out) = bar(ui, theme, identity, &spec, &mut value);
-    let response = bar_tip(response, def, &spec, marks);
-    if row_menu(&response, def, modified, pins) || out.reset {
+    reacts.button(ui, theme, &name, out.mark, pins);
+    let response = bar_tip(response, def, &spec, reacts, marks);
+    if row_menu(
+        (&response, response.interact_rect),
+        def,
+        modified,
+        reacts,
+        pins,
+    ) || out.reset
+    {
         bank.set_default(index);
     } else if out.changed {
         bank.set(index, Some(0), &[value]);
@@ -982,13 +1172,14 @@ fn toggle_row(
     let name = super::cache::display_name(&def.name);
     let switch = switch_size(scale.bar_height(theme::density()));
     let marks = marks_of(pins, index);
-    let response = property_row(
+    let reacts = Reacts::of(bank, index);
+    let (response, mark) = property_row(
         ui,
         theme,
         &name,
         scale,
         switch.x,
-        mark_text(marks).as_deref(),
+        reacts.mark(marks).as_deref(),
         // The row is the switch: Tab stops on it, Space flips it.
         Sense::click(),
     );
@@ -1018,9 +1209,29 @@ fn toggle_row(
         half - 2.0,
         theme::rgb(theme.text.lerp(theme.text_on_accent, t)),
     );
-    let response = row_tip(response, def, marks);
+    if let Some(live) = bank.live(index) {
+        // The knob is the operator's side; where the reaction has it is a
+        // ring round the switch, as full as it is on.
+        painter.rect_stroke(
+            rect.expand(2.0),
+            CornerRadius::same((half + 2.0) as u8),
+            Stroke::new(
+                2.0,
+                theme::rgb(theme.text).gamma_multiply(def.normalize(0, live[0])),
+            ),
+            egui::StrokeKind::Outside,
+        );
+    }
+    reacts.button(ui, theme, &name, mark, pins);
+    let response = row_tip(response, def, reacts, marks);
     let at_default = (def.normalize(0, def.default[0]) >= 0.5) == on;
-    if row_menu(&response, def, !at_default, pins) {
+    if row_menu(
+        (&response, response.interact_rect),
+        def,
+        !at_default,
+        reacts,
+        pins,
+    ) {
         bank.set_default(index);
     } else if response.clicked() {
         let next = if on { def.min[0] } else { def.max[0] };
@@ -1039,7 +1250,7 @@ fn switch_size(height: f32) -> Vec2 {
 /// the name at the bar's left inset. The caller draws its widget,
 /// `widget` wide, at the right end ([`right_slot`]), where a bar's number
 /// sits, so every row of a group starts and ends on the same two lines. A
-/// mapping's `mark` (D563) sits just left of the widget.
+/// `mark` (D563) sits just left of the widget; where it went is returned.
 fn property_row(
     ui: &mut Ui,
     theme: &Palette,
@@ -1048,7 +1259,7 @@ fn property_row(
     widget: f32,
     mark: Option<&str>,
     sense: Sense,
-) -> Response {
+) -> (Response, Option<Rect>) {
     let height = scale.bar_height(theme::density());
     let size = Vec2::new(ui.available_width().max(48.0), height);
     let (rect, response) = ui.allocate_exact_size(size, sense);
@@ -1074,15 +1285,18 @@ fn property_row(
         );
     }
     let mut right = rect.right() - SPACE_SM - widget - SPACE_SM;
-    if let Some(mark) = mark {
-        right = paint_mark(
+    let mark = mark.and_then(|mark| {
+        paint_mark(
             ui,
             &painter,
             theme,
             mark,
             (right, rect.center().y),
             right - rect.left() - NAME_ROOM,
-        );
+        )
+    });
+    if let Some(mark) = mark {
+        right = mark.left() - SPACE_XS;
     }
     let font = egui::TextStyle::Body.resolve(ui.style());
     let label = widgets::truncated(ui, name, font, theme.text, right - rect.left() - SPACE_SM);
@@ -1092,7 +1306,7 @@ fn property_row(
         label,
         theme::rgb(theme.text),
     );
-    response
+    (response, mark)
 }
 
 /// Where a widget `size` large sits at a row's right end: inset as a bar's
@@ -1145,6 +1359,16 @@ fn bang_row(
         )
     };
     painter.rect_filled(rect, radius, fill);
+    if let Some(value) = bank.reaction_value(index)
+        && !pressed
+    {
+        // Lit by what presses it, so its reaction is seen to work.
+        painter.rect_filled(
+            rect,
+            radius,
+            theme::rgb(theme.accent).gamma_multiply(0.45 * value.clamp(0.0, 1.0)),
+        );
+    }
     let edge = if pressed || response.has_focus() {
         theme.accent
     } else {
@@ -1194,17 +1418,17 @@ fn bang_row(
     }
     // The mark at the right end, clear of the name in the middle.
     let marks = marks_of(pins, index);
-    if let Some(mark) = mark_text(marks) {
-        // Where the mark ends is not needed: nothing is drawn left of it.
-        let _ = paint_mark(
+    let reacts = Reacts::of(bank, index);
+    let mark = reacts.mark(marks).and_then(|mark| {
+        paint_mark(
             ui,
             &painter,
             theme,
             &mark,
             (right, rect.center().y),
             right - label_right - SPACE_SM,
-        );
-    }
+        )
+    });
     widgets::accessible(
         ui,
         &response,
@@ -1213,8 +1437,10 @@ fn bang_row(
         None,
         radius,
     );
-    pin_menu(&response, def, pins);
-    if row_tip(response, def, marks).clicked() {
+    let name = super::cache::display_name(&def.name);
+    reacts.button(ui, theme, &name, mark, pins);
+    pin_menu(&response, def, reacts, pins);
+    if row_tip(response, def, reacts, marks).clicked() {
         bank.press(index);
     }
 }
@@ -1302,13 +1528,14 @@ fn xy_row(
     let modified = def.default[0] != v[0] || def.default[1] != v[1];
     let name = super::cache::display_name(&def.name);
     let marks = marks_of(pins, index);
-    let row = property_row(
+    let reacts = Reacts::of(bank, index);
+    let (row, mark) = property_row(
         ui,
         theme,
         &name,
         scale,
         READOUT,
-        mark_text(marks).as_deref(),
+        reacts.mark(marks).as_deref(),
         // The pad below is the Tab stop; the row only carries the menu.
         Sense::CLICK,
     );
@@ -1323,11 +1550,15 @@ fn xy_row(
             theme.text_muted
         }),
     );
-    if row_menu(&row_tip(row, def, marks), def, modified, pins) {
-        bank.set_default(index);
-    }
+    reacts.button(ui, theme, &name, mark, pins);
     let pad = scale.pad_size(ui.available_width());
     let (rect, response) = ui.allocate_exact_size(pad, Sense::click_and_drag());
+    let row = row_tip(row, def, reacts, marks);
+    // The pad has the keyboard and most of the room, the row the menu.
+    let area = row.interact_rect.union(response.interact_rect);
+    if row_menu((&row, area), def, modified, reacts, pins) {
+        bank.set_default(index);
+    }
     let response = describe(response, def);
     super::widgets::describe(
         &response,
@@ -1336,7 +1567,11 @@ fn xy_row(
         &super::cache::display_name(&def.name),
         None,
     );
-    if let Some(pos) = response.interact_pointer_pos() {
+    // The left button moves the point; the right one asks for the menu.
+    let held = response.dragged_by(egui::PointerButton::Primary)
+        || response.clicked_by(egui::PointerButton::Primary)
+        || ui.input(|input| input.pointer.primary_down());
+    if let Some(pos) = response.interact_pointer_pos().filter(|_| held) {
         let tx = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
         let ty = (1.0 - (pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
         bank.set(
@@ -1379,13 +1614,24 @@ fn xy_row(
         },
         egui::StrokeKind::Inside,
     );
-    let at = egui::pos2(
-        rect.left() + def.normalize(0, v[0]) * rect.width(),
-        rect.bottom() - def.normalize(1, v[1]) * rect.height(),
-    );
+    let place = |v: &[f32; 3]| {
+        egui::pos2(
+            rect.left() + def.normalize(0, v[0]) * rect.width(),
+            rect.bottom() - def.normalize(1, v[1]) * rect.height(),
+        )
+    };
+    let at = place(&v);
     let guide = Stroke::new(1.0, theme::rgb(theme.grid));
     painter.hline(rect.x_range(), at.y, guide);
     painter.vline(at.x, rect.y_range(), guide);
+    if let Some(live) = bank.live(index) {
+        let live = place(live);
+        painter.line_segment(
+            [at, live],
+            Stroke::new(2.0, theme::rgb(theme.accent).gamma_multiply(0.5)),
+        );
+        painter.circle_stroke(live, 5.0, Stroke::new(2.0, theme::rgb(theme.text)));
+    }
     painter.circle_filled(at, 5.0, theme::rgb(theme.accent));
 }
 
@@ -1414,13 +1660,14 @@ fn color_row(
     let swatch_size = Vec2::new((height * 1.6).round(), height - 8.0);
     let name = super::cache::display_name(&def.name);
     let marks = marks_of(pins, index);
-    let row = property_row(
+    let reacts = Reacts::of(bank, index);
+    let (row, mark) = property_row(
         ui,
         theme,
         &name,
         scale,
         swatch_size.x + if hex { HEX_ROOM } else { 0.0 },
-        mark_text(marks).as_deref(),
+        reacts.mark(marks).as_deref(),
         // The swatch is the Tab stop; the row only carries the menu.
         Sense::CLICK,
     );
@@ -1445,8 +1692,27 @@ fn color_row(
     if describe(picked, def).changed() {
         bank.set(index, None, &rgb);
     }
+    if let Some(live) = bank.live(index) {
+        // The swatch is the operator's colour; a strip along its foot is
+        // the one drawn now.
+        let strip = Rect::from_min_max(
+            egui::pos2(slot.left(), slot.bottom() - slot.height() * 0.4),
+            slot.max,
+        );
+        ui.painter().rect_filled(
+            strip,
+            CornerRadius::ZERO,
+            theme::rgb(crate::color::Rgb {
+                r: channel(live[0]),
+                g: channel(live[1]),
+                b: channel(live[2]),
+            }),
+        );
+    }
+    reacts.button(ui, theme, &name, mark, pins);
     let modified = (0..3).any(|c| def.default[c] != v[c]);
-    if row_menu(&row_tip(row, def, marks), def, modified, pins) {
+    let row = row_tip(row, def, reacts, marks);
+    if row_menu((&row, row.interact_rect), def, modified, reacts, pins) {
         bank.set_default(index);
     }
 }
@@ -1496,26 +1762,18 @@ fn dropdown_row(
     let height = scale.bar_height(theme::density());
     let name = super::cache::display_name(&def.name);
     let marks = marks_of(pins, index);
-    let mark = mark_text(marks);
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let natural: Vec<f32> = def
-        .labels
-        .iter()
-        .map(|label| {
-            let galley =
-                ui.painter()
-                    .layout_no_wrap(label.clone(), font.clone(), theme::rgb(theme.text));
-            (galley.size().x + SPACE_SM * 2.0).max(SEGMENT_MIN)
-        })
-        .collect();
+    let reacts = Reacts::of(bank, index);
+    let live = bank.live(index).map(|v| v[0].round().max(0.0) as usize);
+    let mark = reacts.mark(marks);
+    let natural = natural_widths(ui, theme, &def.labels);
     let marked = mark
         .as_deref()
         .map_or(0.0, |mark| mark_width(ui, theme, mark) + SPACE_XS);
     let room = ui.available_width().max(48.0) - SPACE_SM * 3.0 - NAME_ROOM - marked;
-    let row = match segment_widths(&natural, room) {
+    let (row, mark) = match segment_widths(&natural, room) {
         Some(cells) => {
             let total: f32 = cells.iter().sum();
-            let row = property_row(
+            let (row, mark) = property_row(
                 ui,
                 theme,
                 &name,
@@ -1526,14 +1784,14 @@ fn dropdown_row(
                 Sense::CLICK,
             );
             let slot = right_slot(row.rect, Vec2::new(total, height - 2.0));
-            if let Some(option) = segments(ui, theme, slot, &def.labels, &cells, selected) {
+            if let Some(option) = segments(ui, theme, slot, &def.labels, &cells, (selected, live)) {
                 bank.set(index, Some(0), &[option as f32]);
             }
-            row
+            (row, mark)
         }
         None => {
             let width = (ui.available_width() * 0.5).clamp(80.0, 200.0);
-            let row = property_row(
+            let (row, mark) = property_row(
                 ui,
                 theme,
                 &name,
@@ -1558,13 +1816,124 @@ fn dropdown_row(
                 bank.set(index, Some(0), &[choice as f32]);
             }
             describe(picked, def);
-            row
+            if let Some(share) = live.map(|at| at as f32 / def.max[0].max(1.0)) {
+                // The box says the operator's option; a mark along its foot
+                // is how far down the list it is now.
+                let x = slot.left() + slot.width() * share.clamp(0.0, 1.0);
+                ui.painter().hline(
+                    (x - 5.0).max(slot.left())..=(x + 5.0).min(slot.right()),
+                    slot.bottom() - 1.0,
+                    Stroke::new(2.0, theme::rgb(theme.text)),
+                );
+            }
+            (row, mark)
         }
     };
+    reacts.button(ui, theme, &name, mark, pins);
     let modified = (def.default[0] - v).abs() > f32::EPSILON;
-    if row_menu(&row_tip(row, def, marks), def, modified, pins) {
+    let row = row_tip(row, def, reacts, marks);
+    if row_menu((&row, row.interact_rect), def, modified, reacts, pins) {
         bank.set_default(index);
     }
+}
+
+/// Asks the next [`choice_row`] drawn to give its chosen option the
+/// keyboard.
+pub fn focus_next_choice(ui: &Ui) {
+    ui.data_mut(|data| data.insert_temp(choice_focus_id(), true));
+}
+
+fn choice_focus_id() -> egui::Id {
+    egui::Id::unique("choice-row-focus")
+}
+
+fn take_choice_focus(ui: &Ui, response: &Response) {
+    if ui
+        .data(|data| data.get_temp::<bool>(choice_focus_id()))
+        .is_some()
+    {
+        ui.data_mut(|data| data.remove::<bool>(choice_focus_id()));
+        response.request_focus();
+    }
+}
+
+/// The width each of `labels` asks for as an option side by side.
+fn natural_widths<T: AsRef<str>>(ui: &Ui, theme: &Palette, labels: &[T]) -> Vec<f32> {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    labels
+        .iter()
+        .map(|label| {
+            let galley = ui.painter().layout_no_wrap(
+                label.as_ref().to_string(),
+                font.clone(),
+                theme::rgb(theme.text),
+            );
+            (galley.size().x + SPACE_SM * 2.0).max(SEGMENT_MIN)
+        })
+        .collect()
+}
+
+/// A row that chooses one of `labels`, drawn as a dropdown control's is:
+/// side by side when they fit, else a list. Returns the option chosen this
+/// frame.
+pub fn choice_row(
+    ui: &mut Ui,
+    theme: &Palette,
+    (name, tip): (&str, &str),
+    labels: &[&str],
+    selected: Option<usize>,
+    scale: Scale,
+) -> Option<usize> {
+    // The options' identities come from the row's, and one scope holds
+    // several of these.
+    ui.push_id(name, |ui| {
+        choice_in(ui, theme, (name, tip), labels, selected, scale)
+    })
+    .inner
+}
+
+fn choice_in(
+    ui: &mut Ui,
+    theme: &Palette,
+    (name, tip): (&str, &str),
+    labels: &[&str],
+    selected: Option<usize>,
+    scale: Scale,
+) -> Option<usize> {
+    let height = scale.bar_height(theme::density());
+    let natural = natural_widths(ui, theme, labels);
+    let room = ui.available_width().max(48.0) - SPACE_SM * 3.0 - NAME_ROOM;
+    if let Some(cells) = segment_widths(&natural, room) {
+        let total: f32 = cells.iter().sum();
+        let (row, _) = property_row(ui, theme, name, scale, total, None, Sense::hover());
+        let slot = right_slot(row.rect, Vec2::new(total, height - 2.0));
+        // Hung on the row for its tooltip; the options are what is pressed.
+        let _ = row.on_hover_text(tip);
+        let none = labels.len();
+        return segments(
+            ui,
+            theme,
+            slot,
+            labels,
+            &cells,
+            (selected.unwrap_or(none), None),
+        );
+    }
+    let width = (ui.available_width() * 0.5).clamp(80.0, 200.0);
+    let (row, _) = property_row(ui, theme, name, scale, width, None, Sense::hover());
+    let slot = right_slot(row.rect, Vec2::new(width, height - 4.0));
+    // Hung on the row for its tooltip; the list is what is pressed.
+    let _ = row.on_hover_text(tip);
+    let options: Vec<(Option<usize>, &str)> = labels
+        .iter()
+        .enumerate()
+        .map(|(option, label)| (Some(option), *label))
+        .collect();
+    let mut choice = selected;
+    let picked = ui.put(slot, |ui: &mut Ui| {
+        widgets::select(ui, ("choice", name), name, &mut choice, &options, width)
+    });
+    if picked.changed() { choice } else { None }
 }
 
 /// The widths of a dropdown's options side by side (D563), from each
@@ -1585,15 +1954,15 @@ pub fn segment_widths(natural: &[f32], room: f32) -> Option<Vec<f32>> {
 
 /// A dropdown's options side by side in `slot`, `cells` wide each, the
 /// chosen one filled in the accent (D563). Each option is a target of its
-/// own: a click, or Space or Enter with it focused, chooses it. Returns the
-/// option chosen this frame.
-fn segments(
+/// own: a click, or Space or Enter with it focused, chooses it. The one a
+/// reaction has it at is outlined. Returns the option chosen this frame.
+fn segments<T: AsRef<str>>(
     ui: &mut Ui,
     theme: &Palette,
     slot: Rect,
-    labels: &[String],
+    labels: &[T],
     cells: &[f32],
-    selected: usize,
+    (selected, live): (usize, Option<usize>),
 ) -> Option<usize> {
     let painter = ui.painter().clone();
     let radius = CornerRadius::same(BAR_RADIUS - 1);
@@ -1608,6 +1977,7 @@ fn segments(
     let mut left = slot.left();
     let mut chosen = None;
     for (option, (label, width)) in labels.iter().zip(cells).enumerate() {
+        let label = label.as_ref();
         let cell = Rect::from_min_size(
             egui::pos2(left, slot.top()),
             Vec2::new(*width, slot.height()),
@@ -1620,15 +1990,25 @@ fn segments(
             Sense::click(),
         );
         let on = option == selected;
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, label.as_str())
-        });
+        response
+            .widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, label));
+        if on {
+            take_choice_focus(ui, &response);
+        }
         let fill = if on {
             theme::rgb(theme.accent)
         } else {
             widgets::hover_fill(ui, response.id, response.hovered(), theme.app, theme.hover)
         };
         painter.rect_filled(cell, CornerRadius::same(BAR_RADIUS - 2), fill);
+        if live == Some(option) {
+            painter.rect_stroke(
+                cell,
+                CornerRadius::same(BAR_RADIUS - 2),
+                Stroke::new(1.5, theme::rgb(theme.text)),
+                egui::StrokeKind::Inside,
+            );
+        }
         if response.has_focus() {
             // Outside the cell, on the slot's own fill: inside, it would
             // be the accent on the chosen cell's accent.
@@ -1765,6 +2145,8 @@ mod tests {
                 min: 0.0,
                 max: 10.0,
                 default,
+                live: None,
+                square: false,
                 output: None,
                 unit: "",
                 tag: None,
@@ -2175,6 +2557,8 @@ mod tests {
                 pinned: &[],
                 chosen: None,
                 learn: None,
+                react: None,
+                editing: None,
                 marks,
             };
             let mut extras = Some(&mut extras);

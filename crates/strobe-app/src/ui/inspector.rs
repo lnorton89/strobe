@@ -71,6 +71,7 @@ use super::controls;
 use super::form;
 use super::icon as icons;
 use super::model::{Action, GeneratePanel, MediaFrom, MediaPanel, Model};
+use super::reactions::{self, Ask, Editing};
 use super::tags;
 use super::theme::{self, SPACE_MD, SPACE_SM, SPACE_XS};
 use super::widgets::{self, Tone};
@@ -313,30 +314,37 @@ pub fn show(
                 mapping_marks(engine, BankId::Scene, model.controls.as_deref())
             };
             let meta_marks = mapping_marks(engine, BankId::Meta, model.meta.as_deref());
+            let shown_bank = match model.staged_controls.as_ref() {
+                Some(staged) => Some(&*staged.bank),
+                None => model.controls.as_deref(),
+            };
+            let editing = (
+                Editing::index_in(model.ui.reacting, shown_bank),
+                Editing::index_in(model.ui.reacting, model.meta.as_deref()),
+            );
             let mut scene_pins = controls::Extras {
                 pinned: pinned_scene,
                 chosen: None,
                 learn: None,
+                react: None,
+                editing: editing.0,
                 marks: &scene_marks,
             };
             let mut meta_pins = controls::Extras {
                 pinned: pinned_meta,
                 chosen: None,
                 learn: None,
+                react: None,
+                editing: editing.1,
                 marks: &meta_marks,
             };
             // The folder's full path, so two libraries' folders of one name
             // keep their own (D820); its name where the path is not UTF-8,
             // and the title for a scene from outside the library.
-            let scene_key = model
-                .staged_controls
-                .as_ref()
-                .map(|staged| staged.index)
-                .or(model.playing)
-                .and_then(|i| model.library.entries.get(i))
-                .map_or(model.scene_title, |e| {
-                    e.dir.to_str().unwrap_or(e.name.as_str())
-                });
+            let scene_key = match model.staged_controls.as_ref() {
+                Some(staged) => scene_key(model, Some(staged.index)),
+                None => live_scene_key(model),
+            };
             let ui_state = &mut *model.ui;
             let meta = model.meta.as_deref_mut();
             if staged_on {
@@ -429,6 +437,19 @@ pub fn show(
             actions.push(Action::PinMacro { name, meta, pin });
         }
     }
+}
+
+/// The key the live scene's Undo and folded groups are kept under.
+pub fn live_scene_key<'a>(model: &Model<'a>) -> &'a str {
+    scene_key(model, model.playing)
+}
+
+fn scene_key<'a>(model: &Model<'a>, index: Option<usize>) -> &'a str {
+    index
+        .and_then(|i| model.library.entries.get(i))
+        .map_or(model.scene_title, |e| {
+            e.dir.to_str().unwrap_or(e.name.as_str())
+        })
 }
 
 /// Arms learn for the control a row's menu chose: the scene's, else the
@@ -1177,6 +1198,11 @@ fn groups(
         sections(ui, "scene-groups", scale, scene_layout, |ui, section| {
             scene_section(ui, theme, bank, state, pins, (section, scene), scale);
         });
+        if let Some(Ask::Stop(_)) = pins.react {
+            // A reaction set with care is one Undo away from a slip.
+            state.control_undo.push(scene, bank);
+        }
+        reactions::answer(pins.react.take(), bank, &mut state.reacting);
         // Bangs are left alone by default and random; say so once, near
         // the end, only if the scene has any.
         let has_bang = bank
@@ -1201,11 +1227,13 @@ fn groups(
 enum Sweep {
     Reset,
     Random,
+    Still,
     Undo,
 }
 
 /// The row above the groups (U-20, D931): how many controls are off their
-/// defaults, then Reset all, Randomise all and Undo for the last of those.
+/// defaults, then Reset all, Randomise all, Stop all reactions and Undo for
+/// the last of those.
 fn sweep_row(
     ui: &mut Ui,
     theme: &Palette,
@@ -1216,17 +1244,19 @@ fn sweep_row(
     let changed = control_undo::modified(bank);
     // The words are rebuilt only when the count moves; a frame that did not
     // change them allocates nothing for them (D800, D931).
-    if state.control_changed.0 != Some(changed) {
+    let reacting = bank.reactions().count();
+    if state.control_changed.0 != Some((changed, reacting)) {
         state.control_changed = (
-            Some(changed),
-            if changed == 0 {
-                "Unchanged".to_string()
-            } else {
-                format!("{changed} changed")
+            Some((changed, reacting)),
+            match (changed, reacting) {
+                (0, 0) => "Unchanged".to_string(),
+                (_, 0) => format!("{changed} changed"),
+                (0, _) => format!("{reacting} reacting"),
+                (_, _) => format!("{changed} changed, {reacting} reacting"),
             },
         );
     }
-    let colour = if changed == 0 {
+    let colour = if changed + reacting == 0 {
         theme.text_faint
     } else {
         theme.accent
@@ -1238,7 +1268,7 @@ fn sweep_row(
         // One button; its menu is built only while it is open, so the row
         // costs a label and a button a frame.
         let more = widgets::button(ui, theme, None, "All controls")
-            .on_hover_text("Reset all, Randomise all, or Undo");
+            .on_hover_text("Reset all, Randomise all, Stop all reactions, or Undo");
         widgets::button_menu(&more, |ui| {
             if widgets::menu_item(ui, None, "Reset all", true).clicked() {
                 choice = Some(Sweep::Reset);
@@ -1246,6 +1276,10 @@ fn sweep_row(
             }
             if widgets::menu_item(ui, None, "Randomise all", true).clicked() {
                 choice = Some(Sweep::Random);
+                ui.close();
+            }
+            if widgets::menu_item(ui, None, "Stop all reactions", bank.reacts()).clicked() {
+                choice = Some(Sweep::Still);
                 ui.close();
             }
             if widgets::menu_item(ui, None, "Undo", can).clicked() {
@@ -1294,6 +1328,10 @@ fn sweep_row(
                 bank.randomize(index, || state.random_unit());
             }
         }
+        Some(Sweep::Still) => {
+            state.control_undo.push(scene, bank);
+            bank.clear_reactions();
+        }
         Some(Sweep::Undo) => {
             state.control_undo.undo(scene, bank);
         }
@@ -1337,6 +1375,12 @@ fn scene_section(
         section
     };
     card(ui, theme, |ui| {
+        if asked_for(state, pins)
+            && let Some(open) = pins.editing
+            && section.indices().any(|index| index == open)
+        {
+            state.set_collapsed(&section.collapse_key, false);
+        }
         let collapsed = state.is_collapsed(&section.collapse_key);
         match group_header(
             ui,
@@ -1362,9 +1406,22 @@ fn scene_section(
         }
         if !collapsed {
             ui.add_space(SPACE_XS);
-            packed(ui, theme, bank, pins, &section.items, scale);
+            packed(
+                ui,
+                theme,
+                bank,
+                (&mut *pins, &mut state.reacting),
+                &section.items,
+                scale,
+            );
         }
     });
+}
+
+/// Whether the editor `pins` have open was just asked for and is not drawn
+/// yet: asked for on a macro card, its row may be in a folded group (D1225).
+fn asked_for(state: &super::state::UiState, pins: &controls::Extras<'_>) -> bool {
+    pins.editing.is_some() && state.reacting.is_some_and(|editing| editing.is_fresh())
 }
 
 /// A section's card (D820): a filled surface a step above the panel
@@ -1390,11 +1447,23 @@ fn packed(
     ui: &mut Ui,
     theme: &Palette,
     bank: &mut ControlBank,
-    pins: &mut controls::Extras<'_>,
+    (pins, editing): (&mut controls::Extras<'_>, &mut Option<Editing>),
     items: &[Item],
     scale: controls::Scale,
 ) {
     let width = ui.available_width();
+    // The open reaction's editor, under the row or the line of cells its
+    // control is in (D1224).
+    let open = pins.editing;
+    let mut under =
+        |ui: &mut Ui, bank: &mut ControlBank, pins: &mut controls::Extras<'_>, line: &[Item]| {
+            if let Some(index) = open
+                && line.iter().any(|item| item.index == index)
+                && let Some(ask) = reactions::editor(ui, theme, bank, index, editing, scale)
+            {
+                pins.react = Some(ask);
+            }
+        };
     for (start, end) in control_layout::runs(items) {
         let Some(run) = items.get(start..end) else {
             continue;
@@ -1404,6 +1473,7 @@ fn packed(
             for item in run {
                 let one = std::slice::from_ref(&item.index);
                 controls::rows(ui, theme, bank, one, Some(&mut *pins), scale);
+                under(ui, bank, pins, std::slice::from_ref(item));
             }
             continue;
         }
@@ -1427,6 +1497,7 @@ fn packed(
                     );
                 }
             });
+            under(ui, bank, pins, line);
         }
     }
 }
@@ -1568,6 +1639,9 @@ fn meta_section(
     // The collapse key keeps its old name, so a layout saved before the
     // section was renamed keeps it folded or open.
     const NAME: &str = "Output (meta)";
+    if asked_for(state, pins) {
+        state.set_collapsed(NAME, false);
+    }
     let collapsed = state.is_collapsed(NAME);
     ui.add_space(SPACE_SM);
     ui.horizontal(|ui| {
@@ -1618,9 +1692,17 @@ fn meta_section(
     sections(ui, "output-groups", scale, layout, |ui, section| {
         card(ui, theme, |ui| {
             group_title(ui, theme, &super::cache::display_name(&section.title));
-            packed(ui, theme, meta, pins, &section.items, scale);
+            packed(
+                ui,
+                theme,
+                meta,
+                (&mut *pins, &mut state.reacting),
+                &section.items,
+                scale,
+            );
         });
     });
+    reactions::answer(pins.react.take(), meta, &mut state.reacting);
 }
 
 /// What a group header's click did.

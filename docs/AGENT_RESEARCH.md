@@ -870,3 +870,39 @@ The strongest transferable patterns found in current creative tools were:
 The important product conclusion is that Strobe should optimize the Perform workspace first: live output, immediate controls, next-cue awareness, persistent Performance Macros, and health status. Library, playlist, mapping, editor, diagnostics and settings become dedicated workspaces instead of permanent stacks of panels.
 
 The UI should share one application action boundary with the renderer/audio/script/playlist subsystems. Immediate-mode drawing emits actions; it does not perform file I/O, network requests, audio work, QuickJS calls, shader compilation or GPU readback.
+
+## 21. Controls that react: how other tools do it (2026-12-23)
+
+Read for D1219 to D1224. Documentation only; none of these programs was run,
+and everything is in our own words.
+
+| Tool | Where it is set | Whose value is it | Range and polarity |
+|---|---|---|---|
+| [Photism](https://photism.app/manual/), the owner's reference | a small button on each slider's row opens the settings | the slider keeps its own value and the picture moves round it | attack, release and an amount that may be negative |
+| [Bitwig](https://www.bitwig.com/userguide/latest/the_unified_modulation_system/) | from the modulator, then the parameter | the parameter keeps its value; a second mark shows the moved one | a relative amount, one way or both ways |
+| [Ableton Live 12](https://www.ableton.com/en/live-manual/12/max-for-live-devices) | a device is mapped to a parameter | a choice: move round the value, or take the parameter over and lock it | amount, one way or both ways; rate in Hz or in time |
+| [Resolume](https://resolume.com/support/en/parameter-animation) | a menu beside the parameter: sound, beat, timeline, envelope | the page does not say what becomes of the value set by hand | an in and an out point, gain and fall |
+| [VDMX](https://docs.vidvox.net/vdmx/vdmx_ui_controls) | right-click a control to give it a data source | the source writes the control | invert and arithmetic on the way |
+| [TouchDesigner](https://docs.derivative.ca/Lag_CHOP) | wired by hand | the wire replaces it | separate lags up and down, as the time to cover about 90 % |
+| [MadMapper](https://docs.madmapper.com/madmapper/6/11.-live-performance-and-control) | right-click a parameter; sound bands and tempo are among the sources | not said | not said |
+
+What it settled: move round the person's value and show both (Photism,
+Bitwig, Ableton's modulation mode); a signed amount as a share of the range;
+two times, up and down, stated as the time to nearly arrive.
+
+**Taken from Photism as ideas:** that any slider can react, from its own row;
+each hit against loudness as the first question of a band; attack, release,
+amount and nothing more; movement visible beside the setting; presets that
+hold it. **Different here:** the way in is the right-click menu the owner asked
+for, and Photism's right-click is MIDI learn; the editor opens under the row;
+events beyond the beat (downbeat, drop, breakdown, new song); switches, lists,
+colours and buttons react, not sliders alone; an LFO and anything that jumps
+is held to three a second, where Photism warns. **It has and we do not:** a
+frequency window dragged over a spectrum, and tracks of a DAW as sources
+(U-35 lists the first; the second needs a plug-in).
+
+**What we could not find.** Synesthesia's public pages describe reactive
+shader variables and no reaction set per control; that is not proof there is
+none. Complaints: forum threads on Resolume about audio gain and how fast it
+falls, which argues for defaults that suit the source. No broader survey of
+complaints was found.

@@ -91,6 +91,7 @@ pub mod perform;
 pub mod playlist;
 pub mod presets;
 pub mod projectors;
+pub mod reactions;
 pub mod settings;
 pub mod shell;
 #[cfg(test)]
@@ -121,7 +122,7 @@ mod tests {
     /// is where colours are made. `motion` is not here either: it is the
     /// one module allowed to animate. `icon` holds the painting of the
     /// geometry and `state` has no drawing at all.
-    const DRAWING_MODULES: [(&str, &str); 26] = [
+    const DRAWING_MODULES: [(&str, &str); 27] = [
         ("deck", include_str!("deck.rs")),
         ("tags", include_str!("tags.rs")),
         ("audio", include_str!("audio.rs")),
@@ -148,6 +149,7 @@ mod tests {
         ("keys", include_str!("keys.rs")),
         ("lan", include_str!("lan.rs")),
         ("projectors", include_str!("projectors.rs")),
+        ("reactions", include_str!("reactions.rs")),
     ];
 
     /// The lines a source scan should not read: comments explain the rules,

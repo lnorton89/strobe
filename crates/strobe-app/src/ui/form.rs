@@ -650,12 +650,14 @@ pub fn slider(
         max: *range.end(),
         default,
         output: None,
+        live: None,
         unit,
         tag: None,
         mark: None,
         height: controls::Scale::Panel.bar_height(theme::density()),
         places: Some(places),
         bare: true,
+        square: false,
     };
     let width = ui.available_width().min(SLIDER_WIDTH);
     let (response, _) = ui

@@ -92,6 +92,12 @@ pub const ALIASES: [(&str, &str); 4] = [
     ("limit_high", "high_color"),
 ];
 
+/// The meta controls that take no reaction (D1222). Master is the
+/// operator's fader, and at 0 the output has to stay dark; the two gains
+/// set how loud and how fast the reactions themselves hear the music, so
+/// one that moved them would be answering itself.
+const STILL: [&str; 3] = ["master", "reactivity", "audio_speed"];
+
 /// Positions in [`DEFINITIONS`], which is a fixed list; a test pins each to
 /// its name so reading by index is safe and needs no per-frame name lookup.
 mod slot {
@@ -407,6 +413,9 @@ pub fn bank() -> Result<ControlBank, SceneError> {
     for (old, new) in ALIASES {
         bank.alias(old, new);
     }
+    for name in STILL {
+        bank.keep_still(name);
+    }
     Ok(bank)
 }
 
@@ -423,6 +432,26 @@ mod tests {
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 1.0e-4
+    }
+
+    #[test]
+    fn master_and_the_gains_take_no_reaction() -> Result<()> {
+        use crate::control::react::{Event, Source};
+        let mut bank = bank()?;
+        for (index, def) in controls()?.iter().enumerate() {
+            let source = Source::Event { event: Event::Beat };
+            bank.set_reaction(
+                index,
+                crate::control::Reaction::new(source, def, &def.default),
+            );
+            assert_eq!(
+                bank.reaction(index).is_none(),
+                STILL.contains(&def.name.as_str()),
+                "{} reacts unless it is kept still",
+                def.name
+            );
+        }
+        Ok(())
     }
 
     /// A stored value to the stage's number, or back.

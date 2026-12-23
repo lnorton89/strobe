@@ -14,8 +14,8 @@
 //! no way back. [`ControlUndo`] keeps the last [`DEPTH`] states of the
 //! playing scene's controls, each one taken just before a sweeping change,
 //! and [`ControlUndo::undo`] puts the newest back. A snapshot is the target of
-//! every control that is not a bang (a bang has no value to restore), so the
-//! restore is bit for bit.
+//! every control that is not a bang (a bang has no value to restore), and what
+//! each control reacts to (D1222), so the restore is bit for bit.
 //!
 //! A snapshot belongs to the scene it was taken on: undoing on another scene
 //! is refused, and a scene change drops them all, so a stale one can never
@@ -26,7 +26,7 @@
 
 use std::collections::VecDeque;
 use strobe_scene::control::def::Values;
-use strobe_scene::control::{ControlBank, ControlKind};
+use strobe_scene::control::{ControlBank, ControlKind, Reaction};
 
 /// How many states are kept.
 pub const DEPTH: usize = 5;
@@ -38,6 +38,8 @@ pub struct Snapshot {
     scene: String,
     /// Each control's target, in the bank's order.
     targets: Vec<Option<Values>>,
+    /// What reacts, and to what, by control index.
+    reactions: Vec<(usize, Reaction)>,
 }
 
 impl Snapshot {
@@ -54,6 +56,7 @@ impl Snapshot {
                     bank.target(index).copied()
                 })
                 .collect(),
+            reactions: bank.reactions().map(|(index, r)| (index, *r)).collect(),
         }
     }
 
@@ -62,7 +65,8 @@ impl Snapshot {
         &self.scene
     }
 
-    /// Writes it back into `bank`, target by target.
+    /// Writes it back into `bank`, target by target, and makes it react
+    /// as it did. A reaction still running is not started over.
     pub fn restore(&self, bank: &mut ControlBank) {
         for (index, saved) in self.targets.iter().enumerate() {
             let Some(saved) = saved else { continue };
@@ -71,12 +75,24 @@ impl Snapshot {
                 bank.set(index, None, values);
             }
         }
+        for index in 0..self.targets.len() {
+            match self.reactions.iter().find(|(at, _)| *at == index) {
+                Some((_, reaction)) => bank.set_reaction(index, *reaction),
+                None => {
+                    bank.clear_reaction(index);
+                }
+            }
+        }
     }
 
     /// Whether any control of `bank` is not at the value saved here (a
-    /// bang never differs). Allocates nothing: the "modified" dot on the
+    /// bang never differs), or reacts otherwise than it did. Allocates nothing: the "modified" dot on the
     /// active preset asks it every frame (U-20, D968).
     pub fn differs_from(&self, bank: &ControlBank) -> bool {
+        let reacts = bank.reactions().map(|(index, r)| (index, *r));
+        if !reacts.eq(self.reactions.iter().copied()) {
+            return true;
+        }
         self.targets.iter().enumerate().any(|(index, saved)| {
             let Some(saved) = saved else { return false };
             let dims = bank.defs().get(index).map_or(0, |def| def.dims());
