@@ -28,7 +28,8 @@
 //!
 //! **Time.** Everything steps by `dt`: the follower and the envelope are
 //! solved exactly over a frame, so two frame rates draw one curve, and an
-//! LFO in time with the music is a pure function of the beat grid. Nothing
+//! LFO in time with the music follows the beat grid, easing over when the
+//! estimate of where bars start changes. Nothing
 //! here reads a clock (D1220).
 //!
 //! **Flashing.** An LFO turns over at most [`FASTEST`] times a second, and
@@ -587,6 +588,10 @@ pub(super) struct Slot {
     rising: bool,
     /// A free LFO's turns so far.
     turns: f64,
+    /// The grid beat a synced LFO counts its bars from, on its way to
+    /// [`Signals::downbeat`] ([`Self::bar_from`]); `None` until the first
+    /// tick.
+    bar: Option<f64>,
     /// The last event or LFO cycle counted; `None` until the first tick, so
     /// what happened before the reaction was made is not answered.
     seen: Option<i64>,
@@ -624,6 +629,7 @@ impl Slot {
             value: 0.0,
             rising: false,
             turns: 0.0,
+            bar: None,
             seen: None,
             armed: true,
             tried: false,
@@ -650,6 +656,7 @@ impl Slot {
             self.value = 0.0;
             self.rising = false;
             self.turns = 0.0;
+            self.bar = None;
         }
         if !same || matches!(reaction.source, Source::Lfo { .. }) {
             self.seen = None;
@@ -710,7 +717,8 @@ impl Slot {
             Source::Lfo { shape, rate, both } => {
                 let turns = match rate {
                     Rate::Beats(beats) => {
-                        (signals.beats - signals.downbeat) / f64::from(period(beats, signals.bpm))
+                        let beats = f64::from(period(beats, signals.bpm));
+                        (signals.beats - self.bar_from(signals, beats, shape, dt)) / beats
                     }
                     Rate::Hz(hz) => {
                         self.turns += f64::from(hz) * f64::from(dt);
@@ -734,6 +742,42 @@ impl Slot {
             by: self.reaction.amount * self.value,
             fired,
         }
+    }
+
+    /// The grid beat a synced LFO of `period` beats counts from. The
+    /// analyser finds or changes its mind about where bars start while the
+    /// music plays; going there at once would throw the control across its
+    /// range, so the LFO runs up to half as fast again, or half as slow,
+    /// until it is there. It never turns over faster than [`FASTEST`] for
+    /// it (D1220).
+    fn bar_from(&mut self, signals: &Signals, period: f64, shape: Shape, dt: f32) -> f64 {
+        let to = signals.downbeat;
+        let Some(from) = self.bar else {
+            self.bar = Some(to);
+            return to;
+        };
+        let away = to - from;
+        if away == 0.0 {
+            return to;
+        }
+        // Whole turns away is the same height already, except in a drift,
+        // where each turn has levels of its own.
+        if (away / period).fract() == 0.0 && !matches!(shape, Shape::Drift) {
+            self.bar = Some(to);
+            self.seen = None;
+            return to;
+        }
+        let a_second = if signals.bpm.is_finite() {
+            f64::from(signals.bpm.max(0.0)) / 60.0
+        } else {
+            0.0
+        };
+        let most = 0.5 * a_second;
+        let faster = (f64::from(FASTEST) * period - a_second).clamp(0.0, most);
+        let dt = f64::from(dt);
+        let from = from + away.clamp(-faster * dt, most * dt);
+        self.bar = Some(from);
+        from
     }
 
     /// Steps an event's envelope: straight up over the attack, then down

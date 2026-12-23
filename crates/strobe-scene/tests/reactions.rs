@@ -609,6 +609,73 @@ fn an_lfo_turns_over_at_most_three_times_a_second() {
 }
 
 #[test]
+fn an_lfo_eases_over_when_the_bar_line_moves() -> Result<()> {
+    // The analyser finds the downbeat three seconds in and changes its mind
+    // later. The triangle must not be thrown across its range, and ends up
+    // where one that had known all along is.
+    let source = lfo(Shape::Triangle, Rate::Beats(4.0));
+    let mut found = bank(&EVERY_KIND)?;
+    let mut knew = bank(&EVERY_KIND)?;
+    for bank in [&mut found, &mut knew] {
+        bank.set_reaction(0, reaction(source, 0.0, 0.0, 0.5));
+    }
+    let (mut last, mut most) = (None, 0.0_f32);
+    for frame in 1..=900_u32 {
+        let mut now = music(f64::from(frame) / 60.0);
+        now.downbeat = match frame {
+            0..180 => 0.0,
+            180..500 => 3.0,
+            _ => 1.0,
+        };
+        found.tick_with(1.0 / 60.0, 1.0, &now);
+        let at = out(&found, 0);
+        if let Some(last) = last.replace(at) {
+            most = most.max((at - last).abs());
+        }
+        now.downbeat = 1.0;
+        knew.tick_with(1.0 / 60.0, 1.0, &now);
+    }
+    // Half the 0..2 range up in a second is 1/60 a frame, half as fast
+    // again at most while it catches up.
+    assert!(most < 0.027, "it jumped by {most} in a frame");
+    let (found, knew) = (out(&found, 0), out(&knew, 0));
+    assert!((found - knew).abs() < 0.001, "{found}, not {knew}");
+    Ok(())
+}
+
+#[test]
+fn an_lfo_catching_up_with_the_bar_line_still_keeps_to_three_a_second() -> Result<()> {
+    // Two beats a turn at 330 BPM is 2.75 a second: a tenth faster is the
+    // limit. The square's rising edges are counted while it hurries.
+    let mut bank = bank(&EVERY_KIND)?;
+    bank.set_reaction(
+        0,
+        reaction(lfo(Shape::Square, Rate::Beats(2.0)), 0.0, 0.0, 0.5),
+    );
+    let (mut edges, mut high) = (Vec::new(), true);
+    for frame in 0..1200_u32 {
+        let now = Signals {
+            bpm: 330.0,
+            beats: f64::from(frame) / 120.0 * 5.5,
+            downbeat: if frame < 60 { 3.0 } else { 0.0 },
+            ..Signals::SILENT
+        };
+        bank.tick_with(1.0 / 120.0, 1.0, &now);
+        let up = bank.reaction_value(0).is_some_and(|value| value > 0.5);
+        if up && !high {
+            edges.push(frame);
+        }
+        high = up;
+    }
+    let closest = edges.windows(2).map(|pair| pair[1] - pair[0]).min();
+    assert!(
+        closest.is_some_and(|frames| frames >= 39),
+        "edges {closest:?} frames apart; a third of a second is 40"
+    );
+    Ok(())
+}
+
+#[test]
 fn an_lfo_that_swings_both_ways_does() -> Result<()> {
     let mut bank = bank(&EVERY_KIND)?;
     bank.set(0, None, &[1.0]);
