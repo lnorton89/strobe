@@ -576,24 +576,37 @@ pub fn delete(scene_dir: &Path, name: &str) -> Result<(), PresetError> {
     std::fs::remove_file(&path).map_err(|source| PresetError::Io { path, source })
 }
 
+/// Whether preset `from` among `names` may be renamed to `to`: the name it
+/// has now, or why not. What [`rename`] checks before it touches a file, for
+/// a caller that holds the names and renames the file later.
+///
+/// # Errors
+///
+/// `to` is not a usable name, no preset is called `from`, or another preset
+/// already has the new name.
+pub fn check_rename(names: &[String], from: &str, to: &str) -> Result<String, PresetError> {
+    let to = to.trim();
+    if !valid_name(to) {
+        return Err(PresetError::BadName(to.to_string()));
+    }
+    let old = find_name(names, from)
+        .cloned()
+        .ok_or_else(|| PresetError::Missing(from.to_string()))?;
+    // The preset being renamed may itself answer for the new name, which a
+    // lookup reads with `_` as a space.
+    if !old.eq_ignore_ascii_case(to) && find_name(names, to).is_some_and(|taken| *taken != old) {
+        return Err(PresetError::Exists(to.to_string()));
+    }
+    Ok(old)
+}
+
 /// Renames preset `from` to `to` (P-07). The new file is written whole
 /// before the old one is removed, so a crash leaves at least one copy.
 /// Refused when another preset already has the new name (a change of case
 /// only is allowed): a rename never replaces anything.
 pub fn rename(scene_dir: &Path, from: &str, to: &str) -> Result<PathBuf, PresetError> {
     let to = to.trim();
-    if !valid_name(to) {
-        return Err(PresetError::BadName(to.to_string()));
-    }
-    let names = list(scene_dir);
-    let old = find_name(&names, from)
-        .cloned()
-        .ok_or_else(|| PresetError::Missing(from.to_string()))?;
-    // The preset being renamed may itself answer for the new name, which a
-    // lookup reads with `_` as a space.
-    if !old.eq_ignore_ascii_case(to) && find_name(&names, to).is_some_and(|taken| *taken != old) {
-        return Err(PresetError::Exists(to.to_string()));
-    }
+    let old = check_rename(&list(scene_dir), from, to)?;
     let mut preset = load(scene_dir, &old)?;
     preset.name = to.to_string();
     let dir = dir_of(scene_dir);

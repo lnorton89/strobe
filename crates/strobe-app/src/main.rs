@@ -90,8 +90,9 @@ fn main() -> ExitCode {
             // the log and the dialog, as for any other startup failure. The
             // log is flushed here because this path returns before `run`'s.
             // The release build has no console of its own: join the shell's
-            // so the message shows there, and raise the dialog only when
-            // nobody can read it (D1055).
+            // so the message shows there (D1055). The dialog is raised as
+            // well, unless a program reads the message from a file or a pipe
+            // (D1216).
             strobe_diag::console::attach_for_output();
             // Nothing to do if it cannot be printed: the log and the dialog follow.
             let _ = error.print();
@@ -100,7 +101,7 @@ fn main() -> ExitCode {
                 &error.to_string(),
                 false,
                 session.log_file.as_deref(),
-                !dialog::stderr_is_read(),
+                dialog::start_failure_is_only_printed(),
             );
             strobe_diag::logger::flush(FLUSH_TIMEOUT);
             // Not 1: the same command will be refused again (D454).
@@ -262,7 +263,8 @@ fn main() -> ExitCode {
                 &message,
                 after_start,
                 session.log_file.as_deref(),
-                !(after_start && quiet_stop),
+                (after_start && quiet_stop)
+                    .then_some("a fullscreen launch, so the launcher can restart it, D450"),
             );
             ExitCode::FAILURE
         }
@@ -436,13 +438,15 @@ fn run(cli: cli::Cli) -> Result<(), Stopped> {
 /// Records a failure and shows it where the person will see it. A failure
 /// after the windows opened (a context that could not be recovered, say)
 /// is the app stopping, not a failed start, and the record says which.
-/// Without `boxed` it is only recorded (a venue launch's stop, D450).
+/// With `unboxed` it is only recorded, and the log says that reason: a venue
+/// launch's stop (D450), or a failed start whose message a program reads
+/// (D1216).
 fn report_failure(
     subsystem: Subsystem,
     message: &str,
     after_start: bool,
     log_file: Option<&std::path::Path>,
-    boxed: bool,
+    unboxed: Option<&str>,
 ) {
     let (phase, action) = if after_start {
         ("run", "Strobe stopped")
@@ -454,8 +458,8 @@ fn report_failure(
             .message(message)
             .action(action),
     );
-    if !boxed {
-        log::error!("{action} (no box: a fullscreen launch, so the launcher can restart it, D450)");
+    if let Some(why) = unboxed {
+        log::error!("{action} (no box: {why})");
         return;
     }
     let mut text = message.to_string();

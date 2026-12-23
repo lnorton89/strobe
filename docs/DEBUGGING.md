@@ -388,7 +388,10 @@ wait for the click. A panic's box is raised by the panicking process
 itself, which waits for the click before it aborts. An unattended run
 (`--screenshot`) raises no box from either process; the files are written
 as usual. Neither does a `--fullscreen` launch (D450), and a stop after its
-windows opened is only logged, so a restart script sees the exit at once. A crash in the
+windows opened is only logged, so a restart script sees the exit at once. A
+start that fails (a mistyped flag, say) raises its box unless standard error
+goes to a file or a pipe, where the program that started the run reads it;
+the log's "no box:" line says which reason applied (D1216). A crash in the
 first moments, before the monitor link is up, is not captured. A bare
 `abort()` on Windows is a fast-fail that bypasses exception filters and
 leaves no minidump (the `.txt` of a panic that led to it still exists).

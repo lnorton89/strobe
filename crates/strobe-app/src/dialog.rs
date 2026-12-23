@@ -123,6 +123,31 @@ pub fn stderr_is_read() -> bool {
     handle_is_set(std::io::stderr().as_raw_handle())
 }
 
+/// Why a failure to start raises no box, or `None` when it does (D1216).
+///
+/// A box is how a person finds out, whether they double-clicked, typed the
+/// command in a shell (where the message is printed as well) or wrote the
+/// venue's launcher. The one case without a person is standard error sent to
+/// a file or a pipe: a program started this run and reads the message there,
+/// and a box nobody sees would keep that program's pipe open (D551).
+pub fn start_failure_is_only_printed() -> Option<&'static str> {
+    use std::io::IsTerminal as _;
+    let read = stderr_is_read();
+    printed_only(read, std::io::stderr().is_terminal()).or_else(|| {
+        // A debug build is a console program run by a developer, who has
+        // the message on that console.
+        (cfg!(debug_assertions) && read).then_some("a debug build, whose console has the message")
+    })
+}
+
+/// [`start_failure_is_only_printed`], from whether standard error goes
+/// anywhere and whether that is a terminal.
+fn printed_only(read: bool, terminal: bool) -> Option<&'static str> {
+    (read && !terminal).then_some(
+        "standard error goes to a file or a pipe, so the program that started this run has the message",
+    )
+}
+
 /// `GetStdHandle` gives null when there is none, and `INVALID_HANDLE_VALUE`
 /// (-1) when it failed.
 #[cfg(windows)]
@@ -180,6 +205,24 @@ mod tests {
     use super::*;
     use anyhow::Result;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_failed_start_raises_its_box_unless_a_program_reads_the_message() {
+        assert_eq!(
+            printed_only(false, false),
+            None,
+            "no output at all (a shortcut, Explorer): the box"
+        );
+        assert_eq!(
+            printed_only(true, true),
+            None,
+            "a shell's console: printed there, and the box as well"
+        );
+        assert!(
+            printed_only(true, false).is_some_and(|why| why.contains("pipe")),
+            "a file or a pipe: a program reads it, and the reason says so"
+        );
+    }
 
     #[test]
     fn a_crash_notice_names_what_happened_and_where_the_files_are() -> Result<()> {
