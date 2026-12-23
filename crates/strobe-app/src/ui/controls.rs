@@ -872,7 +872,7 @@ impl Reacts {
             ui.label(reactions::sentence(&reaction));
             ui.label("Click to change it or stop it.");
         });
-        if response.clicked() || response.secondary_clicked() {
+        if response.clicked() {
             extras.react = Some(if open {
                 Ask::Close
             } else {
@@ -916,7 +916,7 @@ fn pin_menu(
     let Some(pins) = pins.as_deref_mut() else {
         return;
     };
-    widgets::context_menu(response, |ui| {
+    widgets::context_menu_over(response, response.interact_rect, |ui| {
         reacts.items(ui, response, pins);
         pin_items(ui, def, pins);
     });

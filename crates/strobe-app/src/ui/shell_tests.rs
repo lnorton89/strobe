@@ -7509,6 +7509,12 @@ fn a_right_click_makes_a_control_react_and_one_click_takes_it_off() -> Result<()
     window.click("Done")?;
     assert!(!window.has("Attack")?, "the editor closes");
     assert_eq!(window.drawn()?.reactions.len(), 1, "and it goes on");
+    // A right click on the row's mark is one on the row.
+    let mark = window.find("Drop")?;
+    window.then(right_click_at(mark));
+    assert!(window.has("Stop reacting")?, "the row's menu");
+    assert!(!window.has("Attack")?, "and nothing else");
+    window.key(egui::Key::Escape);
     // The row's mark says what it reacts to and opens the editor again.
     window.click("Drop")?;
     assert!(window.has("Attack")?, "the mark opens it");

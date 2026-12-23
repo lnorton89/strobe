@@ -270,9 +270,9 @@ with the bass at once, and its settings open under the row:
 
 The bar stays at your value and the bright line beside it is where the
 control is now. Drag the slider, or move the fader mapped to it, and it reacts
-round the new place. *Stop reacting* puts it back at exactly your value; Undo
-in *All controls* brings the reaction back, and *Stop all reactions* is
-there too.
+round the new place. *Stop reacting* puts it back at exactly your value. For the
+scene's own controls, Undo in *All controls* brings the reaction back, and *Stop
+all reactions* is there too.
 
 The word on the row (*Bass*, *Drop*, *LFO*) opens the settings again. Without
 a mouse, press the Menu key or Shift+F10 on a control.
