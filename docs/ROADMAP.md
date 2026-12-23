@@ -146,6 +146,14 @@ which backend proved a claim.
   M-04's overlay, M-06's sender list, G-07's Apple provider. The rest waits on
   a machine, a device or a person; the backlog's execution queue lists them.
 - **Library prepared behind a show, and a reset while preparing (2026-12-20, D1115 to D1123, #348 to #354, #358).** G-15: a scene prepared behind a playing scene is finished in steps (D1117), allocates its mip chains with zero levels (D1118), and is built with one-texel targets and finals that are made at full size when it is shown (D1119, D1121); its files, folder stamp and presets are read on a worker (D1122). On the T480 the worst gap behind a show with the library cold went 229.9 to 81.0 to 63.3 ms (warm 59.5 and 44.8; BENCHMARKS.md, `hardware/T480.md`). The two cold gaps of about 50 ms that were left are closed by #354 (D1123): a scene's source text is built once and on the read worker, its programs are looked up in the cache a few a frame, and the link helper hands back the binary it wrote; the worst gap is now 37.4 ms cold and 33.1 ms warm, with none over 100 ms, at the price of about 6 s more to prepare the library cold (51.5 s against 45.5 s; `hardware/T480.md`). Since D1131 a prepared scene's binaries are read on the read worker, and G-15 is Built: a T480 thumbnail-pass log is owed. R-22: a loss blames a scene only when one could have caused it, with several nobody is blamed and scenes are prepared one at a time (D1115, D1116), and a scene set aside after a lost context is said to be, not to have failed to compile or hung the GPU (D1120); driven on the RX 580 and the T480.
+- **v0.7.1 released (2026-12-23, 927d51f3).** It holds everything since v0.6.0. v0.7.0 was tagged and
+  staged but never published: pressing **Copy them here** in its archive copied nothing (D1202,
+  D1217), and the bugs known by then were fixed before the next build (#433 to #437). v0.7.1's own
+  archives passed `cargo xtask rc` on the RX 580 desktop and on the T480, and in the unpacked
+  program the copy offer, saving a preset, closing with unsaved edits, a lost context and the start
+  after a killed run each did what they say. Ten minutes fullscreen on the T480 played 30 cues on
+  time. The public download is the file that was tested, byte for byte. Its one known wording fault,
+  in the notice after a copy, is fixed on master (#439).
 - **Release review of what draws, for v0.7.0 (2026-12-22, D1188, D1189).** The 22 scenes of
   v0.6.0 draw the same frames, bit for bit, on today's renderer as on v0.6.0's: at 640x360,
   1365x767, half scale and 1x1, in both dialects (Mesa llvmpipe); the library's own edits change
@@ -976,7 +984,7 @@ Each item names its acceptance test. Evidence is in [STATUS_AUDIT.md](STATUS_AUD
    *Accept:* a cube-map fixture where each direction returns its face, a
    missing one failing visibly while the scene runs, and an image read
    through `syn_Media`. Met on llvmpipe.
-9. ~~**A real tagged release.**~~ **Done (v0.1.0, 2026-10-14; v0.2.0, 2026-10-26; v0.3.0, 2026-11-05; through v0.6.0, 2026-12-11).** The zip, the
+9. ~~**A real tagged release.**~~ **Done (v0.1.0, 2026-10-14; v0.2.0, 2026-10-26; v0.3.0, 2026-11-05; through v0.7.1, 2026-12-23).** The zip, the
    ANGLE DLL provenance, the matching PDB archive, the SBOM, the checksums
    and both attestations were inspected on the published release page, after
    the workflow was proven end to end on a throwaway mirror (Q12 resolved,
@@ -993,9 +1001,9 @@ Each item names its acceptance test. Evidence is in [STATUS_AUDIT.md](STATUS_AUD
    v0.3.0 (2026-11-05) was the first release through the approval gate
    (D548): staged as a draft, its own archives passed `cargo xtask rc` on
    the RX 580 desktop, and it was published on the owner's approval. v0.4.0, v0.5.0,
-   v0.5.1 and v0.6.0 went through the same gate; v0.6.0's archives passed
+   v0.5.1, v0.6.0 and v0.7.1 went through the same gate; v0.6.0's archives passed
    on the RX 580 desktop before the publish and on the mini PC from the public
-   download after it.
+   download after it, and v0.7.1's on the RX 580 desktop and the T480 before it.
 10. **Modern graphics APIs (Vulkan, wgpu, DX12, Metal): research only.** The
    plan is in [GFX_API_RESEARCH.md](GFX_API_RESEARCH.md)
    (lnorton89/strobe#8). OpenGL 3.3 and ANGLE stay the reference and the

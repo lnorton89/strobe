@@ -1413,6 +1413,15 @@ here.
 - [x] Ninety minutes over our 29 scenes, native, fullscreen at 2560x1440 (67b4886b,
   2026-12-22): on the T480 57.5 to 57.8 fps, 270 cue starts within 0.03 s, no error
   and no steady climb in memory (`hardware/T480.md`).
+- [x] v0.7.1's archives (927d51f3) before their publish, 2026-12-23. RX 580 desktop and T480
+  (UHD 620): checksums and attestations, `cargo xtask rc` (package, both backends, the crash
+  symbolicated), and the copy offer pressed through UI Automation (4 files copied with equal hashes,
+  the old folder unchanged, no offer at the next start). T480: ten minutes fullscreen on native, 30
+  cues 19.97 to 20.02 s apart, 57.7 to 59.9 fps but for one heavy minute at 50.1, with a browser
+  busy; a minute on ANGLE at 60.0 fps with none missed; `--diagnose` in 4 s; a killed run's scene
+  named at the next start. RX 580: a preset saved, a close with unsaved edits asked about, and
+  `lose-context` recovered in 119 ms with the playlist going on. **Not yet:** NVIDIA, an audio
+  device replugged on the archive, a projector, a MIDI controller.
 - [x] v0.6.0's own files opened on a real machine (D1185, 67b4886b, 2026-12-22): on the
   T480 everything was kept, the last scene reopened and both Spout senders were live.
 - [x] A real hang in a crossfade (R-07, D1175, 3a1faef1, 2026-12-22): on the T480,
