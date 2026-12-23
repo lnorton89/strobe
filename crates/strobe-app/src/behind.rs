@@ -134,12 +134,11 @@ impl Behind {
         self.queued = (began, ended.saturating_duration_since(began));
     }
 
-    /// Whether the GPU may still be at the last step at `now`: it is not known
-    /// to be done, and was queued lately. Nobody asks after the preview of a
-    /// minimised window, whose last step would look unfinished for ever.
-    pub fn in_flight(&self, now: Instant) -> bool {
-        self.timer.waiting()
-            && now.saturating_duration_since(self.queued.0) < crate::recovery::IN_FLIGHT_TIME
+    /// Whether a step was queued lately, so that the GPU may still be at it or
+    /// have only just come to grief on it. Not whether it is known to be done:
+    /// nobody asks after the preview of a minimised window.
+    pub fn drawn_lately(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.queued.0) < crate::recovery::IN_FLIGHT_TIME
     }
 
     /// The GPU time of every step that is done.

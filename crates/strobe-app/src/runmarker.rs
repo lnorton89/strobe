@@ -63,6 +63,9 @@ pub struct Previous {
     /// The playlist cue that was live when it died, by its number from 1,
     /// and the cue's scene: set while a playlist played, with no `scene`.
     pub cue: Option<(usize, String)>,
+    /// The scene the preview was drawing beside it: it may be the cause as
+    /// well, so `scene` is not passed over (D1182).
+    pub preview: Option<String>,
 }
 
 impl Previous {
@@ -76,7 +79,7 @@ impl Previous {
     /// Strobe of a restart chain froze on after a driver reset (R-07, D983).
     #[must_use]
     pub fn died_on(&self, name: &str) -> bool {
-        (self.streak > 0 && self.scene.as_deref() == Some(name))
+        (self.streak > 0 && self.preview.is_none() && self.scene.as_deref() == Some(name))
             || strobe_diag::restart::is_quarantined(name)
     }
 }
@@ -86,6 +89,9 @@ impl Previous {
 pub struct RunMarker {
     path: Option<PathBuf>,
     streak: u32,
+    scene: Option<String>,
+    cue: Option<(usize, String)>,
+    preview: Option<String>,
     /// The lock file, held locked while this run owns the marker.
     _lock: Option<std::fs::File>,
 }
@@ -97,6 +103,9 @@ impl RunMarker {
         Self {
             path: None,
             streak: 0,
+            scene: None,
+            cue: None,
+            preview: None,
             _lock: None,
         }
     }
@@ -124,26 +133,38 @@ impl RunMarker {
         let marker = Self {
             path: Some(path),
             streak: previous.streak,
+            scene: None,
+            cue: None,
+            preview: None,
             _lock: lock,
         };
-        marker.write(None, None);
+        marker.write();
         (marker, previous)
     }
 
     /// Notes that scene `name` is loading, and so may be what kills this run.
-    pub fn loading(&self, name: &str) {
-        self.write(Some(name), None);
+    pub fn loading(&mut self, name: &str) {
+        (self.scene, self.cue) = (Some(name.to_string()), None);
+        self.write();
+    }
+
+    /// Notes the scene the preview is drawing, or that it draws none.
+    pub fn previewing(&mut self, name: Option<&str>) {
+        self.preview = name.map(str::to_string);
+        self.write();
     }
 
     /// Notes the live cue of a playlist: `number` counts from 1. No scene is
     /// blamed, but the next start can say which cue it was.
-    pub fn cue(&self, number: usize, scene: &str) {
-        self.write(None, Some((number, scene)));
+    pub fn cue(&mut self, number: usize, scene: &str) {
+        (self.scene, self.cue) = (None, Some((number, scene.to_string())));
+        self.write();
     }
 
     /// Notes that no single scene is the one to blame (a playlist plays).
-    pub fn no_scene(&self) {
-        self.write(None, None);
+    pub fn no_scene(&mut self) {
+        (self.scene, self.cue) = (None, None);
+        self.write();
     }
 
     /// Removes the marker: the run ended cleanly.
@@ -155,12 +176,19 @@ impl RunMarker {
         }
     }
 
-    fn write(&self, scene: Option<&str>, cue: Option<(usize, &str)>) {
+    fn write(&self) {
         let Some(path) = &self.path else {
             return;
         };
-        let mut text = format!("streak={}\nscene={}\n", self.streak, scene.unwrap_or(""));
-        if let Some((number, name)) = cue {
+        let mut text = format!(
+            "streak={}\nscene={}\n",
+            self.streak,
+            self.scene.as_deref().unwrap_or("")
+        );
+        if let Some(name) = &self.preview {
+            text.push_str(&format!("preview={name}\n"));
+        }
+        if let Some((number, name)) = &self.cue {
             // One line: a newline in a scene's name would end it early.
             text.push_str(&format!(
                 "cue={number}:{}\n",
@@ -285,6 +313,7 @@ fn parse(text: &str) -> Previous {
     let mut before = 0_u32;
     let mut scene = None;
     let mut cue = None;
+    let mut preview = None;
     for line in text.lines() {
         if let Some(value) = line.strip_prefix("streak=") {
             before = value.trim().parse().unwrap_or(0);
@@ -293,6 +322,8 @@ fn parse(text: &str) -> Previous {
             if !value.is_empty() {
                 scene = Some(value.to_string());
             }
+        } else if let Some(value) = line.strip_prefix("preview=") {
+            preview = Some(value.trim().to_string()).filter(|name| !name.is_empty());
         } else if let Some(value) = line.strip_prefix("cue=") {
             cue = value.split_once(':').and_then(|(number, name)| {
                 Some((number.trim().parse().ok()?, name.trim().to_string()))
@@ -302,6 +333,7 @@ fn parse(text: &str) -> Previous {
     Previous {
         scene,
         cue,
+        preview,
         streak: before.saturating_add(1),
     }
 }
@@ -344,9 +376,31 @@ mod tests {
     }
 
     #[test]
+    fn a_death_with_a_preview_open_spares_the_scene_that_played() -> Result<()> {
+        let dir = scratch("preview")?;
+        let (mut marker, _) = RunMarker::open(&dir);
+        marker.previewing(Some("hangs"));
+        marker.loading("trails");
+        drop(marker);
+        let (mut marker, next) = RunMarker::open(&dir);
+        assert_eq!(next.preview.as_deref(), Some("hangs"), "named");
+        assert_eq!(next.scene.as_deref(), Some("trails"), "beside the scene");
+        assert!(!next.died_on("trails"), "which opens again");
+        // The next run opens no preview: a death is the scene's then.
+        marker.loading("trails");
+        drop(marker);
+        let (_marker, next) = RunMarker::open(&dir);
+        assert!(
+            next.preview.is_none() && next.died_on("trails"),
+            "the scene is named with nothing beside it"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_clean_exit_leaves_nothing_for_the_next_start() -> Result<()> {
         let dir = scratch("clean")?;
-        let (marker, first) = RunMarker::open(&dir);
+        let (mut marker, first) = RunMarker::open(&dir);
         assert_eq!(first, Previous::default(), "a first run has no past");
         marker.loading("aurora");
         marker.clean_exit();
@@ -359,11 +413,11 @@ mod tests {
     #[test]
     fn a_run_that_died_names_its_scene_and_two_in_a_row_give_up() -> Result<()> {
         let dir = scratch("died")?;
-        let (marker, _) = RunMarker::open(&dir);
+        let (mut marker, _) = RunMarker::open(&dir);
         marker.loading("aurora");
         // The process dies: nothing is removed, and its lock goes with it.
         drop(marker);
-        let (marker, second) = RunMarker::open(&dir);
+        let (mut marker, second) = RunMarker::open(&dir);
         assert!(second.died_on("aurora"), "the scene it was loading");
         assert!(!second.died_on("other"), "no other scene");
         assert!(!second.gives_up(), "one unclean exit is not yet two");
@@ -378,11 +432,11 @@ mod tests {
     #[test]
     fn a_second_strobe_is_not_told_the_running_one_died() -> Result<()> {
         let dir = scratch("two")?;
-        let (host, _) = RunMarker::open(&dir);
+        let (mut host, _) = RunMarker::open(&dir);
         host.loading("aurora");
         // A controller, a Spout receiver or a second click on the icon,
         // while the first Strobe plays.
-        let (second, seen) = RunMarker::open(&dir);
+        let (mut second, seen) = RunMarker::open(&dir);
         assert_eq!(
             seen,
             Previous::default(),
@@ -408,11 +462,11 @@ mod tests {
     #[test]
     fn a_playlist_death_names_the_cue_and_blames_no_scene() -> Result<()> {
         let dir = scratch("cue")?;
-        let (marker, _) = RunMarker::open(&dir);
+        let (mut marker, _) = RunMarker::open(&dir);
         marker.no_scene();
         marker.cue(3, "aurora");
         drop(marker);
-        let (marker, second) = RunMarker::open(&dir);
+        let (mut marker, second) = RunMarker::open(&dir);
         assert_eq!(
             second.cue,
             Some((3, "aurora".to_string())),
@@ -468,7 +522,7 @@ mod tests {
     #[test]
     fn an_off_marker_writes_nothing() -> Result<()> {
         let dir = scratch("off")?;
-        let marker = RunMarker::off();
+        let mut marker = RunMarker::off();
         marker.loading("aurora");
         assert!(!dir.join(FILE).exists(), "no file");
         Ok(())

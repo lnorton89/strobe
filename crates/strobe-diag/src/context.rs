@@ -44,6 +44,12 @@ pub const SCENE: &str = "scene.name";
 /// absent when none is: a freeze or a reset is blamed on it before the
 /// playing scene (D1060).
 pub const PREPARING: &str = "scene.preparing";
+/// The scene the library's preview is drawing, or drew in the last seconds,
+/// when it is not the one playing: a freeze may be its doing as well, however
+/// long it has gone well (D1182).
+pub const PREVIEWED: &str = "scene.previewed";
+/// Set while the output is blacked out, so that a replacement keeps it dark.
+pub const BLACKOUT: &str = "output.blackout";
 /// Output render size, such as `1280x720`.
 pub const RENDER_SIZE: &str = "render.size";
 

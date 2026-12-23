@@ -89,6 +89,17 @@ pub const SET_ASIDE_ENV: &str = "STROBE_SET_ASIDE";
 /// when it was lost and not being prepared (D1125), a line each.
 pub const SET_ASIDE_PLAYING_ENV: &str = "STROBE_SET_ASIDE_PLAYING";
 
+/// Scenes that were being previewed when an earlier Strobe of the chain froze
+/// while another one played, a line each ([`is_preview_suspect`], D1182).
+pub const PREVIEWED_ENV: &str = "STROBE_PREVIEWED";
+
+/// The scene that was playing when the last Strobe froze, blamed or not: a
+/// replacement goes on with it, and not with what the command line began with.
+pub const PLAYING_ENV: &str = "STROBE_PLAYING";
+
+/// `1` when the output was blacked out as the last Strobe froze, `0` when not.
+pub const BLACKOUT_ENV: &str = "STROBE_BLACKOUT";
+
 /// Set to `1` on a replacement: the reset that ended its predecessor was
 /// confirmed, so a freeze soon after the start stands on that
 /// confirmation ([`STANDING_WINDOW`]).
@@ -184,6 +195,12 @@ pub trait World {
     fn preparing(&self) -> Option<String> {
         None
     }
+    /// The scene that was being drawn in the preview, when nothing was being
+    /// prepared: it may be the cause as well as [`Self::scene`], which is then
+    /// not blamed (D1182).
+    fn previewed(&self) -> Option<String> {
+        None
+    }
     /// The scenes already quarantined by earlier restarts of this chain.
     fn quarantined(&self) -> Vec<String>;
     /// How many replacements started before this process.
@@ -222,6 +239,12 @@ pub enum Outcome {
 /// loop as readily as a played frame does, D1060), else the one playing.
 fn blamed_scene(facts: &[(String, String)]) -> Option<String> {
     fact(facts, crate::context::PREPARING).or_else(|| fact(facts, crate::context::SCENE))
+}
+
+/// The scene in the preview, when nothing being prepared is blamed before it.
+fn previewed_scene(facts: &[(String, String)]) -> Option<String> {
+    fact(facts, crate::context::PREVIEWED)
+        .filter(|_| fact(facts, crate::context::PREPARING).is_none())
 }
 
 /// The fact called `wanted`; an empty one is none.
@@ -326,7 +349,7 @@ pub fn after_failed_recovery(world: &dyn World) -> Outcome {
                     ))
                     .action(format!(
                         "a new Strobe is starting; {}",
-                        what_follows(world.preparing().as_deref())
+                        what_follows(world.preparing().as_deref(), world.previewed().as_deref())
                     )),
             );
             Outcome::Relaunched
@@ -334,10 +357,14 @@ pub fn after_failed_recovery(world: &dyn World) -> Outcome {
     }
 }
 
-/// The scenes a replacement skips: the chain's, and the one blamed now.
+/// The scenes a replacement skips: the chain's, and the one blamed now. With a
+/// preview being drawn nobody is: the show goes on with its scene and without
+/// the preview, so if the scene was the cause after all, the next freeze has no
+/// other to name (D1182).
 fn with_scene(world: &dyn World) -> Vec<String> {
     let mut quarantine = world.quarantined();
-    if let Some(scene) = world.scene()
+    if world.previewed().is_none()
+        && let Some(scene) = world.scene()
         && !quarantine.contains(&scene)
     {
         quarantine.push(scene);
@@ -348,15 +375,21 @@ fn with_scene(world: &dyn World) -> Vec<String> {
 /// What the next start does with the scenes, in words: which one it skips. A
 /// thumbnail or a scene being prepared can freeze the GPU while another
 /// plays, and the one that played is then no suspect (D1177).
-fn what_follows(preparing: Option<&str>) -> String {
-    match preparing {
-        Some(scene) => format!(
+fn what_follows(preparing: Option<&str>, previewed: Option<&str>) -> String {
+    match (preparing, previewed) {
+        (None, Some(scene)) => format!(
+            "{scene}, which was in the preview, may have caused it: the preview is not opened \
+             again by itself; the scene that was playing is not blamed for it and goes on"
+        ),
+        (Some(scene), _) => format!(
             "{scene}, which was being prepared and not shown, is skipped; the scene that was \
              playing is not blamed for it and is not skipped"
         ),
-        None => "the scene that was playing is skipped (the show goes on with the next cue, or \
+        (None, None) => {
+            "the scene that was playing is skipped (the show goes on with the next cue, or \
                  no scene) and a playlist resumes at its next cue"
-            .to_string(),
+                .to_string()
+        }
     }
 }
 
@@ -374,7 +407,7 @@ fn report_restart(world: &dyn World, stalled: Duration, next: &str) {
             .action(format!(
                 "Strobe is ending itself and {next}; {}. Forcing --gl angle-d3d11 recovers a \
                  reset without a restart",
-                what_follows(world.preparing().as_deref())
+                what_follows(world.preparing().as_deref(), world.previewed().as_deref())
             )),
     );
 }
@@ -437,6 +470,10 @@ impl World for System {
         fact(&crate::context::try_snapshot()?, crate::context::PREPARING)
     }
 
+    fn previewed(&self) -> Option<String> {
+        previewed_scene(&crate::context::try_snapshot()?)
+    }
+
     fn quarantined(&self) -> Vec<String> {
         quarantined()
     }
@@ -446,6 +483,14 @@ impl World for System {
     }
 
     fn start_replacement(&self, restarts: u32, quarantine: &[String]) -> std::io::Result<()> {
+        let facts = crate::context::try_snapshot().unwrap_or_default();
+        let dark = fact(&facts, crate::context::BLACKOUT).is_some();
+        let mut previewed = preview_suspects();
+        if let Some(name) = previewed_scene(&facts)
+            && !previewed.contains(&name)
+        {
+            previewed.push(name);
+        }
         let exe = std::env::current_exe()?;
         let mut command = Command::new(exe);
         command
@@ -455,6 +500,12 @@ impl World for System {
             .env(PREV_RESET_ENV, "1")
             .env(QUARANTINE_ENV, write_scene_list(quarantine))
             .env(SET_ASIDE_ENV, write_scene_list(&set_aside()))
+            .env(PREVIEWED_ENV, write_scene_list(&previewed))
+            .env(
+                PLAYING_ENV,
+                fact(&facts, crate::context::SCENE).unwrap_or_default(),
+            )
+            .env(BLACKOUT_ENV, if dark { "1" } else { "0" })
             .env(
                 SET_ASIDE_PLAYING_ENV,
                 write_scene_list(&set_aside_playing()),
@@ -671,13 +722,70 @@ pub fn defer_preparing(name: &str) {
     }
 }
 
-/// Whether `name` was blamed once while being prepared ([`defer_preparing`]).
+/// Whether `name` was blamed once while being prepared ([`defer_preparing`]),
+/// or may have caused a freeze from the preview ([`is_preview_suspect`]).
 pub fn is_deferred_preparing(name: &str) -> bool {
-    DEFERRED
+    is_preview_suspect(name)
+        || DEFERRED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|scene| scene == name)
+}
+
+/// Scenes the run before this one left behind ([`suspect_preview`]).
+static PREVIEW_SUSPECTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Notes that `name` was in the preview when the run before this one died, for
+/// a start that no [`PREVIEWED_ENV`] tells: a launcher's.
+pub fn suspect_preview(name: &str) {
+    let mut suspects = PREVIEW_SUSPECTS
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .any(|scene| scene == name)
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !suspects.iter().any(|scene| scene == name) {
+        suspects.push(name.to_string());
+    }
+}
+
+/// The scenes that were in the preview when an earlier Strobe froze.
+pub fn preview_suspects() -> Vec<String> {
+    let mut scenes: Vec<String> = std::env::var(PREVIEWED_ENV)
+        .map(|text| parse_scene_list(&text))
+        .unwrap_or_default();
+    let here = PREVIEW_SUSPECTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for scene in here.iter() {
+        if !scenes.contains(scene) {
+            scenes.push(scene.clone());
+        }
+    }
+    scenes
+}
+
+/// Whether `name` was in the preview when an earlier Strobe froze (D1182). It
+/// may have caused it and nothing proves it, so background preparation leaves
+/// it alone and a playlist prepares it last, but a cue still plays it, and a
+/// person may load or preview it.
+pub fn is_preview_suspect(name: &str) -> bool {
+    preview_suspects().iter().any(|scene| scene == name)
+}
+
+/// The scene that was playing when the Strobe this one replaces froze, blamed
+/// or not.
+pub fn was_playing() -> Option<String> {
+    std::env::var(PLAYING_ENV)
+        .ok()
+        .filter(|name| restarts() > 0 && !name.is_empty())
+}
+
+/// Whether the output was blacked out when the Strobe this one replaces froze;
+/// `None` for an ordinary start.
+pub fn was_dark() -> Option<bool> {
+    std::env::var(BLACKOUT_ENV)
+        .ok()
+        .filter(|_| restarts() > 0)
+        .map(|value| value == "1")
 }
 
 /// Scenes left out for this run (D1113).
@@ -821,17 +929,80 @@ mod tests {
 
     #[test]
     fn the_words_skip_the_scene_that_was_prepared_and_not_the_one_playing() -> Result<()> {
-        let prepared = what_follows(Some("glow"));
+        let prepared = what_follows(Some("glow"), Some("other"));
         assert!(
             prepared.starts_with("glow, which was being prepared")
                 && prepared.contains("playing is not blamed"),
             "a thumbnail froze it: {prepared}"
         );
-        let playing = what_follows(None);
+        let previewed = what_follows(None, Some("glow"));
+        assert!(
+            previewed.starts_with("glow, which was in the preview, may have caused it")
+                && previewed.contains("playing is not blamed"),
+            "a preview, and nothing proves it: {previewed}"
+        );
+        let playing = what_follows(None, None);
         assert!(
             playing.starts_with("the scene that was playing is skipped"),
             "nothing was being prepared: {playing}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_freeze_with_a_preview_open_spares_the_scene_playing_and_the_next_names_it() -> Result<()> {
+        let facts = [
+            pair(crate::context::SCENE, "trails"),
+            pair(crate::context::PREVIEWED, "hangs"),
+        ];
+        assert_eq!(previewed_scene(&facts).as_deref(), Some("hangs"), "named");
+        let preparing = [
+            pair(crate::context::PREVIEWED, "hangs"),
+            pair(crate::context::PREPARING, "glow"),
+        ];
+        assert_eq!(
+            previewed_scene(&preparing),
+            None,
+            "what is being prepared is blamed before it"
+        );
+        let mut fake = Fake {
+            reset: true,
+            scene: Some("trails".to_string()),
+            previewed: Some("hangs".to_string()),
+            ..Fake::default()
+        };
+        assert_eq!(
+            on_stall(&fake, Duration::from_secs(15)),
+            Outcome::Relaunched,
+            "restarted"
+        );
+        assert!(
+            calls(&fake).contains(&"start 1 skipping []".to_string()),
+            "nobody is skipped: {:?}",
+            calls(&fake)
+        );
+        // The replacement opens no preview: a second freeze is the scene's.
+        fake.previewed = None;
+        fake.restarts = 1;
+        on_stall(&fake, Duration::from_secs(15));
+        assert!(
+            calls(&fake).contains(&"start 2 skipping [trails]".to_string()),
+            "the scene that played is named then: {:?}",
+            calls(&fake)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_scene_from_a_frozen_preview_is_prepared_last_and_not_quarantined() -> Result<()> {
+        const NAME: &str = "preview-suspect-unit-test";
+        assert!(!is_preview_suspect(NAME), "not yet");
+        suspect_preview(NAME);
+        assert!(
+            is_preview_suspect(NAME) && skipped_when_preparing(NAME),
+            "no background job draws it"
+        );
+        assert!(!is_quarantined(NAME), "its cue still plays");
         Ok(())
     }
 
@@ -922,6 +1093,7 @@ mod tests {
         fail_start: bool,
         standing: bool,
         scene: Option<String>,
+        previewed: Option<String>,
         earlier: Vec<String>,
         in_swap: bool,
         calls: RefCell<Vec<String>>,
@@ -942,6 +1114,9 @@ mod tests {
         }
         fn scene(&self) -> Option<String> {
             self.scene.clone()
+        }
+        fn previewed(&self) -> Option<String> {
+            self.previewed.clone()
         }
         fn quarantined(&self) -> Vec<String> {
             self.earlier.clone()

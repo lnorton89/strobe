@@ -543,6 +543,14 @@ impl Library {
         if crate::intake::same_dir(dir, &self.dir) {
             return listed(Err("The library folder itself, listed already.".to_string()));
         }
+        // Listed by its bare name, which `resolve` leaves alone when it is
+        // nowhere: Strobe's own, and nobody unplugged it.
+        let ours = Path::new(crate::prefs::SceneFoldersPref::DEFAULT);
+        if dir == ours && !dir.exists() {
+            return listed(Err(
+                "Not there yet: the first import from Shadertoy makes it.".to_string(),
+            ));
+        }
         if !dir.is_dir() {
             // The row above it already names the folder.
             return listed(Err("Not found. Is the drive connected?".to_string()));
@@ -1114,6 +1122,25 @@ mod tests {
                 scratch.0.join("install").display()
             ),
             "Settings says what is listed and from where"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn our_own_folder_that_was_never_made_is_not_taken_for_a_missing_drive() -> anyhow::Result<()> {
+        let scratch = fake::Scratch::new("never-made")?;
+        let own = scratch.0.join("mine");
+        fake::scene(&own.join("aurora"), &[])?;
+        let folders = [PathBuf::from("user-scenes"), scratch.0.join("user-scenes")];
+        let library = Library::scan_with(&own, &folders, &[]).map_err(anyhow::Error::msg)?;
+        let notes: Vec<String> = library.folders.iter().map(Listed::note).collect();
+        assert_eq!(
+            notes,
+            [
+                "Not there yet: the first import from Shadertoy makes it.",
+                "Not found. Is the drive connected?"
+            ],
+            "the default, and one the operator added"
         );
         Ok(())
     }

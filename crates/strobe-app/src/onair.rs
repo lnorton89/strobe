@@ -181,8 +181,8 @@ pub enum Told {
     Once(String),
     /// The scene that is set aside for the rest of the run.
     SetAside(String),
-    /// Several were on the output and it could be any of them.
-    Several(Vec<String>),
+    /// It could be any of several, said with where each was ([`places`]).
+    Several(String),
     /// A scene that was being made ready and not shown.
     MadeReady {
         /// Its name.
@@ -190,6 +190,23 @@ pub enum Told {
         /// It is left out for the rest of the run.
         set_aside: bool,
     },
+}
+
+/// `scenes`, each where it was: on the output, or, for the one that was
+/// `previewed`, in the preview (D1182).
+#[must_use]
+pub fn places(scenes: &[String], previewed: Option<&str>) -> String {
+    let (preview, output): (Vec<&str>, Vec<&str>) = scenes
+        .iter()
+        .map(String::as_str)
+        .partition(|name| Some(*name) == previewed);
+    let output = (!output.is_empty()).then(|| format!("{} on the output", output.join(" and ")));
+    let preview = preview.first().map(|name| format!("{name} in the preview"));
+    [output, preview]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" and ")
 }
 
 /// The operator's sentences after a recovery, in plain words: what happened and
@@ -217,10 +234,9 @@ pub fn recovered_text(told: &Told, seconds: f64, playlist: bool) -> String {
              aside for the rest of this run{passed_over}."
         ),
         Told::Several(scenes) => format!(
-            "The graphics card stopped with {} on the screen, and Strobe recovered in \
-             {seconds:.1} s. It is not clear yet which of them caused it; if it happens again, \
-             the one that did is set aside.",
-            scenes.join(" and ")
+            "The graphics card stopped with {scenes}, and Strobe recovered in {seconds:.1} s. \
+             It is not clear yet which of them caused it; if it happens again, the one that did \
+             is set aside."
         ),
         Told::MadeReady {
             scene,
@@ -298,19 +314,24 @@ mod tests {
             "with no playlist there is no cue"
         );
         let several = recovered_text(
-            &Told::Several(vec!["Seven".to_string(), "Eight".to_string()]),
+            &Told::Several(places(&["Seven".to_string(), "Eight".to_string()], None)),
             0.3,
             true,
         );
         assert!(
-            several.contains("stopped with Seven and Eight on the screen"),
+            several.contains("stopped with Seven and Eight on the output"),
             "a fade: {several}"
+        );
+        assert_eq!(
+            places(&["Seven".to_string(), "Eight".to_string()], Some("Eight")),
+            "Seven on the output and Eight in the preview",
+            "each where it was"
         );
         for told in [
             Told::Nobody,
             Told::Once(scene()),
             Told::SetAside(scene()),
-            Told::Several(vec![scene()]),
+            Told::Several(places(&[scene()], None)),
             Told::MadeReady {
                 scene: scene(),
                 set_aside: true,
