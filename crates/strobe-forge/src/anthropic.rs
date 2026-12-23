@@ -618,6 +618,7 @@ mod tests {
         let limits = stream::Limits {
             idle: std::time::Duration::from_millis(80),
             total: std::time::Duration::from_secs(30),
+            ..stream::LIMITS
         };
         let got = read_stream(&rx, limits, &mut Progress::new("Test"));
         ensure!(

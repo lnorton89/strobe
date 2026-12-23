@@ -2,8 +2,9 @@
 // Module:       strobe_forge::stream
 // Description:  Server-sent events for the three providers' streaming
 //               answers: a reader thread, an idle deadline plus an overall
-//               cap, an SSE parser that survives any chunking, and a
-//               throttled progress line.
+//               cap, byte caps on one event and on the whole stream, an SSE
+//               parser that survives any chunking, and a throttled progress
+//               line.
 //
 // Dependencies: anyhow, serde_json, ureq; crate::http
 // ============================================================================
@@ -29,6 +30,12 @@
 //!
 //! A stalled thread is left to end on its own: the request's body timeout is
 //! the same overall cap, so it cannot outlive the cap by more than a read.
+//!
+//! Time is not the only bound (D1194). Twenty minutes of a fast connection is
+//! gigabytes, so one event may hold [`Limits::event_bytes`] and the stream
+//! [`Limits::bytes`] in all, and the reader thread waits for the consumer once
+//! [`IN_FLIGHT`] chunks are queued: a body with no newline in it, or one that
+//! never ends, is refused by size long before the clock would end it.
 
 use anyhow::{Result, anyhow};
 use serde_json::Value;
@@ -44,13 +51,28 @@ pub(crate) struct Limits {
     pub(crate) idle: Duration,
     /// The whole answer, first byte to last.
     pub(crate) total: Duration,
+    /// The most bytes one event may hold: its unfinished line and the `data:`
+    /// lines collected so far. A stream with no newline, or no blank line,
+    /// would otherwise be kept whole until a deadline.
+    pub(crate) event_bytes: usize,
+    /// The most bytes the body may send in all.
+    pub(crate) bytes: u64,
 }
 
-/// The limits every provider uses.
+/// The limits every provider uses. The byte caps are far above a real answer:
+/// the longest event is OpenAI's closing one, which repeats the whole answer
+/// (well under a megabyte), and a 128,000-token answer sent as a few hundred
+/// bytes of JSON for each token is some tens of megabytes of stream.
 pub(crate) const LIMITS: Limits = Limits {
     idle: Duration::from_secs(5 * 60),
     total: Duration::from_secs(20 * 60),
+    event_bytes: 16 * 1024 * 1024,
+    bytes: 256 * 1024 * 1024,
 };
+
+/// How many chunks (of at most 8 KiB) the reader thread may have queued
+/// before it waits for the consumer.
+const IN_FLIGHT: usize = 64;
 
 /// What the reader thread sends.
 #[derive(Debug)]
@@ -81,28 +103,67 @@ pub(crate) enum Flow {
     Done,
 }
 
+/// An event grew past [`Limits::event_bytes`]: how many bytes it held when
+/// it was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EventTooLong(pub(crate) usize);
+
 /// Splits a byte stream into [`Event`]s, however it was chunked.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct SseParser {
+    /// The bytes of a line whose newline has not arrived. It never holds a
+    /// newline between two calls of [`SseParser::push`].
     pending: Vec<u8>,
     name: Option<String>,
     data: Vec<String>,
+    /// The bytes in `data`.
+    data_bytes: usize,
+    /// The most `pending` and `data` may hold together.
+    most: usize,
 }
 
 impl SseParser {
-    /// Feeds `bytes`; returns the events they completed.
-    pub(crate) fn push(&mut self, bytes: &[u8]) -> Vec<Event> {
-        self.pending.extend_from_slice(bytes);
+    /// A parser whose events may hold `most` bytes each.
+    pub(crate) fn new(most: usize) -> Self {
+        Self {
+            pending: Vec::new(),
+            name: None,
+            data: Vec::new(),
+            data_bytes: 0,
+            most,
+        }
+    }
+
+    /// Feeds `bytes`; returns the events they completed, or says that the
+    /// event being read is larger than any may be.
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<Vec<Event>, EventTooLong> {
         let mut events = Vec::new();
-        while let Some(end) = self.pending.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = self.pending.drain(..=end).collect();
+        let mut rest = bytes;
+        // Only the new bytes are searched: what is pending has no newline.
+        while let Some(end) = rest.iter().position(|&b| b == b'\n') {
+            let (head, tail) = rest.split_at(end + 1);
+            rest = tail;
+            self.pending.extend_from_slice(head);
+            self.within()?;
+            let line = std::mem::take(&mut self.pending);
             let line = String::from_utf8_lossy(&line);
             let line = line.trim_end_matches(['\n', '\r']);
             if let Some(event) = self.line(line) {
                 events.push(event);
             }
         }
-        events
+        self.pending.extend_from_slice(rest);
+        self.within()?;
+        Ok(events)
+    }
+
+    /// Whether the event being read still fits.
+    fn within(&self) -> Result<(), EventTooLong> {
+        let held = self.pending.len().saturating_add(self.data_bytes);
+        if held > self.most {
+            return Err(EventTooLong(held));
+        }
+        Ok(())
     }
 
     /// The body ended: a final event with no blank line after it still
@@ -121,6 +182,7 @@ impl SseParser {
     fn line(&mut self, line: &str) -> Option<Event> {
         if line.is_empty() {
             let name = self.name.take();
+            self.data_bytes = 0;
             if self.data.is_empty() {
                 return None;
             }
@@ -138,7 +200,11 @@ impl SseParser {
         let value = value.strip_prefix(' ').unwrap_or(value);
         match field {
             "event" => self.name = Some(value.to_owned()),
-            "data" => self.data.push(value.to_owned()),
+            "data" => {
+                // The newline that will join it to the next line counts too.
+                self.data_bytes = self.data_bytes.saturating_add(value.len() + 1);
+                self.data.push(value.to_owned());
+            }
             // `id`, `retry` and anything unknown are not used.
             _ => {}
         }
@@ -154,9 +220,18 @@ fn over_cap(who: &str, limits: Limits) -> anyhow::Error {
     )
 }
 
+/// The error for a stream that sent more bytes than any answer may.
+fn too_many_bytes(who: &str, what: &str, got: u64, most: u64) -> anyhow::Error {
+    anyhow!(
+        "the {who} stream sent {what} of more than {most} bytes ({got} so far), which no \
+         answer is, so it was abandoned; {MAYBE_BILLED}"
+    )
+}
+
 /// Reads `rx` until an accumulator says [`Flow::Done`] or the body ends,
-/// giving each event to `on_event`. An idle stall, the overall cap, a failed
-/// read and a reader that vanished are errors naming `who`.
+/// giving each event to `on_event`. An idle stall, the overall cap, an event
+/// or a stream past its byte cap, a failed read and a reader that vanished
+/// are errors naming `who`.
 pub(crate) fn run(
     rx: &Receiver<Msg>,
     who: &str,
@@ -164,7 +239,8 @@ pub(crate) fn run(
     mut on_event: impl FnMut(&Event) -> Result<Flow>,
 ) -> Result<()> {
     let started = Instant::now();
-    let mut parser = SseParser::default();
+    let mut parser = SseParser::new(limits.event_bytes);
+    let mut received: u64 = 0;
     loop {
         let left = limits.total.saturating_sub(started.elapsed());
         if left.is_zero() {
@@ -190,7 +266,14 @@ pub(crate) fn run(
         };
         match msg {
             Msg::Data(bytes) => {
-                for event in parser.push(&bytes) {
+                received = received.saturating_add(bytes.len() as u64);
+                if received > limits.bytes {
+                    return Err(too_many_bytes(who, "a body", received, limits.bytes));
+                }
+                let events = parser.push(&bytes).map_err(|EventTooLong(held)| {
+                    too_many_bytes(who, "one event", held as u64, limits.event_bytes as u64)
+                })?;
+                for event in events {
                     if on_event(&event)? == Flow::Done {
                         return Ok(());
                     }
@@ -368,7 +451,9 @@ fn open_within(
         std::thread::sleep(wait);
     };
     let mut reader = response.into_body().into_reader();
-    let (tx, rx) = mpsc::channel();
+    // Bounded, so a body that arrives faster than it is read waits in the
+    // socket and not in memory.
+    let (tx, rx) = mpsc::sync_channel(IN_FLIGHT);
     std::thread::Builder::new()
         .name("forge-stream".to_owned())
         .spawn(move || {
@@ -550,6 +635,7 @@ mod tests {
         let limits = Limits {
             idle: Duration::from_millis(80),
             total: Duration::from_secs(30),
+            ..LIMITS
         };
         let started = Instant::now();
         let mut seen = 0;
@@ -585,6 +671,7 @@ mod tests {
         let limits = Limits {
             idle: Duration::from_secs(10),
             total: Duration::from_millis(150),
+            ..LIMITS
         };
         let got = run(&rx, "Test", limits, |_| Ok(Flow::Continue));
         drop(rx);
@@ -719,6 +806,7 @@ mod tests {
         let limits = Limits {
             idle: Duration::from_millis(300),
             total: Duration::from_secs(30),
+            ..LIMITS
         };
         let started = Instant::now();
         let got = run(&rx, "Test", limits, |_| Ok(Flow::Continue));
@@ -731,6 +819,130 @@ mod tests {
         ensure!(
             started.elapsed() < Duration::from_secs(2),
             "ended at the idle deadline, not when the server closed"
+        );
+        Ok(())
+    }
+
+    /// A loopback server that answers 200 and then writes `piece` for as
+    /// long as anyone takes it, counting the bytes it got rid of.
+    fn serve_without_end(piece: &'static [u8]) -> Result<(String, Arc<AtomicUsize>)> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}/v1/stream", listener.local_addr()?);
+        let written = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&written);
+        std::thread::spawn(move || {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return;
+            };
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 4096];
+            while request_len(&seen).is_none_or(|len| seen.len() < len) {
+                match socket.read(&mut buf) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => seen.extend_from_slice(&buf[..n]),
+                }
+            }
+            drop(socket.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
+            ));
+            let block = piece.repeat((8192 / piece.len().max(1)).max(1));
+            while socket.write_all(&block).is_ok() {
+                count.fetch_add(block.len(), Ordering::SeqCst);
+            }
+        });
+        Ok((url, written))
+    }
+
+    /// Deadlines far away, so only a byte cap can end a stream in time.
+    const PATIENT: Limits = Limits {
+        idle: Duration::from_secs(60),
+        total: Duration::from_secs(60),
+        event_bytes: 64 * 1024,
+        bytes: 1024 * 1024,
+    };
+
+    #[test]
+    fn a_line_that_never_ends_is_refused_by_its_size_not_by_the_clock() -> Result<()> {
+        let (url, _) = serve_without_end(b"data: no newline, ever ")?;
+        let rx = open("Test", &url, &[], &serde_json::json!({}), no_mapping)?;
+        let started = Instant::now();
+        let got = run(&rx, "Test", PATIENT, |_| Ok(Flow::Continue));
+        let error = got.err().map(|e| e.to_string()).unwrap_or_default();
+        ensure!(
+            error.contains("one event of more than 65536 bytes") && error.contains(MAYBE_BILLED),
+            "the endless line is refused, with its size: {error:?}"
+        );
+        ensure!(
+            started.elapsed() < Duration::from_secs(20),
+            "refused by size, long before a deadline: {:?}",
+            started.elapsed()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_stream_that_never_ends_is_refused_by_its_size_not_by_the_clock() -> Result<()> {
+        // Whole events and keep-alives, so no single event is ever large.
+        let (url, _) = serve_without_end(b": ping\n\ndata: {}\n\n")?;
+        let rx = open("Test", &url, &[], &serde_json::json!({}), no_mapping)?;
+        let started = Instant::now();
+        let mut events = 0_u64;
+        let got = run(&rx, "Test", PATIENT, |_| {
+            events += 1;
+            Ok(Flow::Continue)
+        });
+        let error = got.err().map(|e| e.to_string()).unwrap_or_default();
+        ensure!(
+            error.contains("a body of more than 1048576 bytes") && error.contains(MAYBE_BILLED),
+            "the endless stream is refused, with its size: {error:?}"
+        );
+        ensure!(events > 0, "its events were read until then");
+        ensure!(
+            started.elapsed() < Duration::from_secs(20),
+            "refused by size, long before a deadline: {:?}",
+            started.elapsed()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_event_of_endless_data_lines_is_refused_and_a_large_one_under_the_cap_is_not() -> Result<()>
+    {
+        let mut parser = SseParser::new(1_000);
+        let mut refused = None;
+        for _ in 0..200 {
+            if let Err(error) = parser.push(b"data: ten bytes\n") {
+                refused = Some(error);
+                break;
+            }
+        }
+        ensure!(
+            refused.is_some_and(|EventTooLong(held)| held > 1_000 && held < 1_100),
+            "lines with no blank line between them add up to one event: {refused:?}"
+        );
+        // Each finished event gives the room back.
+        let mut parser = SseParser::new(1_000);
+        let line = format!("data: {}\n\n", "x".repeat(900));
+        for round in 0..50 {
+            let events = parser
+                .push(line.as_bytes())
+                .map_err(|e| anyhow!("round {round}: an event under the cap was refused: {e:?}"))?;
+            ensure!(events.len() == 1, "round {round}: one event: {events:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_body_nobody_reads_waits_in_the_socket_not_in_memory() -> Result<()> {
+        let (url, written) = serve_without_end(b": ping\n\n")?;
+        // The receiver is held and never read.
+        let _rx = open("Test", &url, &[], &serde_json::json!({}), no_mapping)?;
+        std::thread::sleep(Duration::from_millis(1_500));
+        let sent = written.load(Ordering::SeqCst);
+        ensure!(
+            sent < 32 * 1024 * 1024,
+            "the server got rid of {sent} bytes that nobody has read: the reader thread took \
+             them all into memory"
         );
         Ok(())
     }
@@ -854,6 +1066,7 @@ mod tests {
         let limits = Limits {
             idle: Duration::from_millis(300),
             total: Duration::from_secs(5),
+            ..LIMITS
         };
         for (what, then) in cases {
             let (url, count) = count_requests(then)?;

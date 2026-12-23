@@ -1,3 +1,4 @@
+import { constants, deflateRawSync, inflateRawSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import {
   SHARE_IMAGE_BYTES,
@@ -117,6 +118,28 @@ describe("pictures", () => {
   });
 });
 
+/**
+ * `length` zero bytes as one raw deflate stream, without deflating them all:
+ * one mebibyte is deflated and ended on a byte boundary with the stream left
+ * open (a sync flush), that piece is repeated, and an empty final block
+ * closes it. Inflating it is the whole cost the reader under test pays;
+ * building the bomb is no longer most of the test's time, which once ran
+ * past vitest's five seconds on a busy machine.
+ */
+function zerosDeflated(length: number): Uint8Array {
+  const PIECE = 1024 * 1024;
+  const open = { finishFlush: constants.Z_SYNC_FLUSH };
+  const whole = deflateRawSync(new Uint8Array(PIECE), open);
+  const rest = deflateRawSync(new Uint8Array(length % PIECE), open);
+  const close = deflateRawSync(new Uint8Array(0));
+  const count = Math.floor(length / PIECE);
+  const out = new Uint8Array(count * whole.length + rest.length + close.length);
+  for (let i = 0; i < count; i += 1) out.set(whole, i * whole.length);
+  out.set(rest, count * whole.length);
+  out.set(close, count * whole.length + rest.length);
+  return out;
+}
+
 describe("the .synScene zip", () => {
   it("keeps every file, preset and picture, whatever their size", async () => {
     const zip = writeZip(SCENE);
@@ -132,11 +155,17 @@ describe("the .synScene zip", () => {
     expect(back).toEqual(plain);
   });
 
-  /** A one-entry zip (deflated) whose directory is built by hand. */
-  async function zipOf(names: string[], data: Uint8Array): Promise<ArrayBuffer> {
-    const packed = new Uint8Array(
-      await new Response(new Blob([data as BlobPart]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer(),
-    );
+  /**
+   * A one-entry zip (deflated) whose directory is built by hand. `packed` is
+   * the entry already deflated, for one too large to deflate here.
+   */
+  async function zipOf(names: string[], data: Uint8Array | { length: number; packed: Uint8Array }): Promise<ArrayBuffer> {
+    const packed =
+      data instanceof Uint8Array
+        ? new Uint8Array(
+            await new Response(new Blob([data as BlobPart]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer(),
+          )
+        : data.packed;
     const local: Uint8Array[] = [];
     const central: Uint8Array[] = [];
     let offset = 0;
@@ -185,8 +214,20 @@ describe("the .synScene zip", () => {
 
   it("refuses a zip that unpacks to far more than its size (a deflate bomb)", async () => {
     // 40 MiB of zeros deflates to about 40 KiB, under the compressed-size skip.
-    const bomb = await zipOf(["main.glsl"], new Uint8Array(MAX_ZIP_BYTES + 8 * 1024 * 1024));
-    await expect(readZip(bomb)).rejects.toThrow(/too much data/);
+    const length = MAX_ZIP_BYTES + 8 * 1024 * 1024;
+    const packed = zerosDeflated(length);
+    expect(packed.length, "small enough to be read at all").toBeLessThan(64 * 1024);
+    await expect(readZip(await zipOf(["main.glsl"], { length, packed }))).rejects.toThrow(/too much data/);
+    // The reader inflates all of MAX_ZIP_BYTES before it can refuse, through
+    // some two thousand stream reads: a second alone, several on a machine
+    // busy with other work, so this test has its own allowance.
+  }, 30_000);
+
+  it("builds its bomb as a stream that inflates to the length it says", () => {
+    const length = 2 * 1024 * 1024 + 4321;
+    const back = inflateRawSync(zerosDeflated(length));
+    expect(back.length, "every byte is there").toBe(length);
+    expect(back.every((byte) => byte === 0), "and is zero").toBe(true);
   });
 
   it("refuses a zip that lists too many entries", async () => {
@@ -227,17 +268,16 @@ describe("overtaken work", () => {
 describe("a share link is bounded like an upload (W-05)", () => {
   const MAIN = "vec4 renderMain() { return vec4(1.0); }";
 
-  /** A fragment carrying `bytes` raw bytes deflated: a few hundred bytes for zeros. */
-  async function fragmentOf(bytes: Uint8Array): Promise<string> {
-    const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new CompressionStream("deflate-raw"));
-    const packed = new Uint8Array(await new Response(stream).arrayBuffer());
+  /** A fragment carrying `length` zero bytes deflated: far smaller than they are. */
+  function fragmentOf(length: number): string {
+    const packed = zerosDeflated(length);
     let text = "";
     for (const byte of packed) text += String.fromCharCode(byte);
     return `#s=${btoa(text).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")}`;
   }
 
   it("refuses a fragment of 100 MB of zeros, and quickly", async () => {
-    const bomb = await fragmentOf(new Uint8Array(100 * 1024 * 1024));
+    const bomb = fragmentOf(100 * 1024 * 1024);
     expect(bomb.length, "the link itself is small").toBeLessThan(200_000);
     const started = performance.now();
     await expect(decodeShare(bomb), "the bomb is refused").rejects.toThrow(/too much data/);

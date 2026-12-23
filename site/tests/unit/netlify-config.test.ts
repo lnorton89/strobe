@@ -55,6 +55,40 @@ describe("netlify.toml", () => {
     expect(rule).toMatch(/X-Frame-Options/);
   });
 
+  it("sends what public/_headers sends, path for path, so no host is the weaker one", () => {
+    // netlify.toml: `for = "<path>"`, then `Name = "value"` lines.
+    const netlify = new Map<string, Record<string, string>>();
+    for (const rule of CONFIG.replaceAll("\r\n", "\n").split("[[headers]]").slice(1)) {
+      const forPath = /for\s*=\s*"([^"]+)"/.exec(rule)?.[1] ?? "";
+      const values = rule.split("[headers.values]")[1] ?? "";
+      netlify.set(
+        forPath,
+        Object.fromEntries(
+          [...values.matchAll(/^\s*([A-Za-z-]+)\s*=\s*"([^"]*)"\s*$/gm)].map((m) => [m[1] ?? "", m[2] ?? ""]),
+        ),
+      );
+    }
+    // _headers: a path at the line's start, then indented `Name: value` lines.
+    const cloudflare = new Map<string, Record<string, string>>();
+    const file = readFileSync(path.join(process.cwd(), "public", "_headers"), "utf8").replaceAll("\r\n", "\n");
+    let current: Record<string, string> | undefined;
+    for (const line of file.split("\n")) {
+      if (line.startsWith("/")) {
+        current = {};
+        cloudflare.set(line.trim(), current);
+      } else if (/^\s+\S/.test(line) && current) {
+        const colon = line.indexOf(":");
+        current[line.slice(0, colon).trim()] = line.slice(colon + 1).trim();
+      }
+    }
+    expect(cloudflare.size, "the file was read").toBeGreaterThanOrEqual(3);
+    expect(Object.fromEntries(netlify), "the same rules on both hosts").toEqual(Object.fromEntries(cloudflare));
+    expect(
+      netlify.get("/generated/script-worker.js")?.["Content-Security-Policy"],
+      "a scene's script may connect to nothing on either host",
+    ).toContain("connect-src 'none'");
+  });
+
   it("caches fingerprinted build assets immutably", () => {
     const rule = headerValues("/_next/static/*");
     expect(rule).toMatch(/immutable/);

@@ -124,10 +124,14 @@ once reached; the scene that stands is still written (D937).
    compile log, up to three repairs a round. A scene that compiles is
    checked; the report and the sheet go back with the skill's critique step
    for `--rounds` rounds. A revision that fails a hard gate does not replace
-   a scene that passed, and the model is told so.
+   a scene that passed, and the model is told so. A sheet that cannot be
+   read or decoded is left out of the critique, with a line in the log; the
+   report still goes (D1194).
 5. Every round is written to `<out>/rounds/<n>/` with its check in
    `check/`; the scene that stands is written to `<out>/` with
-   `forge-log.md`.
+   `forge-log.md`. Each of the two files is written beside its place and
+   moved into it, so a stopped run or a full disk leaves the scene that was
+   there, never part of one (D1194).
 
 `--provider` picks who answers (D600): `anthropic` (the default, the Messages
 API), `openai` (Chat Completions, default model `gpt-5`) or `google`
@@ -140,6 +144,9 @@ fallback (`fallbacks: "default"`) so a classifier's false positive is rerun
 rather than ending the run. Every provider streams its answer as
 server-sent events (D864, `src/stream.rs`): a reader thread feeds the loop,
 which gives up after 5 minutes without a byte (idle) or 20 minutes in all,
+refuses one event of more than 16 MiB or a stream of more than 256 MiB (far
+above any answer; the reader thread also waits for the loop once 64 chunks
+are queued, so a body is never kept in memory unread, D1194),
 names a refusal or a mid-stream error, refuses a stream that ends without its
 end marker, and prints progress to stderr every five seconds. Replies are
 replayed unchanged, so the conversation stays append-only. The `Author` trait is the provider-neutral
@@ -148,7 +155,9 @@ boundary (`docs/LLM_SHADER_CREATION.md`).
 **Privacy.** `make` sends the picture, the skill's text and every rendered
 sheet to the provider, with your own key from the provider's variable; it
 refuses to start when it is unset. The key is sent only as a
-request header and is never logged or written. Photos of other people's
+request header and is never logged or written: the HTTP client's `trace`
+lines, which print a request as it was sent, are refused by the log filter
+whatever `STROBE_LOG` asks (D1197). Photos of other people's
 art stay private: write the output under `user-scenes/` (D526, D532).
 `check` sends nothing anywhere.
 
