@@ -1264,19 +1264,9 @@ impl Preparing {
 
     /// The suspect's name when it differs from what the session context
     /// last got, so the context is written when it changes and not every
-    /// frame: `Some(None)` clears it. With no suspect it is `previewed`, a scene
-    /// the preview has only begun to draw: a loop that freezes then stands on
-    /// it sooner than on the scene playing (D1182).
-    pub fn publish(
-        &mut self,
-        frame: u64,
-        now: Instant,
-        previewed: Option<&str>,
-    ) -> Option<Option<String>> {
-        let current = self
-            .suspect(frame, now)
-            .map(|(_, scene)| scene)
-            .or(previewed);
+    /// frame: `Some(None)` clears it.
+    pub fn publish(&mut self, frame: u64, now: Instant) -> Option<Option<String>> {
+        let current = self.suspect(frame, now).map(|(_, scene)| scene);
         if current == self.published.as_deref() {
             return None;
         }
@@ -2239,41 +2229,21 @@ mod tests {
     }
 
     #[test]
-    fn a_freeze_while_a_preview_is_new_names_it_and_not_the_live_scene() {
-        let base = Instant::now();
-        let mut preparing = Preparing::default();
-        assert_eq!(
-            preparing.publish(0, base, Some("previewed")),
-            Some(Some("previewed".to_string())),
-            "what the watchdog's restart will skip"
-        );
-        assert_eq!(preparing.publish(1, base, Some("previewed")), None, "once");
-        preparing.begin(Job::Load, "loading");
-        assert_eq!(
-            preparing.publish(2, base, Some("previewed")),
-            Some(Some("loading".to_string())),
-            "a scene being prepared comes first"
-        );
-        preparing.clear();
-        assert_eq!(preparing.publish(3, base, None), Some(None), "neither");
-    }
-
-    #[test]
     fn the_context_fact_is_written_on_change_only() {
         let base = Instant::now();
         let mut preparing = Preparing::default();
-        assert_eq!(preparing.publish(0, base, None), None, "nothing, nothing");
+        assert_eq!(preparing.publish(0, base), None, "nothing, nothing");
         preparing.begin(Job::Prerender, "glow");
         assert_eq!(
-            preparing.publish(0, base, None),
+            preparing.publish(0, base),
             Some(Some("glow".to_string())),
             "set"
         );
-        assert_eq!(preparing.publish(1, base, None), None, "unchanged");
+        assert_eq!(preparing.publish(1, base), None, "unchanged");
         preparing.end(Job::Prerender, "glow", 1, base);
-        assert_eq!(preparing.publish(2, base, None), None, "still in flight");
+        assert_eq!(preparing.publish(2, base), None, "still in flight");
         assert_eq!(
-            preparing.publish(1 + IN_FLIGHT_FRAMES + 1, base, None),
+            preparing.publish(1 + IN_FLIGHT_FRAMES + 1, base),
             Some(None),
             "cleared once the work is surely done"
         );
