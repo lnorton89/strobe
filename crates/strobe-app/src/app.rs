@@ -531,9 +531,9 @@ struct Stack {
     /// Scenes no longer wanted whose programs the driver may still be at, and
     /// until when they are kept (D1178).
     resting: Vec<(Session, Instant)>,
-    /// Loads and previews given up while the driver was at their programs, and
-    /// until when they are kept at least (D1183).
-    given_up: Vec<(session::PendingSession, Instant)>,
+    /// Loads and previews given up while the driver was at their programs
+    /// (D1183).
+    given_up: Vec<GivenUp>,
     /// Pictures the GPU is copying for the library (D1177). They own GL
     /// objects, so they sit before the context.
     shots: Vec<snapshot::Shot>,
@@ -977,6 +977,14 @@ struct PreviewLoading {
     /// Its folder's stamp, taken before it was read.
     stamp: Option<Stamp>,
     pending: session::PendingSession,
+}
+
+/// A scene given up while it was being built (D1183).
+struct GivenUp {
+    pending: session::PendingSession,
+    /// When it may go: [`prerender::SETTLE`] after its last program was taken
+    /// from the driver, `None` until that has happened.
+    until: Option<Instant>,
 }
 
 /// A scene being built for its thumbnail (G-15).
@@ -5238,13 +5246,16 @@ impl Running {
     /// Lets go of a scene somebody no longer wants while it is being built. On
     /// ANGLE deleting a program the driver is still at waits for it, and the
     /// show with it: 0.8 s for each scene passed over on the way to the one
-    /// wanted. There it is kept until the driver is done (D1183).
+    /// wanted. There it is kept until the driver is done, which it is no sooner
+    /// than some time after its programs are taken: deleting four that were
+    /// linked and never taken held the T480 for 300 ms (D1183).
     fn give_up_building(&mut self, pending: session::PendingSession) {
         let gl = self.stack.gfx.gl();
-        if gl.first_draw() == FirstDraw::Settles && self.picture_is_live() && !pending.ready(gl) {
-            self.stack
-                .given_up
-                .push((pending, Instant::now() + prerender::SETTLE));
+        if gl.first_draw() == FirstDraw::Settles && self.picture_is_live() && pending.made_new() {
+            self.stack.given_up.push(GivenUp {
+                pending,
+                until: None,
+            });
         }
     }
 
@@ -8349,25 +8360,49 @@ impl Running {
         }
     }
 
-    /// Lets one scene a turn go that has rested, or that nobody's picture
-    /// waits for any more.
-    fn end_rest(&mut self, now: Instant) {
+    /// One step of letting go of the scenes that were given up: a program
+    /// taken from the driver, or a scene deleted that has rested since its last
+    /// was. Says whether it did anything.
+    fn step_given_up(&mut self, now: Instant) -> bool {
+        if !self.make_current(Surface::Output) {
+            return false;
+        }
         let gl = self.stack.gfx.gl();
-        if let Some(at) = self
-            .stack
-            .given_up
-            .iter()
-            .position(|(one, until)| *until <= now && one.ready(gl))
-            && self.make_current(Surface::Output)
-        {
+        let rested = |one: &GivenUp| one.until.is_some_and(|until| until <= now);
+        if let Some(at) = self.stack.given_up.iter().position(rested) {
             let began = Instant::now();
-            let (pending, _) = self.stack.given_up.remove(at);
+            let GivenUp { pending, .. } = self.stack.given_up.remove(at);
             let name = pending.name().to_string();
             drop(pending);
             log::debug!(
                 "{name}: given up, and let go of now that the driver is done, in {:.1} ms (D1183)",
                 began.elapsed().as_secs_f64() * 1000.0
             );
+            return true;
+        }
+        let Some(one) = self
+            .stack
+            .given_up
+            .iter_mut()
+            .find(|one| one.until.is_none() && one.pending.ready(gl))
+        else {
+            return false;
+        };
+        // One that turns out not to link has nothing more to wait for than the
+        // others.
+        let taken = one
+            .pending
+            .take_programs(gl, self.stack.gfx.caps(), Duration::ZERO);
+        if !matches!(taken, Ok(None)) {
+            one.until = now.checked_add(prerender::SETTLE);
+        }
+        true
+    }
+
+    /// Lets one scene a turn go that has rested, or that nobody's picture
+    /// waits for any more.
+    fn end_rest(&mut self, now: Instant) {
+        if !self.stack.given_up.is_empty() && self.step_given_up(now) {
             return;
         }
         let live = self.picture_is_live();
