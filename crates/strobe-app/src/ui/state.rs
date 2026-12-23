@@ -651,6 +651,9 @@ pub struct UiState {
     /// The preference keys this build did not know, written back as read
     /// (D780).
     unknown_prefs: toml::Table,
+    /// Panes in the file that this build does not have, written back as
+    /// they were (D1203).
+    unknown_panes: std::collections::BTreeMap<String, crate::prefs::PanePref>,
     /// The format version the file read at start-up had. A newer Strobe's is
     /// written back as it was, so that Strobe does not migrate its own
     /// settings a second time after a rollback (D1185).
@@ -783,6 +786,12 @@ impl UiState {
             },
             remote: prefs.remote.clone(),
             unknown_prefs: prefs.unknown.clone(),
+            unknown_panes: prefs
+                .panes
+                .iter()
+                .filter(|(key, _)| Pane::from_key(key).is_none())
+                .map(|(key, pane)| (key.clone(), pane.clone()))
+                .collect(),
             prefs_version: prefs.version,
             layout_name: String::new(),
             settings: super::settings::SettingsUi::default(),
@@ -874,6 +883,12 @@ impl UiState {
         prefs.audio.clone_from(&self.audio);
         prefs.remote.clone_from(&self.remote);
         prefs.unknown.clone_from(&self.unknown_prefs);
+        for (key, pane) in &self.unknown_panes {
+            prefs
+                .panes
+                .entry(key.clone())
+                .or_insert_with(|| pane.clone());
+        }
         // `from_parts` stamps this build's version; a newer file keeps its own.
         prefs.version = prefs.version.max(self.prefs_version);
         prefs
@@ -1772,7 +1787,7 @@ mod tests {
         // What a later Strobe left before the operator went back to this one.
         std::fs::write(
             &file,
-            "version = 9\ntheme = \"graphite\"\nhologram = 3\n[fades]\nmanual = \"crossfade\"\n",
+            "version = 9\ntheme = \"graphite\"\nhologram = 3\n[fades]\nmanual = \"crossfade\"\n[panes.holodeck]\nopen = true\nwidth = 321.0\n",
         )?;
         let mut state = UiState::load_from(file.clone());
         let start = Instant::now();
@@ -1796,6 +1811,16 @@ mod tests {
         assert!(
             written.contains("crossfade"),
             "and the settings it does know: {written}"
+        );
+        let holodeck = table
+            .get("panes")
+            .and_then(|panes| panes.get("holodeck"))
+            .and_then(|pane| pane.get("width"))
+            .and_then(toml::Value::as_float);
+        assert_eq!(
+            holodeck,
+            Some(321.0),
+            "and a pane this build does not have: {written}"
         );
         Ok(())
     }
