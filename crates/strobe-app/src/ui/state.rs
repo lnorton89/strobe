@@ -525,6 +525,9 @@ pub struct UiState {
     pub custom_title_bar: bool,
     /// A hand load over a playlist asks first (U-16, D968).
     pub hand_load_asks: bool,
+    /// The older version's folder last offered for copying and not taken
+    /// (D1202).
+    pub carry_over_offered: String,
     /// The diagnostics console shows only warnings and errors. Not saved:
     /// an operator who left it on would miss the info lines next time.
     pub console_problems_only: bool,
@@ -741,6 +744,7 @@ impl UiState {
             collapsed_groups: prefs.collapsed_groups.clone(),
             custom_title_bar: prefs.custom_title_bar,
             hand_load_asks: prefs.hand_load_asks,
+            carry_over_offered: prefs.carry_over_offered.clone(),
             console_problems_only: false,
             swallowed_key: None,
             swallowed_for: None,
@@ -845,6 +849,9 @@ impl UiState {
             blackout_seconds: self.blackout_seconds,
         };
         prefs.hand_load_asks = self.hand_load_asks;
+        prefs
+            .carry_over_offered
+            .clone_from(&self.carry_over_offered);
         prefs.layouts.clone_from(&self.layouts);
         prefs.scene_folders = crate::prefs::SceneFoldersPref {
             folders: self.scene_folders.folders.clone(),
@@ -1086,6 +1093,7 @@ impl UiState {
         self.theme_id.hash(&mut hasher);
         self.custom_title_bar.hash(&mut hasher);
         self.hand_load_asks.hash(&mut hasher);
+        self.carry_over_offered.hash(&mut hasher);
         self.reduced_motion.hash(&mut hasher);
         self.density.key().hash(&mut hasher);
         self.interface_size.hash(&mut hasher);

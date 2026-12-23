@@ -111,6 +111,10 @@ pub enum Action {
     /// reads) into the person's own library under a free name, then rescan
     /// and select the copy, or carry on playing from it (D271).
     CopyToLibrary(std::path::PathBuf),
+    /// Copy the operator's own scenes and presets from the older version's
+    /// folder found beside this one (D1202). Copies only; nothing there
+    /// changes and nothing here is replaced.
+    CarryOver,
     /// List Synesthesia's scenes in the library where it is installed, or
     /// not (D271). Applied at once and saved.
     SetShowSynesthesia(bool),

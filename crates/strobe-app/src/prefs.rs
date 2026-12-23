@@ -140,6 +140,10 @@ pub struct Prefs {
     /// playlist is loaded asks first (U-16, D968). Off is the old
     /// behaviour: it loads at once and unloads the playlist.
     pub hand_load_asks: bool,
+    /// The older version's folder whose scenes and presets the operator was
+    /// last offered and did not take (D1202); it is not offered again.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub carry_over_offered: String,
     /// Panes by [`Pane::key`].
     pub panes: BTreeMap<String, PanePref>,
     /// Open panes, oldest first, by [`Pane::key`].
@@ -619,6 +623,7 @@ impl Prefs {
             density: crate::ui::theme::Density::default().key().to_string(),
             interface_size: DEFAULT_INTERFACE_SIZE,
             hand_load_asks: true,
+            carry_over_offered: String::new(),
             panes: layout.panes,
             order: layout.order,
             browser,

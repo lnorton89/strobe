@@ -60,6 +60,17 @@ kept in different places:
     copy of that scene; keep yours by copying its folder into `user-scenes`
     under another name.
 
+  **Strobe offers to do this.** When a new version starts from its
+  unzipped folder, has no `user-scenes` of its own yet, and finds an older
+  version's folder beside it with your scenes or presets in it, it shows
+  one notice with a **Copy them here** button. It copies and never moves:
+  the old folder is left exactly as it was, a file that already exists in
+  the new folder is never replaced, and links to other folders are not
+  followed. The notice then says how many files were copied and how many
+  were left alone. *Dismiss* is a no, and that folder is not offered again.
+  It does not copy a shipped scene you edited, because it cannot tell your
+  edit from a change the update made: do that one by hand.
+
   Until they are copied, those scenes and presets are missing from the
   library, a playlist's cues on them say the scene was not found, and a fav
   slot recalls its scene without its preset. Nothing is deleted: it is all
