@@ -72,7 +72,7 @@ v0.7.0 was tagged but never published: its last test found a fault. Its changes 
 - the log says when the GPU was late with NDI pictures and when reopening a sender held a frame up (D1209) ([`a117c5d`](https://github.com/lnorton89/strobe/commit/a117c5db1d85f33c5333c74aecfc10b61a29f4d3))
 - a scene's #include opens again on a RAM disk or network drive that cannot resolve a path (D1208) ([`266d9b6`](https://github.com/lnorton89/strobe/commit/266d9b6f65f50f276e7f2010b873fd6ba39a6301))
 - importing a Shadertoy shader again never takes or replaces a scene you named yourself; it is imported beside it (D1207) ([`33b5b53`](https://github.com/lnorton89/strobe/commit/33b5b53dd390515b53762ac7e4b4ea1f6e36dc65))
-- a blackout reaches Spout and NDI whatever fails, and a show ended by hand stays ended after an edit (D1179, D1180) ([`2048a30`](https://github.com/lnorton89/strobe/commit/2048a30d455571e7720204cfff449fac03567e5c))
+- a blackout reaches Spout and NDI whatever fails, and a show ended by hand stays ended after an edit (D1179, D1180) (#424) ([`2048a30`](https://github.com/lnorton89/strobe/commit/2048a30d455571e7720204cfff449fac03567e5c))
 - closing a playlist that compiles no longer stops the show on ANGLE, work behind a feed or a headset leaves the show its GPU time, and a scene being loaded when the graphics card stops is asked for again (G-15, R-07, D1205) ([`dadab17`](https://github.com/lnorton89/strobe/commit/dadab17c55b419fc38daa7c241827050c176748a))
 - a scene that hangs in the preview no longer blacks out the show, a playlist never waits for a half-made thumbnail, and changing your mind about a scene no longer stops the output (R-07, G-15, D1182 to D1184) (#423) ([`67b4886`](https://github.com/lnorton89/strobe/commit/67b4886bdd1173ed5762b63c45a4786132c650c8))
 - Alt+F4 and the taskbar's Close ask before unsaved Editor files or playlist edits are lost (R-20, D1204) ([`ce563c1`](https://github.com/lnorton89/strobe/commit/ce563c1a5d5d649de7cbc8cbcdb621d94463d471))
@@ -80,7 +80,7 @@ v0.7.0 was tagged but never published: its last test found a fault. Its changes 
 - a save that was killed half way no longer leaves a temporary file beside ui.toml for good (D1203) ([`55e244b`](https://github.com/lnorton89/strobe/commit/55e244b90c6e23f1542f1c125514969ca0709a54))
 - a settings file saved as UTF-16 is read, and one in another encoding says to save it as UTF-8 (D1203) ([`75a1f8e`](https://github.com/lnorton89/strobe/commit/75a1f8e8dbbc2d181194979e5025a832af63d85d))
 - the audio input chosen in Settings is opened again at the next start, where every start went back to the default input (D1203) ([`28ce4a8`](https://github.com/lnorton89/strobe/commit/28ce4a8231680cc96d1287a9e6be3175efd8cd1d))
-- no log setting can write an API key, cross-site posts to the site's Worker are refused, and seven smaller findings of the release review (D1194, D1197, D1198) ([`59131db`](https://github.com/lnorton89/strobe/commit/59131db08b6b87638337b557b018361f06c6c087))
+- no log setting can write an API key, cross-site posts to the site's Worker are refused, and seven smaller findings of the release review (D1194, D1197, D1198) (#425) ([`59131db`](https://github.com/lnorton89/strobe/commit/59131db08b6b87638337b557b018361f06c6c087))
 - OSC feedback to a host name goes out over IPv4, and a name that was not found is looked up again every 30 s (D1200) ([`9511ae9`](https://github.com/lnorton89/strobe/commit/9511ae96b21dbacd865ef133e716b070497775e1))
 - an audio device that fails as soon as it opens is said to, and no longer reads as live with nothing heard (D1201) ([`59af121`](https://github.com/lnorton89/strobe/commit/59af12122031576bad7e7f70f72976d5698d7ba7))
 - the audio delay is as long as set on a playlist, a tapped tempo no longer ends a cue that waits for a new song, and a lost input is named in its report (D1201) ([`20212ac`](https://github.com/lnorton89/strobe/commit/20212acd0437ea54658d8c98b8299e6580b69b10))
@@ -271,6 +271,7 @@ v0.7.0 was tagged but never published: its last test found a fault. Its changes 
 
 ### Internal
 
+- the release notes count pull requests merged with a merge commit, each number once ([`d9b451e`](https://github.com/lnorton89/strobe/commit/d9b451ef25202ec5678b053215f65360959af1e5))
 - version 0.7.1 ([`9cb24b7`](https://github.com/lnorton89/strobe/commit/9cb24b7ba2b93df07e9982d806f01213cd814f5c))
 - a version that was tagged and never published is taken in by the next one's changelog and notes (D1217) ([`b52ce45`](https://github.com/lnorton89/strobe/commit/b52ce45bbca89b21bdc7fa5c8c9facdde1f4f2a5))
 - the release notes' cover counts people and leaves bots out ([`d9432b3`](https://github.com/lnorton89/strobe/commit/d9432b36302fde12697c42708f9f543e62d15853))
