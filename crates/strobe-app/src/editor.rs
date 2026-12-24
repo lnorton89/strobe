@@ -447,13 +447,15 @@ fn component(text: &str) -> String {
 pub fn backup(root: &Path, scene: &Path, file: &str, text: &str) -> io::Result<()> {
     let dir = backup_dir(root, scene, file);
     std::fs::create_dir_all(&dir)?;
-    let mut stamp = std::time::SystemTime::now()
+    let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    // Two in one millisecond are two backups, in the order they were made.
-    while dir.join(format!("{stamp:015}")).exists() {
-        stamp += 1;
-    }
+    // Always after the newest: two in one millisecond, or a clock that was
+    // set back, would otherwise make this one look older than it is.
+    let newest = backups_in(&dir)
+        .last()
+        .and_then(|path| path.file_name()?.to_str()?.parse::<u128>().ok());
+    let stamp = newest.map_or(now, |newest| now.max(newest.saturating_add(1)));
     std::fs::write(dir.join(format!("{stamp:015}")), text)?;
     let mut all = backups_in(&dir);
     while all.len() > KEEP_BACKUPS {
@@ -1023,6 +1025,23 @@ mod tests {
             std::fs::read_to_string(scene.join("main.glsl"))?,
             "on disk",
             "the scene is as it was"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_backup_made_after_the_clock_was_set_back_is_still_the_newest() -> Result<()> {
+        let scratch = Scratch::new("clock")?;
+        let scene = Path::new("library/demo");
+        let dir = backup_dir(&scratch.0, scene, "main.glsl");
+        std::fs::create_dir_all(&dir)?;
+        // Made in the year 2096, as the clock said.
+        std::fs::write(dir.join(format!("{:015}", 4_000_000_000_000_u64)), "before")?;
+        backup(&scratch.0, scene, "main.glsl", "after")?;
+        assert_eq!(
+            latest_backup(&scratch.0, scene, "main.glsl").as_deref(),
+            Some("after"),
+            "the one made last"
         );
         Ok(())
     }
