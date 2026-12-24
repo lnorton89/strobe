@@ -17,7 +17,8 @@
 //! bench does), and keeps the mean and the 95th percentile:
 //!
 //! 1. The live scene alone.
-//! 2. The live scene, the staged scene and one compositor draw at `--mix`.
+//! 2. The live scene, the staged scene and one compositor draw at `--mix`,
+//!    once for the crossfade and once for each layer (D1325).
 //!
 //! The difference is what moving the fader costs a frame.
 
@@ -27,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use strobe_gfx::gl::Gl;
 use strobe_gfx::{
-    AudioTextures, Blend, Caps, Compositor, FrameInputs, Mouse, Options, ScenePlayer,
+    AudioTextures, Blend, Caps, Compositor, FrameInputs, Layer, Mouse, Options, ScenePlayer,
 };
 use strobe_scene::SceneFolder;
 use strobe_scene::audio::SCALARS;
@@ -114,7 +115,15 @@ pub(crate) struct Params<'a> {
     pub options: Options,
 }
 
-/// Runs the two rows and returns the report, and whether no GL error was
+/// What a row draws on top of the live scene.
+#[derive(Clone, Copy)]
+enum Row {
+    Alone,
+    Crossfade,
+    Layer(Layer),
+}
+
+/// Runs the rows and returns the report, and whether no GL error was
 /// raised.
 pub(crate) fn run(
     gl: &Gl,
@@ -133,17 +142,25 @@ pub(crate) fn run(
     gl.clear_errors();
     let mut live = load(gl, caps, &find(library, live_name)?, size, options)?;
     let mut staged = load(gl, caps, &find(library, staged_name)?, size, options)?;
-    let mixer = Compositor::new(gl, caps, size).map_err(|e| anyhow!("the compositor: {e}"))?;
+    let mut mixer = Compositor::new(gl, caps, size).map_err(|e| anyhow!("the compositor: {e}"))?;
+    mixer
+        .prepare_layers()
+        .map_err(|e| anyhow!("the layers: {e}"))?;
     let mut audio = vec![0.0; SCALARS.len()];
     let mut spectrum = vec![[0.0_f32; 4]; SPECTRUM_TEXELS];
     let mut trail = vec![[0.0_f32; 4]; TRAIL_TEXELS];
     let dt = 1.0 / 60.0;
 
     let mut rows = Vec::new();
-    for (label, with_staged) in [
-        ("Live scene alone", false),
-        ("Live + staged + compositor mix", true),
+    for (label, row) in [
+        ("Live scene alone", Row::Alone),
+        ("Live + staged + compositor mix", Row::Crossfade),
+        ("The same, Screen", Row::Layer(Layer::Screen)),
+        ("The same, Add", Row::Layer(Layer::Add)),
+        ("The same, Multiply", Row::Layer(Layer::Multiply)),
+        ("The same, Mask", Row::Layer(Layer::Mask)),
     ] {
+        let with_staged = !matches!(row, Row::Alone);
         let mut times = Vec::with_capacity(FRAMES);
         for frame in 0..(WARMUP + FRAMES) {
             let time = 2.0 + frame as f32 * dt;
@@ -171,13 +188,11 @@ pub(crate) fn run(
                     transitions: &scene.transitions,
                 });
             }
-            if with_staged {
-                mixer.render(
-                    live.player.output_texture(),
-                    staged.player.output_texture(),
-                    Blend::Crossfade,
-                    mix,
-                );
+            let (from, to) = (live.player.output_texture(), staged.player.output_texture());
+            match row {
+                Row::Alone => {}
+                Row::Crossfade => mixer.render(from, to, Blend::Crossfade, mix),
+                Row::Layer(layer) => mixer.render_layer(from, to, layer, mix, [1.0, 0.0]),
             }
             gl.finish();
             if frame >= WARMUP {
@@ -201,7 +216,7 @@ pub(crate) fn run(
     for (label, (mean, p95)) in &rows {
         writeln!(report, "| {label} | {mean:.3} | {p95:.3} |")?;
     }
-    if let [(_, (alone, _)), (_, (both, _))] = rows.as_slice() {
+    if let [(_, (alone, _)), (_, (both, _)), ..] = rows.as_slice() {
         writeln!(
             report,
             "\nThe deck adds {:.3} ms a frame ({:.2}x the live scene alone).",

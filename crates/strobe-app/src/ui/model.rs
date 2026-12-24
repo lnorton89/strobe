@@ -59,6 +59,10 @@ pub enum Action {
     /// Move the staged deck's fader: how much of the staged scene the output
     /// shows, 0 to 1 (U-32, D974).
     DeckMix(f32),
+    /// Lay the staged scene over the live one in this mode (D1325).
+    DeckMode(crate::deck::DeckMode),
+    /// The mode a mapped controller picked, by its place or a step.
+    DeckModePick(strobe_io::Pick),
     /// Take the staged scene: mix it in over the manual change length and
     /// make it the live scene (U-32).
     DeckTake,
@@ -588,8 +592,12 @@ pub struct StagedControls<'a> {
 pub struct DeckPanel {
     /// How much of the staged scene the output shows, 0 to 1.
     pub mix: f32,
+    /// How it is laid over the live scene.
+    pub mode: crate::deck::DeckMode,
     /// A Take is running the fader.
     pub taking: bool,
+    /// The staged scene alone is held over a playlist (D977).
+    pub held: bool,
     /// The controls pane is pointed at the staged scene (U-34).
     pub controls_staged: bool,
     /// The fader can mix: a scene is live and nothing else is changing it.
@@ -605,7 +613,9 @@ impl Default for DeckPanel {
     fn default() -> Self {
         Self {
             mix: 0.0,
+            mode: crate::deck::DeckMode::Mix,
             taking: false,
+            held: false,
             controls_staged: false,
             can_mix: false,
             playlist: false,
@@ -820,6 +830,8 @@ pub enum AddKind {
     Macro,
     /// The staged deck's fader (U-32).
     Deck,
+    /// The staged deck's blend mode (D1327).
+    DeckMode,
 }
 
 /// The MAP pane's "add" form.
@@ -1235,6 +1247,7 @@ mod kept_tests {
             Action::SetDropFolder { .. } => Preference("drop_folder.folder"),
             Action::SetCustomTitleBar(_) => Preference("custom_title_bar"),
             Action::DismissNotice => Preference("carry_over_offered"),
+            Action::DeckMode(_) | Action::DeckModePick(_) => Preference("fades.staged"),
             Action::ConnectDesktop => Preference("remote.host"),
             Action::SelectAudioInput(_)
             | Action::SetReactivity(_)
@@ -1379,6 +1392,8 @@ mod kept_tests {
             Action::SetCustomTitleBar(false),
             Action::DismissNotice,
             Action::ConnectDesktop,
+            Action::DeckMode(crate::deck::DeckMode::Add),
+            Action::DeckModePick(strobe_io::Pick::Step(1)),
         ] {
             let Kept::Preference(key) = kept(&action) else {
                 anyhow::bail!("{action:?} is a setting kept in the preferences");

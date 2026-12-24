@@ -5229,7 +5229,9 @@ impl Running {
             .unwrap_or("");
         crate::ui::DeckPanel {
             mix: self.deck.mix(),
+            mode: self.ui_state.deck_mode,
             taking: self.deck.taking(),
+            held: self.deck.whole() && self.stack.show.is_some(),
             controls_staged: self.controls_staged,
             can_mix: self.deck_usable(),
             playlist: self.stack.show.is_some(),
@@ -5277,18 +5279,37 @@ impl Running {
         }
     }
 
-    /// Builds the deck's own mixer, with its idle-size target, as soon as a
-    /// scene is staged over a playlist, so the program compiles then and the
-    /// first move of the fader compiles nothing (U-33, D975). Once.
+    /// Builds what the deck draws with as soon as a scene is staged, so the
+    /// programs compile then and neither the first move of the fader nor a
+    /// change of mode compiles anything: the layered modes' program (D1325),
+    /// and over a playlist the deck's own mixer with its idle-size target
+    /// (U-33, D975). Once each.
     fn prepare_deck_mix(&mut self) {
         let stack = &mut self.stack;
-        if stack.deck_mix.is_some() || stack.preview.is_none() || stack.show.is_none() {
+        if stack.preview.is_none() {
             return;
         }
-        match Compositor::new(stack.gfx.gl(), stack.gfx.caps(), DECK_IDLE_SIZE) {
-            Ok(made) => stack.deck_mix = Some(made),
-            Err(error) => log::warn!("the deck's mixer could not start: {error}"),
+        if stack.deck_mix.is_none() && stack.show.is_some() {
+            match Compositor::new(stack.gfx.gl(), stack.gfx.caps(), DECK_IDLE_SIZE) {
+                Ok(made) => stack.deck_mix = Some(made),
+                Err(error) => log::warn!("the deck's mixer could not start: {error}"),
+            }
         }
+        for mixer in std::iter::once(&mut stack.compositor).chain(stack.deck_mix.as_mut()) {
+            if let Err(error) = mixer.prepare_layers() {
+                log::warn!("the deck's blend modes are off, it crossfades instead: {error}");
+            }
+        }
+    }
+
+    /// Changes how the staged scene is laid over the live one (D1325). Left
+    /// alone, as the fader is, while nothing is staged or a Take runs.
+    fn set_deck_mode(&mut self, mode: crate::deck::DeckMode) {
+        if self.stack.preview.is_none() || self.deck.taking() || self.ui_state.deck_mode == mode {
+            return;
+        }
+        self.ui_state.deck_mode = mode;
+        self.deck.mode_changed();
     }
 
     /// Mixes the staged scene into the output by the deck's number (U-32,
@@ -5310,15 +5331,16 @@ impl Running {
             }
             return;
         }
+        let mode = self.ui_state.deck_mode;
         if let Some(mix) = self.stage_mix.take() {
-            self.deck.set(mix);
+            self.deck.set(mix, mode);
         }
         let over_show = self.stack.show.is_some();
-        let mut done = self.deck.step(dt);
+        let mut done = self.deck.step(dt, mode);
         if done && over_show {
             // Held at the staged scene: nothing is installed, the fader
             // stays at 1 and the hand can bring it back.
-            self.deck.set(1.0);
+            self.deck.set(1.0, mode);
             done = false;
         }
         if !self.deck.mixing() {
@@ -5356,7 +5378,20 @@ impl Running {
             return;
         }
         let blend = crate::deck::blend(self.ui_state.manual_change);
-        let mix = self.deck.mix();
+        let deck = self.deck;
+        let draw = |mixer: &Compositor, live: &strobe_gfx::gl::Texture, staged: &Session| {
+            let staged = staged.player.output_texture();
+            match mode.layer() {
+                None => mixer.render(live, staged, blend, deck.mix()),
+                Some(layer) => mixer.render_layer(
+                    live,
+                    staged,
+                    layer,
+                    deck.amount(),
+                    strobe_gfx::weights(blend, deck.taken()),
+                ),
+            }
+        };
         let stack = &mut self.stack;
         let Some(staged) = stack.preview.as_ref() else {
             return;
@@ -5390,7 +5425,7 @@ impl Running {
             } else {
                 live.player.output_texture()
             };
-            target.render(base, staged.player.output_texture(), blend, mix);
+            draw(target, base, staged);
             stack.deck_over = true;
         } else {
             let Some(live) = stack.session.as_ref() else {
@@ -5401,12 +5436,7 @@ impl Running {
                 self.deck_release();
                 return;
             }
-            stack.compositor.render(
-                live.player.output_texture(),
-                staged.player.output_texture(),
-                blend,
-                mix,
-            );
+            draw(&stack.compositor, live.player.output_texture(), staged);
         }
         self.deck_drawn = true;
     }
@@ -5448,7 +5478,7 @@ impl Running {
         }
         let seconds =
             crate::deck::take_seconds(self.ui_state.manual_change, self.ui_state.manual_seconds);
-        self.deck.take(seconds);
+        self.deck.take(seconds, self.ui_state.deck_mode);
     }
 
     /// Drops a load still with the driver, with the context current so its
@@ -9709,8 +9739,12 @@ impl Running {
                 Action::ClosePreview => self.close_preview(),
                 Action::DeckMix(value) => {
                     if self.deck_usable() {
-                        self.deck.set(value);
+                        self.deck.set(value, self.ui_state.deck_mode);
                     }
+                }
+                Action::DeckMode(mode) => self.set_deck_mode(mode),
+                Action::DeckModePick(pick) => {
+                    self.set_deck_mode(self.ui_state.deck_mode.picked(pick));
                 }
                 Action::DeckControls(on) => {
                     self.controls_staged = on && self.stack.preview.is_some();
@@ -10186,7 +10220,10 @@ impl Running {
             now,
             session.map(|s| &s.controls),
             session.map(|s| &s.meta),
-            self.deck.mix(),
+            strobe_io::midi_feedback::DeckState {
+                mix: self.deck.mix(),
+                mode: self.ui_state.deck_mode.position(),
+            },
         );
     }
 
@@ -12282,6 +12319,7 @@ fn output_actions(outputs: &mut Vec<Output>) -> Vec<Action> {
             Output::DeckMix(position) => {
                 actions.push(Action::DeckMix(f32::from(position) / f32::from(u16::MAX)));
             }
+            Output::DeckMode(pick) => actions.push(Action::DeckModePick(pick)),
         }
     }
     actions
@@ -13107,6 +13145,9 @@ fn apply_ui_flags(cli: &Cli, ui_state: &mut UiState) {
     if cli.no_adaptive {
         ui_state.output.adaptive = false;
     }
+    if let Some(mode) = cli.stage_mode {
+        ui_state.deck_mode = mode;
+    }
     if let Some(percent) = cli.interface_size {
         ui_state.set_interface_size(percent);
     }
@@ -13647,6 +13688,46 @@ mod tests {
             "the ends of the controller's travel are the ends of the fader"
         );
         assert!(outputs.is_empty(), "they were taken");
+        Ok(())
+    }
+
+    #[test]
+    fn the_stage_mode_flag_is_one_of_those_laid_over_the_saved_settings() -> Result<()> {
+        use clap::Parser as _;
+        let cli = Cli::try_parse_from(["strobe", "--stage-mode", "add"])?;
+        let mut state = UiState::ephemeral();
+        apply_ui_flags(&cli, &mut state);
+        assert_eq!(state.deck_mode, crate::deck::DeckMode::Add, "in effect");
+        Ok(())
+    }
+
+    #[test]
+    fn a_mapped_blend_mode_picks_from_the_mode_the_deck_is_in() -> Result<()> {
+        use crate::deck::DeckMode;
+        use strobe_io::Pick;
+        let mut outputs = vec![
+            Output::DeckMode(Pick::At(u16::MAX)),
+            Output::DeckMode(Pick::Step(1)),
+        ];
+        let actions = output_actions(&mut outputs);
+        assert_eq!(
+            actions,
+            vec![
+                Action::DeckModePick(Pick::At(u16::MAX)),
+                Action::DeckModePick(Pick::Step(1)),
+            ],
+            "the app resolves both, since the list of modes is its own"
+        );
+        assert_eq!(
+            DeckMode::Screen.picked(Pick::At(u16::MAX)),
+            DeckMode::Mask,
+            "the top of a fader is the last mode"
+        );
+        assert_eq!(
+            DeckMode::Mask.picked(Pick::Step(1)),
+            DeckMode::Mix,
+            "a press past the last is the first"
+        );
         Ok(())
     }
 

@@ -6786,6 +6786,7 @@ fn the_deck_strip_is_named_for_a_screen_reader() -> Result<()> {
     let nodes = tree_nodes(&drawn)?;
     for (role, name) in [
         (egui::Role::Slider, "Mix the next scene"),
+        (egui::Role::ComboBox, "Blend mode"),
         (egui::Role::Button, "Take"),
         (egui::Role::Button, "Eject"),
     ] {
@@ -6794,6 +6795,54 @@ fn the_deck_strip_is_named_for_a_screen_reader() -> Result<()> {
             "no {role:?} named {name:?} in {nodes:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn the_deck_strips_picker_changes_the_blend_mode() -> Result<()> {
+    // D1325: the strip says the mode it is in, and choosing another from the
+    // list asks for it and moves nothing else.
+    use crate::deck::DeckMode;
+    let scenario = Scenario {
+        name: "perform with a staged scene half in",
+        previewing: true,
+        deck_mix: 0.5,
+        panes: &[],
+        ..BASE
+    };
+    let size = (1440.0, 900.0);
+    let picker = text_at(scenario, size, DeckMode::Mix.label())?;
+    let mut events = click_at(picker);
+    // The list takes a few frames to open.
+    events.extend(vec![Vec::new(); 20]);
+    let open = draw_events(scenario, size, events.clone())?;
+    let choice = texts(&open)
+        .into_iter()
+        .find(|(_, text, _)| text == DeckMode::Screen.label())
+        .map(|(_, _, rect)| rect.center())
+        .ok_or_else(|| anyhow::anyhow!("the open list has no Screen"))?;
+    for mode in DeckMode::ALL {
+        assert!(says(&open, mode.label()), "the list offers {mode:?}");
+    }
+    events.extend(click_at(choice));
+    let drawn = draw_events(scenario, size, events)?;
+    let chosen: Vec<&Action> = drawn
+        .all_actions
+        .iter()
+        .filter(|action| {
+            matches!(
+                action,
+                Action::DeckMode(_) | Action::DeckMix(_) | Action::DeckTake
+            )
+        })
+        .collect();
+    assert!(
+        chosen.contains(&&Action::DeckMode(DeckMode::Screen))
+            && chosen
+                .iter()
+                .all(|action| matches!(action, Action::DeckMode(_))),
+        "the pick asks for Screen alone: {chosen:?}"
+    );
     Ok(())
 }
 

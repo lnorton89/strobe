@@ -100,7 +100,7 @@ pub mod target;
 
 pub use config::{MidiSettings, OscSettings, PadSettings, ShowControl};
 pub use curve::Curve;
-pub use engine::{Armed, Banks, Conflict, Engine, Outcome, Output};
+pub use engine::{Armed, Banks, Conflict, Engine, Outcome, Output, Pick};
 pub use event::{Arg, DeviceInfo, Event, InputEvent, OscMessage, Signal, Source, Status};
 pub use gamepad::{AxisMode, PadAxis, PadButton, PadMessage};
 pub use hub::Hub;

@@ -80,10 +80,39 @@ pub enum Output {
     Preset(String),
     /// Set the staged deck's fader to this fraction of `u16::MAX` (U-32).
     DeckMix(u16),
+    /// Change how the staged deck's picture is laid over the live one
+    /// (D1327).
+    DeckMode(Pick),
     /// Default or randomize a bank, a group or a control (D247); the app
     /// carries it out with [`crate::ControlAction::apply`], since the
     /// randomness is the app's.
     Action(crate::ControlAction),
+}
+
+/// Which of a list of choices a controller asked for. The list is the app's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// The choice at this fraction of `u16::MAX` along the list.
+    At(u16),
+    /// This many choices on (back when negative), around the ends.
+    Step(i32),
+}
+
+impl Pick {
+    /// The index of the choice in a list of `count`, from the one at
+    /// `current`. A list of none is index 0.
+    pub fn index(self, current: usize, count: usize) -> usize {
+        let last = count.saturating_sub(1);
+        match self {
+            Self::At(position) => {
+                (f32::from(position) / f32::from(u16::MAX) * last as f32).round() as usize
+            }
+            Self::Step(by) => {
+                let count = count.max(1) as i64;
+                (current as i64 + i64::from(by)).rem_euclid(count) as usize
+            }
+        }
+    }
 }
 
 /// What one message amounted to, for the activity monitor.
@@ -338,6 +367,7 @@ impl Engine {
             | Target::Preset { .. }
             | Target::Macro { .. }
             | Target::Deck
+            | Target::DeckMode
             | Target::Action(_) => None,
         };
         let (x, y) = (part(0)?, part(1)?);
@@ -859,6 +889,7 @@ fn carry(
         | Target::FavSlot { .. }
         | Target::Preset { .. }
         | Target::Macro { .. }
+        | Target::DeckMode
         | Target::Action(_) => true,
     }
 }
@@ -911,6 +942,7 @@ fn drive(
         Target::Preset { name } => fire(cfg, runtime, signal, out, || Output::Preset(name.clone())),
         Target::Macro { .. } => Drive::Unavailable("a macro cannot point at a macro".to_string()),
         Target::Deck => drive_deck(cfg, runtime, flat.range, signal, deck, out),
+        Target::DeckMode => drive_deck_mode(cfg, runtime, flat.range, signal, out),
         Target::Action(action) => {
             fire(cfg, runtime, signal, out, || Output::Action(action.clone()))
         }
@@ -994,6 +1026,57 @@ fn press(cfg: &Cfg, push: f32) -> f32 {
     } else {
         push
     }
+}
+
+/// The deck's blend mode, by the rule a dropdown control has: a fader is a
+/// position along the choices, a press the next one, an encoder's click one
+/// either way, and a stick's push one the way it goes (D1327).
+fn drive_deck_mode(
+    cfg: &Cfg,
+    runtime: &mut Runtime,
+    range: Option<[f32; 2]>,
+    signal: Signal,
+    out: &mut Vec<Output>,
+) -> Drive {
+    let pick = match signal {
+        Signal::Analog(value) => {
+            let shaped = cfg.shape(value, range).clamp(0.0, 1.0);
+            Pick::At((shaped * f32::from(u16::MAX)).round() as u16)
+        }
+        Signal::Delta(clicks) => match clicks.round() as i32 {
+            0 => return Drive::Idle,
+            by => Pick::Step(by),
+        },
+        Signal::Push(push) if cfg.rate => {
+            let edge = runtime.edge(Signal::Push(push.abs()), cfg.threshold);
+            if !edge.pressed {
+                return Drive::Idle;
+            }
+            Pick::Step(if (push > 0.0) != cfg.invert { 1 } else { -1 })
+        }
+        Signal::Push(push) => match travel(cfg, runtime, push) {
+            Ok(travel) => {
+                let shaped = cfg.shape(travel, range).clamp(0.0, 1.0);
+                Pick::At((shaped * f32::from(u16::MAX)).round() as u16)
+            }
+            Err(done) => return done,
+        },
+        Signal::Button(_) | Signal::Struck(_) => {
+            // A key struck with a velocity is a press, as for a dropdown.
+            let press = match signal {
+                Signal::Struck(_) => Signal::Button(true),
+                Signal::Analog(_) | Signal::Button(_) | Signal::Delta(_) | Signal::Push(_) => {
+                    signal
+                }
+            };
+            if !runtime.edge(press, cfg.threshold).pressed {
+                return Drive::Idle;
+            }
+            Pick::Step(1)
+        }
+    };
+    out.push(Output::DeckMode(pick));
+    Drive::Applied
 }
 
 fn fire(
@@ -2128,6 +2211,53 @@ mod tests {
     }
 
     #[test]
+    fn the_decks_blend_mode_answers_as_a_dropdown_does() -> Result<()> {
+        let mut rig = Rig::new()?;
+        rig.map(23, Target::DeckMode);
+        rig.cc(23, 0);
+        rig.cc(23, 127);
+        rig.engine.mappings.push(Mapping::new(
+            Source::MidiNote {
+                device: None,
+                channel: 1,
+                note: 36,
+            },
+            Target::DeckMode,
+        ));
+        rig.note(36, true);
+        rig.note(36, false);
+        rig.osc("/strobe/deck/mode", Signal::Analog(0.25));
+        let quarter = (0.25 * f32::from(u16::MAX)).round() as u16;
+        assert_eq!(
+            rig.out,
+            vec![
+                Output::DeckMode(Pick::At(0)),
+                Output::DeckMode(Pick::At(u16::MAX)),
+                Output::DeckMode(Pick::Step(1)),
+                Output::DeckMode(Pick::At(quarter)),
+            ],
+            "a fader's ends, one step for a press and its release, and the OSC address"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_pick_is_a_place_along_the_list_or_a_step_around_it() {
+        for (position, index) in [(0.0, 0), (0.25, 1), (0.5, 2), (0.75, 3), (1.0, 4)] {
+            let at = Pick::At((position * f32::from(u16::MAX)) as u16);
+            assert_eq!(at.index(3, 5), index, "{position} along five choices");
+        }
+        assert_eq!(Pick::Step(1).index(4, 5), 0, "past the last is the first");
+        assert_eq!(
+            Pick::Step(-1).index(0, 5),
+            4,
+            "before the first is the last"
+        );
+        assert_eq!(Pick::Step(1).index(0, 0), 0, "a list of none");
+        assert_eq!(Pick::At(u16::MAX).index(0, 0), 0, "nor has it a last");
+    }
+
+    #[test]
     fn learn_binds_a_controller_to_the_deck_fader() -> Result<()> {
         let mut rig = Rig::new()?;
         rig.engine.arm_new(Target::Deck);
@@ -3165,6 +3295,31 @@ mod tests {
         );
         rig.second(10);
         assert_eq!(rig.at(0, 0), 5.0, "another scene");
+        Ok(())
+    }
+
+    #[test]
+    fn a_stick_steps_the_decks_blend_mode_and_a_trigger_places_it() -> Result<()> {
+        let mut rig = Rig::new()?;
+        rig.map_axis(PadAxis::LeftX, Target::DeckMode);
+        for push in [1.0, 0.0, -1.0] {
+            rig.push(PadAxis::LeftX, push);
+            rig.second(60);
+        }
+        let steps = [
+            Output::DeckMode(Pick::Step(1)),
+            Output::DeckMode(Pick::Step(-1)),
+        ];
+        assert_eq!(rig.out, steps, "one mode a push, however long it is held");
+
+        let mut rig = Rig::new()?;
+        rig.map_axis(PadAxis::LeftTrigger, Target::DeckMode);
+        rig.push(PadAxis::LeftTrigger, 1.0);
+        assert_eq!(
+            rig.out.last(),
+            Some(&Output::DeckMode(Pick::At(u16::MAX))),
+            "a trigger is a place along the modes"
+        );
         Ok(())
     }
 
