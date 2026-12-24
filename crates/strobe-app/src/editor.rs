@@ -29,9 +29,18 @@
 //! A save writes `<file>.strobe-tmp` beside the file and renames it into
 //! place, so a crash mid-save leaves the old file whole. Before the first
 //! save of a file in a session, its on-disk text is copied to the data
-//! directory (`backups/<scene>/<file>.<timestamp>`), keeping the newest
-//! [`KEEP_BACKUPS`], so "Restore backup" can undo a whole editing session.
-//! Backups are never written into the scene folder, which is the operator's.
+//! directory (`backups/<scene>@<its folder>/<file>/<timestamp>`), keeping the
+//! newest [`KEEP_BACKUPS`], so "Restore backup" can undo a whole editing
+//! session. Backups are never written into the scene folder, which is the
+//! operator's.
+//!
+//! ## Another editor on the same file
+//!
+//! A file saved by another program since the Editor read it is not written
+//! over without a word (D1290): the first Save says so and writes nothing,
+//! the next one replaces it and keeps the other version as a backup, and
+//! Revert takes it. The text is edited with `\n` line ends and no byte-order
+//! mark, and written back with what the file had.
 //!
 //! ## Errors point at a line and, where known, a column
 //!
@@ -58,8 +67,12 @@ pub struct Tab {
     pub file: String,
     /// The text as edited.
     pub text: String,
-    /// The text on disk, as last read or saved.
+    /// The text on disk, as last read or saved, with `\n` line ends.
     pub saved: String,
+    /// The file as last read or written, mark and line ends included.
+    disk: String,
+    /// What another program saved over it, once Save has said so.
+    outside: Option<String>,
     /// Whether this session has backed the file up yet.
     backed_up: bool,
 }
@@ -68,6 +81,35 @@ impl Tab {
     /// Whether the text differs from what is on disk.
     pub fn is_dirty(&self) -> bool {
         self.text != self.saved
+    }
+
+    /// A tab holding `disk`, a file's whole text.
+    fn read(file: String, disk: String) -> Self {
+        let text = strobe_scene::load::clean(disk.clone());
+        Self {
+            file,
+            saved: text.clone(),
+            text,
+            disk,
+            outside: None,
+            backed_up: false,
+        }
+    }
+
+    /// The edited text as the file spells it: with its byte-order mark, and
+    /// with `\r\n` line ends if it had them.
+    fn as_the_file_has_it(&self) -> String {
+        let mark = strobe_scene::load::BYTE_ORDER_MARK;
+        let body = if self.disk.contains("\r\n") {
+            strobe_scene::load::newlines(&self.text).replace('\n', "\r\n")
+        } else {
+            self.text.clone()
+        };
+        if self.disk.starts_with(mark) && !body.starts_with(mark) {
+            format!("{mark}{body}")
+        } else {
+            body
+        }
     }
 
     /// Whether this is GLSL (for highlighting).
@@ -171,7 +213,7 @@ impl Doc {
     ///
     /// # Errors
     ///
-    /// When a file that exists cannot be read as text.
+    /// When a file that exists cannot be read as text; it names the file.
     pub fn open(dir: &Path, name: &str) -> io::Result<Self> {
         let mut files: Vec<String> = Vec::new();
         files.push(FIXED_FILES[0].to_owned());
@@ -194,13 +236,17 @@ impl Doc {
             if !path.is_file() {
                 continue;
             }
-            let text = std::fs::read_to_string(&path)?;
-            tabs.push(Tab {
-                file,
-                saved: text.clone(),
-                text,
-                backed_up: false,
-            });
+            let disk = std::fs::read_to_string(&path).map_err(|error| {
+                if error.kind() == io::ErrorKind::InvalidData {
+                    io::Error::new(
+                        error.kind(),
+                        format!("{file} is not UTF-8 text; save it as UTF-8 in another editor"),
+                    )
+                } else {
+                    io::Error::new(error.kind(), format!("{file}: {error}"))
+                }
+            })?;
+            tabs.push(Tab::read(file, disk));
         }
         Ok(Self {
             dir: dir.to_path_buf(),
@@ -218,12 +264,7 @@ impl Doc {
             name: name.to_owned(),
             tabs: files
                 .iter()
-                .map(|(file, text)| Tab {
-                    file: (*file).to_owned(),
-                    text: (*text).to_owned(),
-                    saved: (*text).to_owned(),
-                    backed_up: false,
-                })
+                .map(|(file, text)| Tab::read((*file).to_owned(), (*text).to_owned()))
                 .collect(),
             active: 0,
             invalid: None,
@@ -245,8 +286,9 @@ impl Doc {
     ///
     /// # Errors
     ///
-    /// The first file that could not be written; the files before it are
-    /// saved.
+    /// The first file that could not be written, or that another program
+    /// saved since it was read (the next save replaces it, with a backup);
+    /// the files before it are saved.
     pub fn save(&mut self, backups: &Path) -> io::Result<usize> {
         let mut written = 0;
         for tab in &mut self.tabs {
@@ -254,23 +296,66 @@ impl Doc {
                 continue;
             }
             let path = self.dir.join(&tab.file);
+            let there = std::fs::read(&path)
+                .ok()
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .filter(|there| *there != tab.disk);
+            if there.is_some() && there != tab.outside {
+                tab.outside = there;
+                return Err(io::Error::other(format!(
+                    "{} was saved by another program since the Editor opened it. Save again to \
+                     replace it (that version is kept as a backup), or Revert to take it",
+                    tab.file
+                )));
+            }
             if !tab.backed_up {
-                backup(backups, &self.name, &tab.file, &tab.saved)?;
+                backup(backups, &self.dir, &tab.file, &tab.disk)?;
                 tab.backed_up = true;
             }
-            write_atomically(&path, &tab.text)?;
+            if let Some(theirs) = tab.outside.take() {
+                backup(backups, &self.dir, &tab.file, &theirs)?;
+            }
+            let written_text = tab.as_the_file_has_it();
+            write_atomically(&path, &written_text)?;
+            tab.disk = written_text;
             tab.saved.clone_from(&tab.text);
             written += 1;
         }
         Ok(written)
     }
 
-    /// Throws away the unsaved edits in every tab.
+    /// Throws away the unsaved edits in every tab, for what is on the disk
+    /// now; a file that cannot be read goes back to what was read last.
     pub fn revert(&mut self) {
         for tab in &mut self.tabs {
+            if let Ok(disk) = std::fs::read_to_string(self.dir.join(&tab.file))
+                && disk != tab.disk
+            {
+                let backed_up = tab.backed_up;
+                *tab = Tab::read(std::mem::take(&mut tab.file), disk);
+                tab.backed_up = backed_up;
+            }
+            tab.outside = None;
             tab.text.clone_from(&tab.saved);
         }
         self.invalid = None;
+    }
+
+    /// Puts the unsaved text of every edited tab in the backups, where
+    /// Restore backup finds it: the session is ending, and nobody can be
+    /// asked (D1291). Returns how many were kept.
+    pub fn keep_unsaved(&self, backups: &Path) -> usize {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.is_dirty())
+            .filter(|tab| {
+                let kept = backup(backups, &self.dir, &tab.file, &tab.as_the_file_has_it());
+                if let Err(error) = &kept {
+                    log::warn!("{}'s unsaved {} is lost: {error}", self.name, tab.file);
+                }
+                kept.is_ok()
+            })
+            .count()
     }
 
     /// Checks the `scene.json` tab as edited (D263); a scene without one is
@@ -292,27 +377,64 @@ pub fn backup_root() -> PathBuf {
     strobe_diag::paths::base_dir().join("backups")
 }
 
-/// The folder holding `file`'s backups for scene `name`.
-fn backup_dir(root: &Path, name: &str, file: &str) -> PathBuf {
-    root.join(sanitise(name)).join(sanitise(file))
+/// The folder holding `file`'s backups for the scene in `scene`: the scene's
+/// name and that of the folder it is in, so that two scenes of one name, one
+/// of them an import, keep their own (D1290). Not the whole path: a new
+/// version unpacked elsewhere, or a library moved, still finds them.
+fn backup_dir(root: &Path, scene: &Path, file: &str) -> PathBuf {
+    let name = strobe_scene::load::folder_title(scene);
+    let inside = scene
+        .parent()
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    root.join(format!("{}@{}", component(&name), component(&inside)))
+        .join(component(file))
 }
 
-/// A path component made of the safe characters of `text`.
-fn sanitise(text: &str) -> String {
-    // `.` and `..` are made of safe characters but name the folder itself
-    // or its parent, which would put a backup outside the backup root.
-    if matches!(text, "" | "." | "..") {
-        return "_".to_owned();
+/// Where backups were kept before D1290, for a name that was kept as it was.
+/// One with other letters in it shared its folder with every name of the
+/// same length ("\u{65e5}\u{672c}" and "\u{6771}\u{4eac}" were both `__`), so what is there may be
+/// another scene's and is not offered.
+fn old_backup_dir(root: &Path, scene: &Path, file: &str) -> Option<PathBuf> {
+    let plain = |text: &str| {
+        !matches!(text, "" | "." | "..")
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+    };
+    let name = strobe_scene::load::folder_title(scene);
+    (plain(&name) && plain(file)).then(|| root.join(name).join(file.replace('/', "_")))
+}
+
+/// `text` as one path component, different for different texts: anything but
+/// a safe character is written as its number, and a long name is cut and
+/// ends in a hash of the whole.
+fn component(text: &str) -> String {
+    use std::fmt::Write as _;
+    /// Characters kept of a long name.
+    const LONGEST: usize = 80;
+    let mut out = String::with_capacity(text.len());
+    // `.` and `..` name the folder itself or its parent, which would put a
+    // backup outside the backup root.
+    let dots = text.chars().all(|c| c == '.');
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || (c == '.' && !dots) {
+            out.push(c);
+        } else {
+            // Writing to a String cannot fail.
+            let _ = write!(out, "~{:x}~", u32::from(c));
+        }
     }
-    text.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
+    if out.len() > LONGEST {
+        // FNV-1a, over the whole name.
+        let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+        out.truncate(LONGEST);
+        let _ = write!(out, "~{hash:016x}");
+    }
+    out
 }
 
 /// Writes `text` as a new backup of `file` and keeps the newest
@@ -322,12 +444,18 @@ fn sanitise(text: &str) -> String {
 /// # Errors
 ///
 /// When the backup folder or file cannot be written.
-pub fn backup(root: &Path, name: &str, file: &str, text: &str) -> io::Result<()> {
-    let dir = backup_dir(root, name, file);
+pub fn backup(root: &Path, scene: &Path, file: &str, text: &str) -> io::Result<()> {
+    let dir = backup_dir(root, scene, file);
     std::fs::create_dir_all(&dir)?;
-    let stamp = std::time::SystemTime::now()
+    let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
+    // Always after the newest: two in one millisecond, or a clock that was
+    // set back, would otherwise make this one look older than it is.
+    let newest = backups_in(&dir)
+        .last()
+        .and_then(|path| path.file_name()?.to_str()?.parse::<u128>().ok());
+    let stamp = newest.map_or(now, |newest| now.max(newest.saturating_add(1)));
     std::fs::write(dir.join(format!("{stamp:015}")), text)?;
     let mut all = backups_in(&dir);
     while all.len() > KEEP_BACKUPS {
@@ -354,9 +482,11 @@ fn backups_in(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// The newest backup of `file` in scene `name`, as text.
-pub fn latest_backup(root: &Path, name: &str, file: &str) -> Option<String> {
-    let newest = backups_in(&backup_dir(root, name, file)).pop()?;
+/// The newest backup of `file` of the scene in `scene`, as text.
+pub fn latest_backup(root: &Path, scene: &Path, file: &str) -> Option<String> {
+    let newest = backups_in(&backup_dir(root, scene, file))
+        .pop()
+        .or_else(|| backups_in(&old_backup_dir(root, scene, file)?).pop())?;
     std::fs::read_to_string(newest).ok()
 }
 
@@ -377,12 +507,14 @@ pub fn write_atomically(path: &Path, text: &str) -> io::Result<()> {
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
     }
-    std::fs::rename(&temporary, path).inspect_err(|_| {
-        // A rename that fails (the file held open, a folder in its place)
-        // must not leave `.strobe-tmp` in the scene's folder; the rename's
-        // own error is the one returned.
-        let _ = std::fs::remove_file(&temporary);
-    })
+    strobe_scene::replace::replace(&temporary, path, strobe_scene::replace::BRIEF).inspect_err(
+        |_| {
+            // A rename that fails (the file held open, a folder in its place)
+            // must not leave `.strobe-tmp` in the scene's folder; the rename's
+            // own error is the one returned.
+            let _ = std::fs::remove_file(&temporary);
+        },
+    )
 }
 
 /// The first `<file>.glsl:<line>` or `<file>.glsl:<line>:<column>` a
@@ -709,7 +841,7 @@ mod tests {
         doc.tabs[0].text = "edited twice".to_owned();
         doc.save(&backups)?;
         assert_eq!(
-            latest_backup(&backups, "demo", "main.glsl").as_deref(),
+            latest_backup(&backups, &scene, "main.glsl").as_deref(),
             Some("original"),
             "the backup is the text from before the session, taken once"
         );
@@ -741,14 +873,14 @@ mod tests {
     fn a_backup_never_lands_outside_the_backup_root() -> Result<()> {
         let scratch = Scratch::new("backup-root")?;
         let root = scratch.0.join("backups");
-        backup(&root, "..", "..", "text")?;
+        backup(&root, Path::new(".."), "..", "text")?;
         let outside = std::fs::read_dir(&scratch.0)?
             .filter_map(Result::ok)
             .filter(|entry| entry.path() != root)
             .count();
         assert_eq!(outside, 0, "nothing was written beside the backup root");
         assert_eq!(
-            latest_backup(&root, "..", "..").as_deref(),
+            latest_backup(&root, Path::new(".."), "..").as_deref(),
             Some("text"),
             "and it can be found again"
         );
@@ -767,16 +899,164 @@ mod tests {
     }
 
     #[test]
+    fn scenes_whose_names_differ_never_share_a_backup() -> Result<()> {
+        let scratch = Scratch::new("backup-names")?;
+        let scenes = [
+            "scenes/\u{65e5}\u{672c}.synScene",
+            "scenes/\u{6771}\u{4eac}.synScene",
+            "scenes/a b",
+            "scenes/a_b",
+            "scenes/con",
+            "user-scenes/con",
+        ];
+        for scene in scenes {
+            backup(&scratch.0, Path::new(scene), "main.glsl", scene)?;
+        }
+        let long = "\u{e9}".repeat(120);
+        backup(&scratch.0, Path::new(&long), "passes/\u{e9}.glsl", "long")?;
+        for scene in scenes {
+            assert_eq!(
+                latest_backup(&scratch.0, Path::new(scene), "main.glsl").as_deref(),
+                Some(scene),
+                "each scene gets its own text back"
+            );
+        }
+        assert_eq!(
+            latest_backup(&scratch.0, Path::new(&long), "passes/\u{e9}.glsl").as_deref(),
+            Some("long"),
+            "a name longer than a folder's may be is cut, not refused"
+        );
+        // Backups made before D1290 are still found, where they were sound.
+        std::fs::create_dir_all(scratch.0.join("old/passes_a.glsl"))?;
+        std::fs::write(scratch.0.join("old/passes_a.glsl/000000000000001"), "then")?;
+        assert_eq!(
+            latest_backup(&scratch.0, Path::new("scenes/old"), "passes/a.glsl").as_deref(),
+            Some("then"),
+            "from before the change"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_another_editor_saved_is_not_overwritten_without_a_word() -> Result<()> {
+        let scratch = Scratch::new("outside")?;
+        let scene = scratch.0.join("demo.synScene");
+        let backups = scratch.0.join("backups");
+        std::fs::create_dir_all(&scene)?;
+        let file = scene.join("main.glsl");
+        std::fs::write(&file, "original")?;
+        let mut doc = Doc::open(&scene, "demo")?;
+        doc.tabs[0].text = "mine".to_owned();
+        // Notepad, or an editor that saves by replacing the file.
+        std::fs::write(&file, "theirs")?;
+        let refused = doc.save(&backups).err().map(|e| e.to_string());
+        assert!(
+            refused.is_some_and(|why| why.contains("main.glsl") && why.contains("Save again")),
+            "the first save says so"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file)?,
+            "theirs",
+            "and writes nothing"
+        );
+        assert!(doc.is_dirty(), "the edits stay in the Editor");
+        assert_eq!(doc.save(&backups)?, 1, "the second is the yes");
+        assert_eq!(std::fs::read_to_string(&file)?, "mine", "replaced");
+        assert_eq!(
+            latest_backup(&backups, &scene, "main.glsl").as_deref(),
+            Some("theirs"),
+            "what it replaced is the newest backup"
+        );
+        doc.tabs[0].text = "more".to_owned();
+        std::fs::write(&file, "theirs again")?;
+        doc.revert();
+        assert_eq!(doc.tabs[0].text, "theirs again", "Revert takes the disk's");
+        doc.tabs[0].text = "on top".to_owned();
+        assert_eq!(
+            doc.save(&backups)?,
+            1,
+            "and a save on top of it is no surprise"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_keeps_its_line_ends_and_its_mark() -> Result<()> {
+        let scratch = Scratch::new("line-ends")?;
+        let file = scratch.0.join("main.glsl");
+        std::fs::write(&file, "\u{feff}a\r\nb\r\n")?;
+        let mut doc = Doc::open(&scratch.0, "demo")?;
+        assert_eq!(doc.tabs[0].text, "a\nb\n", "edited as plain lines");
+        assert!(!doc.is_dirty(), "reading it changes nothing");
+        doc.tabs[0].text = "a\nnew\nb\n".to_owned();
+        doc.save(&scratch.0.join("backups"))?;
+        assert_eq!(
+            std::fs::read_to_string(&file)?,
+            "\u{feff}a\r\nnew\r\nb\r\n",
+            "as Notepad wrote it, the new line too"
+        );
+        assert!(!doc.is_dirty(), "saved");
+        std::fs::write(&file, b"// caf\xe9\n")?;
+        let why = Doc::open(&scratch.0, "demo").err().map(|e| e.to_string());
+        assert!(
+            why.is_some_and(|why| why.contains("main.glsl") && why.contains("UTF-8")),
+            "a file in another encoding is named"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unsaved_text_is_kept_where_restore_backup_finds_it() -> Result<()> {
+        let scratch = Scratch::new("keep")?;
+        let scene = scratch.0.join("demo");
+        let backups = scratch.0.join("backups");
+        std::fs::create_dir_all(&scene)?;
+        std::fs::write(scene.join("main.glsl"), "on disk")?;
+        let mut doc = Doc::open(&scene, "demo")?;
+        assert_eq!(doc.keep_unsaved(&backups), 0, "nothing to keep");
+        doc.tabs[0].text = "typed".to_owned();
+        assert_eq!(doc.keep_unsaved(&backups), 1, "one file");
+        assert_eq!(
+            latest_backup(&backups, &scene, "main.glsl").as_deref(),
+            Some("typed"),
+            "Restore backup brings it back"
+        );
+        assert_eq!(
+            std::fs::read_to_string(scene.join("main.glsl"))?,
+            "on disk",
+            "the scene is as it was"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_backup_made_after_the_clock_was_set_back_is_still_the_newest() -> Result<()> {
+        let scratch = Scratch::new("clock")?;
+        let scene = Path::new("library/demo");
+        let dir = backup_dir(&scratch.0, scene, "main.glsl");
+        std::fs::create_dir_all(&dir)?;
+        // Made in the year 2096, as the clock said.
+        std::fs::write(dir.join(format!("{:015}", 4_000_000_000_000_u64)), "before")?;
+        backup(&scratch.0, scene, "main.glsl", "after")?;
+        assert_eq!(
+            latest_backup(&scratch.0, scene, "main.glsl").as_deref(),
+            Some("after"),
+            "the one made last"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn backups_are_capped() -> Result<()> {
         let scratch = Scratch::new("cap")?;
+        let scene = Path::new("library/demo");
         for n in 0..(KEEP_BACKUPS + 4) {
-            backup(&scratch.0, "demo", "main.glsl", &format!("v{n}"))?;
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            backup(&scratch.0, scene, "main.glsl", &format!("v{n}"))?;
         }
-        let kept = backups_in(&backup_dir(&scratch.0, "demo", "main.glsl"));
+        let kept = backups_in(&backup_dir(&scratch.0, scene, "main.glsl"));
         assert_eq!(kept.len(), KEEP_BACKUPS, "the oldest are removed");
         assert_eq!(
-            latest_backup(&scratch.0, "demo", "main.glsl").as_deref(),
+            latest_backup(&scratch.0, scene, "main.glsl").as_deref(),
             Some(format!("v{}", KEEP_BACKUPS + 3).as_str()),
             "the newest is kept"
         );

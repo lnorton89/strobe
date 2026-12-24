@@ -1055,15 +1055,30 @@ impl UiState {
     /// Puts `path` first among the recent playlists (D481), once, keeping
     /// at most [`RECENT_PLAYLISTS`].
     pub fn remember_playlist(&mut self, path: &str) {
-        self.recent_playlists.retain(|known| known != path);
+        self.drop_recent(path);
         self.recent_playlists.insert(0, path.to_string());
         self.recent_playlists.truncate(RECENT_PLAYLISTS);
     }
 
-    /// Drops `path` from the recent playlists: it did not load (moved,
-    /// deleted, or broken), so offering it again would only fail again.
+    /// Drops `path`, which did not load, from the recent playlists if it is
+    /// gone: its folder is there and it is not. A drive that is not plugged
+    /// in and a typo made in Notepad both pass, and the list is the way back
+    /// (D1293).
     pub fn forget_playlist(&mut self, path: &str) {
-        self.recent_playlists.retain(|known| known != path);
+        let file = std::path::Path::new(path);
+        let gone = matches!(file.try_exists(), Ok(false))
+            && file.parent().is_some_and(std::path::Path::is_dir);
+        if gone {
+            self.drop_recent(path);
+        }
+    }
+
+    /// Takes `path` off the list, also where an older Strobe saved it
+    /// relative.
+    fn drop_recent(&mut self, path: &str) {
+        let whole = crate::trusted::whole_path(path);
+        self.recent_playlists
+            .retain(|known| crate::trusted::whole_path(known) != whole);
     }
 
     /// Whether the inspector group `name` is collapsed. A scene's sections
@@ -1163,7 +1178,8 @@ impl UiState {
         }
     }
 
-    fn save_now(&self) {
+    /// Queues the preferences to be written now, changed or not.
+    pub fn save_now(&self) {
         let Some(saver) = &self.saver else {
             return;
         };
@@ -1382,16 +1398,35 @@ mod tests {
             1,
             "once"
         );
-        state.forget_playlist("shows/3.toml");
-        assert!(
-            !state
-                .recent_playlists
-                .iter()
-                .any(|path| path == "shows/3.toml"),
-            "a playlist that did not load is dropped"
-        );
         let back = UiState::from_prefs(&state.to_prefs());
         assert_eq!(back.recent_playlists, state.recent_playlists, "saved");
+    }
+
+    #[test]
+    fn recent_playlists_forget_only_what_is_gone() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("strobe-recent {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let broken = dir.join("half typed.toml");
+        std::fs::write(&broken, "name = ")?;
+        let deleted = dir.join("deleted.toml");
+        let unplugged = dir.join("usb stick").join("show.toml");
+        let mut state = UiState::ephemeral();
+        for path in [&broken, &deleted, &unplugged] {
+            let path = path.display().to_string();
+            state.remember_playlist(&path);
+            state.forget_playlist(&path);
+        }
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(
+            state.recent_playlists,
+            [
+                unplugged.display().to_string(),
+                broken.display().to_string()
+            ],
+            "a drive that is away and a typing error both pass; a deleted file does not"
+        );
+        Ok(())
     }
 
     #[test]

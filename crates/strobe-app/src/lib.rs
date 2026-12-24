@@ -128,6 +128,7 @@ pub mod screenshot;
 pub mod script;
 pub mod senders;
 pub mod session;
+pub mod session_end;
 pub mod share_input;
 pub mod show;
 pub mod snapshot;

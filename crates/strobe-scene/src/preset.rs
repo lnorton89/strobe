@@ -542,7 +542,7 @@ fn write_synced(path: &Path, temp: &Path, text: &str) -> Result<(), PresetError>
             .and_then(|()| file.sync_all())
             .map_err(io(temp))?;
     }
-    std::fs::rename(temp, path).map_err(|source| {
+    crate::replace::replace(temp, path, crate::replace::BRIEF).map_err(|source| {
         // The rename already failed and is reported; the leftover is cleared on the next load.
         let _ = std::fs::remove_file(temp);
         PresetError::Io {
