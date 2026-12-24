@@ -2422,6 +2422,44 @@ fn a_grid_set_anew_does_not_move_the_beats() {
 }
 
 #[test]
+fn a_grid_that_stands_still_does_not_stop_the_beats_and_is_settled_when_it_moves() {
+    let mut clock = clock_for(&bars(16));
+    let frame = 1.0 / 60.0;
+    let heard = |beats| BeatInfo {
+        bpm: 120.0,
+        confidence: 0.9,
+        beats,
+        ..BeatInfo::SILENT
+    };
+    // Two seconds in which the analyser speaks every third frame only, a
+    // little faster than its tempo says.
+    let mut grid = 0.0;
+    for n in 1..=120 {
+        if n % 3 == 0 {
+            grid = f64::from(n) * frame * 2.02;
+        }
+        clock.tick(frame, &heard(grid));
+    }
+    assert!(
+        approx(clock.beats(), 4.04, 0.02),
+        "the grid's count, not the tempo's: {}",
+        clock.beats()
+    );
+    // The capture stalls for three seconds.
+    for _ in 0..180 {
+        clock.tick(frame, &heard(grid));
+    }
+    let stalled = clock.beats();
+    assert!(approx(stalled, 10.04, 0.02), "it runs on: {stalled}");
+    // And comes back, its grid having waited.
+    for n in 1..=60 {
+        clock.tick(frame, &heard(grid + f64::from(n) * frame * 2.0));
+    }
+    let after = clock.beats();
+    assert!(approx(after - stalled, 2.0, 0.05), "no jump: {after}");
+}
+
+#[test]
 fn a_resumed_cue_knows_its_beats_and_where_it_began() -> Result<()> {
     let playlist = bars(16);
     let mut clock = clock_for(&playlist);

@@ -3695,7 +3695,14 @@ fn moves_recorded_into_a_cue_are_saved_with_it_and_replayed_in_time() -> Result<
             "{api:?}: a sweep is a few points: {text}"
         );
 
-        // The first cue again: its lane plays with nobody at the slider.
+        // The operator turned the brightness down, so it is down on this cue
+        // as well, until they turn it up.
+        let carried = meta(&rig, "brightness")?;
+        assert!((carried - 0.125).abs() < 1e-3, "{api:?}: {carried}");
+        slide_output(&mut rig, "brightness", 0.5)?;
+        rig.frame(&mut show);
+
+        // The first cue again: its lanes play with nobody at the sliders.
         show.command(Command::JumpTo(0));
         rig.frame(&mut show);
         assert!(amount(&rig)? < 0.01, "{api:?}: from the cue's own value");
@@ -3705,7 +3712,9 @@ fn moves_recorded_into_a_cue_are_saved_with_it_and_replayed_in_time() -> Result<
         let half = amount(&rig)?;
         assert!((half - 0.5).abs() < 0.05, "{api:?}: half way: {half}");
         let red = live_centre(&rig)?[0];
-        assert!(red < 60, "{api:?}: darkened by the brightness lane: {red}");
+        assert!((115..=140).contains(&red), "{api:?}: on the picture: {red}");
+        let dark = meta(&rig, "brightness")?;
+        assert!((dark - 0.125).abs() < 1e-3, "{api:?}: the output's: {dark}");
 
         // Hold stops it, and it goes on from there.
         show.command(Command::Hold);
@@ -3728,7 +3737,7 @@ fn moves_recorded_into_a_cue_are_saved_with_it_and_replayed_in_time() -> Result<
         assert!(amount(&rig)? < 0.01, "{api:?}: its own amount");
         let brightness = meta(&rig, "brightness")?;
         assert!(
-            brightness > 0.3,
+            (brightness - 0.5).abs() < 1e-3,
             "{api:?}: the recorded brightness stays with its cue: {brightness}"
         );
         assert_eq!(

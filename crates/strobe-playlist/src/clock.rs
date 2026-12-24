@@ -255,6 +255,8 @@ pub struct PlaylistClock {
     beats: f64,
     /// The music's grid at the last tick.
     grid: f64,
+    /// Beats counted at the tempo since the grid last moved.
+    beats_ahead: f64,
     /// [`Self::began_at`].
     began: [f64; 2],
     /// Seconds added or removed by `extend`.
@@ -305,6 +307,7 @@ impl PlaylistClock {
             beats_counted: 0.0,
             beats: 0.0,
             grid: 0.0,
+            beats_ahead: 0.0,
             began: [0.0; 2],
             extension: 0.0,
             carry_extension: 0.0,
@@ -549,9 +552,10 @@ impl PlaylistClock {
         self.spend(dt, beat);
         if self.cue_begun {
             // The rest of the step, spent on the cue that began in it.
-            let left = self.elapsed - self.began[0];
-            self.beats_counted += left.max(0.0) * self.bpm_now() / 60.0;
+            let left = (self.elapsed - self.began[0]).max(0.0) * self.bpm_now() / 60.0;
+            self.beats_counted += left;
             self.beats = self.beats_counted;
+            self.beats_ahead = if grid == 0.0 { left } else { 0.0 };
         } else {
             self.count_beats(self.elapsed - before, grid);
         }
@@ -571,11 +575,21 @@ impl PlaylistClock {
             .last_beat
             .confident_bpm(self.config.confidence_threshold)
             .is_some();
-        self.beats_counted += if sure && (grid - even).abs() < JUMP_BEATS {
-            grid
+        // A grid that did not move has not been heard from this frame, or the
+        // capture has stalled: the beats run on at the tempo, and what they
+        // ran is taken off the grid's next step, which covers it.
+        let step = grid - self.beats_ahead;
+        if sure && grid == 0.0 {
+            self.beats_ahead += even;
+            self.beats_counted += even;
         } else {
-            even
-        };
+            self.beats_ahead = 0.0;
+            self.beats_counted += if sure && (step - even).abs() < JUMP_BEATS {
+                step
+            } else {
+                even
+            };
+        }
         self.beats = self.beats.max(self.beats_counted);
     }
 
