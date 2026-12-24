@@ -735,6 +735,7 @@ impl Lan {
         remaining: Option<f32>,
         held: bool,
         blackout: bool,
+        paused: bool,
         output_visible: bool,
         audio: AudioStatus,
     ) {
@@ -749,6 +750,7 @@ impl Lan {
         snapshot.remaining_ms = remaining.map(|seconds| (seconds.max(0.0).ceil() as u64) * 1000);
         snapshot.held = held;
         snapshot.blackout = blackout;
+        snapshot.paused = paused;
         snapshot.output_visible = output_visible;
         snapshot.audio_status = audio;
         app_end.publish(snapshot);
@@ -1249,6 +1251,7 @@ mod tests {
             Some(1.2),
             false,
             true,
+            false,
             true,
             AudioStatus::Active,
         );

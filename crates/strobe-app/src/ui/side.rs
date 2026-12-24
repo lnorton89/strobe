@@ -275,6 +275,7 @@ fn status_strip(
         {
             actions.push(Action::ToggleFullscreen);
         }
+        pause_buttons(ui, model, theme, actions);
         fps_reading(ui, model, readouts, theme);
         // The snapshot keeps its place at the right edge; the level bar
         // takes what is left between.
@@ -304,6 +305,40 @@ fn status_strip(
             .on_disabled_hover_text(tip);
         });
     });
+}
+
+/// Pause, or Resume and Step while paused (D1286). None with a playlist
+/// loaded, whose control is Hold, or with no scene playing.
+fn pause_buttons(ui: &mut Ui, model: &Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
+    let paused = model.transport.paused;
+    if !paused && (model.transport.cue.is_some() || model.playing.is_none()) {
+        return;
+    }
+    let (icon, tip) = if paused {
+        (
+            Icon::Play,
+            "Resume the scene (P; Ctrl+Shift+P while typing)",
+        )
+    } else {
+        (
+            Icon::Pause,
+            "Pause the scene: the output stays on this frame (P; Ctrl+Shift+P while typing)",
+        )
+    };
+    if widgets::icon_button(ui, theme, icon, tip).clicked() {
+        actions.push(Action::TogglePause);
+    }
+    if paused
+        && widgets::icon_button(
+            ui,
+            theme,
+            Icon::ChevronRight,
+            "Step one frame (O; Ctrl+Shift+O while typing)",
+        )
+        .clicked()
+    {
+        actions.push(Action::StepFrame);
+    }
 }
 
 /// The width the snapshot button takes, and the room kept for the tempo.

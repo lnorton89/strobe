@@ -366,6 +366,11 @@ pub enum ServerMessage {
         held: bool,
         /// Whether output is blacked out.
         blackout: bool,
+        /// Whether the scene is paused on a frame (D1286). Absent from the
+        /// message while it runs, as `next_note` is, so protocol version
+        /// 1's bytes are unchanged.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        paused: bool,
         /// Whether the output window is visible.
         output_visible: bool,
         /// Short audio input status suitable for a small screen.
@@ -719,6 +724,7 @@ mod tests {
             remaining_ms: Some(30_000),
             held: false,
             blackout: true,
+            paused: true,
             output_visible: true,
             audio_status: AudioStatus::Active,
         };

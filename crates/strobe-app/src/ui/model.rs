@@ -199,6 +199,10 @@ pub enum Action {
     /// cue's clock; without one there is nothing to hold and the app says
     /// so.
     ToggleHold,
+    /// Stop the free-running scene on its frame, or let it run (D1286).
+    TogglePause,
+    /// Draw one frame of a paused scene.
+    StepFrame,
     /// Hold the cue (or release it) whatever it is now (D941).
     SetHold(bool),
     /// Load the playlist file at this path (the LIST pane's field).
@@ -627,6 +631,8 @@ pub struct TransportPanel<'a> {
     pub scene_time: f32,
     /// Whether the output is blacked out.
     pub blackout: bool,
+    /// Whether the scene is paused (D1286).
+    pub paused: bool,
     /// Whether there is more than one scene to step through.
     pub can_step: bool,
     /// The scene the last load by hand replaced, which Back loads again

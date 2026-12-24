@@ -89,6 +89,8 @@ struct Scenario {
     playing: bool,
     failed: bool,
     blackout: bool,
+    /// The scene is paused (D1286).
+    paused: bool,
     output_visible: bool,
     /// Shown, and minimised (D1176).
     output_minimised: bool,
@@ -241,6 +243,7 @@ const BASE: Scenario = Scenario {
     playing: true,
     failed: false,
     blackout: false,
+    paused: false,
     output_visible: true,
     output_minimised: false,
     audio_live: true,
@@ -1873,6 +1876,7 @@ fn draw_core(
                     waiting: None,
                 }),
                 scene_time: 41.0,
+                paused: scenario.paused,
                 blackout: scenario.blackout,
                 can_step: scenario.scenes > 1,
                 back: scenario.back.then_some("04-scene-3"),
@@ -7849,5 +7853,108 @@ fn the_reaction_pictures_when_asked() -> Result<()> {
         Drive::SIZE,
         &dir.join("react-menu-card.png"),
     )?;
+    Ok(())
+}
+
+// ------------------------------------------------------ pause (D1286)
+
+/// The buttons `scenario` offers at `size`, by name, and the words drawn.
+fn pause_screen(scenario: Scenario, size: (f32, f32)) -> Result<(Vec<String>, Vec<String>)> {
+    let drawn = draw_events_with(scenario, size, vec![Vec::new(); 3], true)?;
+    let buttons = tree_nodes(&drawn)?
+        .into_iter()
+        .filter(|(role, _)| *role == egui::Role::Button)
+        .map(|(_, name)| name)
+        .collect();
+    let words = texts(&draw(scenario, size, 3)?)
+        .into_iter()
+        .map(|(_, text, _)| text)
+        .collect();
+    Ok((buttons, words))
+}
+
+#[test]
+fn a_paused_scene_is_marked_and_offers_resume_and_step() -> Result<()> {
+    const PAUSE: &str =
+        "Pause the scene: the output stays on this frame (P; Ctrl+Shift+P while typing)";
+    const RESUME: &str = "Resume the scene (P; Ctrl+Shift+P while typing)";
+    const STEP: &str = "Step one frame (O; Ctrl+Shift+O while typing)";
+    let has = |buttons: &[String], name: &str| buttons.iter().any(|b| b == name);
+    for size in [(1440.0, 900.0), (1366.0, 768.0)] {
+        let (buttons, words) = pause_screen(BASE, size)?;
+        assert!(has(&buttons, PAUSE), "{size:?}: {buttons:?}");
+        assert!(
+            !has(&buttons, STEP),
+            "{size:?}: nothing to step while running"
+        );
+        assert!(
+            !words.iter().any(|w| w == "PAUSED"),
+            "{size:?}: not marked while running"
+        );
+        let (buttons, words) = pause_screen(
+            Scenario {
+                paused: true,
+                ..BASE
+            },
+            size,
+        )?;
+        assert!(has(&buttons, RESUME), "{size:?}: {buttons:?}");
+        assert!(has(&buttons, STEP), "{size:?}: {buttons:?}");
+        assert!(
+            words.iter().any(|w| w == "PAUSED"),
+            "{size:?}: the preview says so; {words:?}"
+        );
+        assert!(
+            !words.iter().any(|w| w == "LIVE"),
+            "{size:?}: a frozen picture is not live; {words:?}"
+        );
+        assert!(
+            words.iter().any(|w| w == "Paused"),
+            "{size:?}: and the title bar, in every view; {words:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn pause_and_step_have_keys_and_the_chords_work_from_a_text_field() -> Result<()> {
+    let drawn = draw_events(
+        BASE,
+        (1440.0, 900.0),
+        vec![
+            vec![press(egui::Key::P, egui::Modifiers::NONE)],
+            vec![press(egui::Key::O, egui::Modifiers::NONE)],
+        ],
+    )?;
+    assert_eq!(
+        drawn.all_actions,
+        vec![Action::TogglePause, Action::StepFrame],
+        "P and O"
+    );
+    // Ctrl+F puts the keyboard in the search field.
+    let drawn = draw_events(
+        BASE,
+        (1440.0, 900.0),
+        vec![
+            vec![press(egui::Key::F, egui::Modifiers::COMMAND)],
+            Vec::new(),
+            vec![press(
+                egui::Key::P,
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            )],
+            vec![press(
+                egui::Key::O,
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            )],
+            // Pressed once more with no release between, so egui calls it
+            // a repeat: a fresh key shows the plain press is typing.
+            vec![press(egui::Key::B, egui::Modifiers::NONE), typed("b")],
+        ],
+    )?;
+    assert_eq!(
+        drawn.all_actions,
+        vec![Action::TogglePause, Action::StepFrame],
+        "a plain P is typing; the chords act"
+    );
     Ok(())
 }

@@ -471,6 +471,14 @@
 - **Work:** (1) listen with real music, and tune the default attack, release and amount by ear; (2) accept `strobe-autocontrol`'s suggested binding as a reaction with one click (I-03); (3) show and set reactions from the desktop remote and the phone page, which show the operator's value and no movement; (4) a reaction on a cue; (5) a frequency window of one's own beside the five bands; (6) more than one reaction on a control, and a circle for a pad; (7) reactions in the website's sandbox, where only an LFO at a free speed moves today, and whose engine is 3 kB under its gzipped budget (D1222); (8) a script that reads a reacting control, adds to it and writes it back climbs (D1219): hand such a script the operator's value; (9) a request for a context menu from UI Automation, once `accesskit_windows` carries it.
 - **Acceptance:** per part: (1) an owner's listen on two machines with the numbers it settled on; (2) an app test that accepting makes the reaction and dismissing makes none; (3) a remote test that a host's reaction reaches the controller and an edit comes back; (4) a playlist round trip; the rest a test each.
 
+### U-37 Pause on a real machine
+- **Status:** Built (D1286, D1287, 2026-12-24): Pause and Step for one scene by itself, and a paused reload at the same moment. Session tests on headless Mesa, shell tests on the controls and keys. Not run on Windows or any real GPU.
+- **Priority:** P2.
+- **Evidence:** every run so far is llvmpipe or a test.
+- **Work:** on the T480, native and ANGLE-D3D11, with the output fullscreen on a second display: pause a feedback scene (07-reaction-diffusion) and watch it for a minute; step it; change the window size and resume; blackout and back while paused; Save and reload from the Editor while paused; load a playlist while paused.
+- **Acceptance:** the projector holds one unchanged frame without flicker, each step moves it once, the PAUSED mark is seen in every view, a playlist and another scene resume, recorded in `hardware/T480.md`.
+- **Dependencies:** the T480 and a second display.
+
 ## Epic C — SSF, scripting and shader compatibility
 
 ### C-01 Finish meta controls

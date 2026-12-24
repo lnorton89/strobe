@@ -98,6 +98,10 @@ const FINAL_PASS_CALL: &str = "textureFinalPass";
 /// The step the script's load-time frame takes: one frame at 60 Hz.
 const FIRST_FRAME_DT: f32 = 1.0 / 60.0;
 
+/// The one frame a step of a paused scene takes (D1286): the nominal 60 Hz
+/// frame, whatever the output's rate.
+pub const STEP_DT: f32 = FIRST_FRAME_DT;
+
 /// The next [`Session::id`].
 static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -1022,6 +1026,47 @@ impl Session {
         self.send_script_uniforms();
     }
 
+    /// Takes a freshly loaded session to the moment `from`, the same scene
+    /// before an edit, stopped at, and draws it there without stepping
+    /// anything (D1287): the clock and an import's clock, the controls, the
+    /// pointer and date. The script starts over at that time, as a reload
+    /// starts it. `FRAMECOUNT` counts from 0 again, so a shader that fills
+    /// its buffers on the first frame does, and the buffers hold no history.
+    pub fn resume_moment(&mut self, from: &Session, audio: &mut AudioInput) {
+        self.time = from.time;
+        self.frame = 0;
+        self.restart_script(audio, self.time.seconds());
+        // After the script's load frame, whose writes the old values replace.
+        self.controls.carry_all_from(&from.controls);
+        self.meta.carry_all_from(&from.meta);
+        self.import_clock = from.import_clock;
+        self.last_mouse = from.last_mouse;
+        self.last_date = from.last_date;
+        let time = self.time.seconds();
+        let audio = audio.frame_at(time);
+        self.send_sound(audio);
+        // At the time it was last stepped with no `dt`, so this moves nothing.
+        let bass = audio.scalar("syn_BassLevel").unwrap_or(0.0);
+        if let Some(rate) = strobe_shadertoy::convert::clock_rate(&self.controls, bass) {
+            let itime = self.import_clock.step(time, 0.0, rate);
+            self.player.set_import_clock(Some(itime as f32));
+        }
+        self.player
+            .set_fill(strobe_scene::meta::MetaValues::read(&self.meta).fit_or_fill);
+        self.player.set_date(self.last_date);
+        self.player.set_sample_rate(audio.sample_rate);
+        self.player.render(&FrameInputs {
+            time,
+            frame: 0,
+            mouse: self.last_mouse,
+            audio: &audio.scalars,
+            controls: &self.controls,
+            transitions: self.transitions.values(),
+        });
+        self.frame = 1;
+        self.report_asset_problems();
+    }
+
     /// The targets (what the operator last asked for) of the scene's
     /// controls and of the meta controls, for carrying across a rebuilt GL
     /// context, with what each reacts to. The meta ones matter most: a master faded to 0 must not come
@@ -1419,6 +1464,154 @@ mod tests {
             .find(name)
             .and_then(|index| session.controls.target(index))
             .map(|values| values[0])
+    }
+
+    /// A scene with a smoothed control and a buffer that brightens by 8/255
+    /// a frame, so a frame that was drawn shows.
+    fn feedback_scene(tag: &str) -> anyhow::Result<TempScene> {
+        let dir = std::env::temp_dir().join(format!(
+            "strobe-session-{tag}-{}.synScene",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let scene = TempScene(dir);
+        std::fs::write(
+            scene.0.join("scene.json"),
+            r#"{ "CONTROLS": [ { "NAME": "level", "TYPE": "slider smooth", "DEFAULT": 0.0 } ],
+                 "PASSES": [ { "TARGET": "trail", "WIDTH": "$WIDTH", "HEIGHT": "$HEIGHT" } ] }"#,
+        )?;
+        std::fs::write(
+            scene.0.join("main.glsl"),
+            "vec4 renderMain() {\n\
+                 if (PASSINDEX == 0.0) return texture(trail, _uv) + vec4(8.0 / 255.0, 0.0, 0.0, 1.0);\n\
+                 return vec4(texture(trail, _uv).r, fract(TIME * 7.0), level, 1.0);\n\
+             }",
+        )?;
+        Ok(scene)
+    }
+
+    #[test]
+    fn a_paused_scene_stands_still_and_a_step_moves_one_frame() -> anyhow::Result<()> {
+        let scene = feedback_scene("pause")?;
+        let headless = match strobe_gfx::Headless::new(strobe_gfx::Api::DesktopCore33) {
+            Ok(headless) => headless,
+            Err(error) if std::env::var_os("STROBE_REQUIRE_HEADLESS_GL").is_none() => {
+                strobe_gfx::skip::note(format_args!("no headless context ({error})"));
+                return Ok(());
+            }
+            Err(error) => return Err(anyhow::anyhow!("headless context required: {error}")),
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut audio = AudioInput::new(false);
+        let mut session = Session::load(gl, &caps, &scene.0, "pause", [32, 32], 0.0, &mut audio)
+            .map_err(|e| anyhow::anyhow!("load failed: {e}"))?;
+        let mut pause = crate::pause::Pause::default();
+        // What the app does each output frame.
+        let frame =
+            |pause: &mut crate::pause::Pause, session: &mut Session, audio: &mut AudioInput| {
+                if let Some(dt) = pause.frame_dt(0.1) {
+                    session.advance(dt, audio, Mouse::default(), [0.0; 4]);
+                }
+            };
+        for _ in 0..4 {
+            frame(&mut pause, &mut session, &mut audio);
+        }
+        pause.pause();
+        let (time, count) = (session.time(), session.frame);
+        let held = session.player.read_output();
+        // A surfaceless context has no window to read back, so the two
+        // presents are judged by the texture each one puts up.
+        let presented = || {
+            session.player.present([64, 48]);
+            session.player.read_output()
+        };
+        let (first, second) = (presented(), presented());
+        assert!(
+            first.iter().any(|byte| *byte != 0),
+            "a picture, so the comparison means something"
+        );
+        assert!(
+            first == second,
+            "two presents of a paused frame are the same"
+        );
+        for _ in 0..5 {
+            frame(&mut pause, &mut session, &mut audio);
+        }
+        assert_eq!(session.time().to_bits(), time.to_bits(), "TIME stands");
+        assert_eq!(session.frame, count, "FRAMECOUNT stands");
+        assert!(
+            session.player.read_output() == held,
+            "and so do the picture and its buffer"
+        );
+
+        pause.step();
+        frame(&mut pause, &mut session, &mut audio);
+        frame(&mut pause, &mut session, &mut audio);
+        assert_eq!(session.frame, count + 1, "one frame");
+        assert!(
+            (session.time() - time - STEP_DT).abs() < 1e-6,
+            "of the nominal length, not the measured: {} after {time}",
+            session.time()
+        );
+        let red = |pixels: &[u8]| i32::from(pixels.first().copied().unwrap_or(0));
+        assert_eq!(
+            red(&session.player.read_output()) - red(&held),
+            8,
+            "the buffer drew once"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_paused_reload_draws_the_moment_it_stopped_at() -> anyhow::Result<()> {
+        let scene = feedback_scene("reload")?;
+        let headless = match strobe_gfx::Headless::new(strobe_gfx::Api::DesktopCore33) {
+            Ok(headless) => headless,
+            Err(error) if std::env::var_os("STROBE_REQUIRE_HEADLESS_GL").is_none() => {
+                strobe_gfx::skip::note(format_args!("no headless context ({error})"));
+                return Ok(());
+            }
+            Err(error) => return Err(anyhow::anyhow!("headless context required: {error}")),
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut audio = AudioInput::new(false);
+        let load = |audio: &mut AudioInput| {
+            Session::load(gl, &caps, &scene.0, "reload", [32, 32], 0.0, audio)
+                .map_err(|e| anyhow::anyhow!("load failed: {e}"))
+        };
+        let mut before = load(&mut audio)?;
+        let level = before
+            .controls
+            .find("level")
+            .ok_or_else(|| anyhow::anyhow!("no level control"))?;
+        before.controls.set(level, None, &[1.0]);
+        for _ in 0..3 {
+            before.advance(0.1, &mut audio, Mouse::default(), [0.0; 4]);
+        }
+        let mut after = load(&mut audio)?;
+        after.resume_moment(&before, &mut audio);
+        assert_eq!(
+            after.time().to_bits(),
+            before.time().to_bits(),
+            "the same TIME"
+        );
+        assert_eq!(after.frame, 1, "one frame drawn, counted from 0");
+        assert_eq!(
+            after.controls.output(level),
+            before.controls.output(level),
+            "a control part way to its target is where it was"
+        );
+        let (was, now) = (before.player.read_output(), after.player.read_output());
+        let pixel = |pixels: &[u8], channel: usize| pixels.get(channel).copied().unwrap_or(0);
+        assert_eq!(
+            (pixel(&now, 1), pixel(&now, 2)),
+            (pixel(&was, 1), pixel(&was, 2)),
+            "what comes from TIME and the control is as it was"
+        );
+        assert_eq!(pixel(&now, 0), 8, "the buffer starts over: no history");
+        Ok(())
     }
 
     #[test]

@@ -236,6 +236,10 @@ pub enum CommandId {
     RestartCue,
     /// Go to the first cue of the next section (needs a playlist).
     SkipSection,
+    /// Stop the free-running scene on its frame, or let it run (D1286).
+    TogglePause,
+    /// Draw one frame of a paused scene.
+    StepFrame,
     /// Black out the output, or bring it back.
     ToggleBlackout,
     /// Black out the output; already black stays black.
@@ -284,7 +288,7 @@ pub enum CommandId {
 
 impl CommandId {
     /// Every command, in the order the help text lists them.
-    pub const ALL: [CommandId; 27] = [
+    pub const ALL: [CommandId; 29] = [
         Self::PrevScene,
         Self::NextScene,
         Self::BackToScene,
@@ -294,6 +298,8 @@ impl CommandId {
         Self::ExtendCue,
         Self::RestartCue,
         Self::SkipSection,
+        Self::TogglePause,
+        Self::StepFrame,
         Self::ToggleBlackout,
         Self::BlackoutOn,
         Self::BlackoutOff,
@@ -327,6 +333,8 @@ impl CommandId {
             Self::ExtendCue => "extend_cue",
             Self::RestartCue => "restart_cue",
             Self::SkipSection => "skip_section",
+            Self::TogglePause => "toggle_pause",
+            Self::StepFrame => "step_frame",
             Self::ToggleBlackout => "toggle_blackout",
             Self::BlackoutOn => "blackout_on",
             Self::BlackoutOff => "blackout_off",
@@ -369,6 +377,8 @@ impl CommandId {
             | Self::GenerateControls
             | Self::UndoControls
             | Self::ToggleControlsView => false,
+            // A pad must not freeze the projector mid-show (D1286).
+            Self::TogglePause | Self::StepFrame => false,
             Self::NextScene
             | Self::PrevScene
             | Self::BackToScene
@@ -404,6 +414,8 @@ impl CommandId {
             Self::ExtendCue => "Extend cue by 30 s",
             Self::RestartCue => "Restart cue",
             Self::SkipSection => "Skip section",
+            Self::TogglePause => "Pause / resume",
+            Self::StepFrame => "Step one frame",
             Self::ToggleBlackout => "Blackout",
             Self::BlackoutOn => "Blackout on",
             Self::BlackoutOff => "Blackout off",
@@ -438,6 +450,8 @@ impl CommandId {
             | Self::ExtendCue
             | Self::RestartCue
             | Self::SkipSection
+            | Self::TogglePause
+            | Self::StepFrame
             | Self::ToggleBlackout
             | Self::BlackoutOn
             | Self::BlackoutOff
@@ -471,6 +485,8 @@ impl CommandId {
                 ..Chord::plain(Key::Right)
             },
             Self::ToggleBlackout => Chord::plain(Key::B),
+            Self::TogglePause => Chord::plain(Key::Letter('P')),
+            Self::StepFrame => Chord::plain(Key::Letter('O')),
             Self::ToggleFullscreen => Chord::plain(Key::F11),
             Self::FocusBrowserSearch => Chord::command(Key::F),
             Self::CloseTopmostPane => Chord::plain(Key::Escape),
@@ -504,6 +520,15 @@ impl CommandId {
             Self::ToggleBlackout => Some(Chord {
                 shift: true,
                 ..Chord::command(Key::B)
+            }),
+            // The Editor is where a shader is stepped through.
+            Self::TogglePause => Some(Chord {
+                shift: true,
+                ..Chord::command(Key::Letter('P'))
+            }),
+            Self::StepFrame => Some(Chord {
+                shift: true,
+                ..Chord::command(Key::Letter('O'))
             }),
             Self::NextScene
             | Self::PrevScene
@@ -544,6 +569,8 @@ impl CommandId {
             | Self::BackToScene
             | Self::ExtendCue
             | Self::RestartCue
+            | Self::TogglePause
+            | Self::StepFrame
             | Self::ToggleBlackout
             | Self::BlackoutOn
             | Self::BlackoutOff
@@ -1007,6 +1034,8 @@ mod tests {
         assert_eq!(
             unmappable,
             [
+                "toggle_pause",
+                "step_frame",
                 "focus_browser_search",
                 "toggle_controls_view",
                 "close_topmost_pane",

@@ -510,6 +510,40 @@ impl ControlBank {
         taken
     }
 
+    /// Takes on the whole state of every control that `from` also has,
+    /// defined the same: targets, outputs, speed integrals and reactions.
+    /// For a paused scene reloaded at the moment it stopped (D1287); a
+    /// control whose definition changed keeps what it loaded with.
+    pub fn carry_all_from(&mut self, from: &ControlBank) {
+        let mut bring: Vec<(usize, Option<Slot>)> = Vec::new();
+        for (index, (def, state)) in self.defs.iter().zip(self.states.iter_mut()).enumerate() {
+            let theirs = from
+                .by_exact
+                .get(&def.name)
+                .filter(|&&i| from.defs.get(i) == Some(def))
+                .and_then(|&i| Some((from.states.get(i)?, from.slot(i))));
+            let Some((theirs, slot)) = theirs else {
+                continue;
+            };
+            *state = theirs.clone();
+            bring.push((index, slot.cloned()));
+        }
+        for (index, slot) in bring {
+            let Some(slot) = slot else {
+                self.clear_reaction(index);
+                continue;
+            };
+            self.set_reaction(index, slot.reaction);
+            if let Some(mine) = self
+                .reactions
+                .as_deref_mut()
+                .and_then(|reactions| reactions.slots.get_mut(index))
+            {
+                *mine = Some(slot);
+            }
+        }
+    }
+
     /// Advances every output by `dt` seconds.
     pub fn tick(&mut self, dt: f32) {
         self.tick_at(dt, 1.0);

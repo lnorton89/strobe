@@ -73,6 +73,8 @@ pub struct Snapshot {
     pub held: bool,
     /// Whether the output is blacked out.
     pub blackout: bool,
+    /// Whether the scene is paused (D1286).
+    pub paused: bool,
     /// Whether the output window is shown.
     pub output_visible: bool,
     /// The audio input, in a word.
@@ -88,6 +90,7 @@ impl Default for Snapshot {
             remaining_ms: None,
             held: false,
             blackout: false,
+            paused: false,
             output_visible: false,
             audio_status: AudioStatus::Unknown,
         }
@@ -105,6 +108,7 @@ impl Snapshot {
             remaining_ms: self.remaining_ms,
             held: self.held,
             blackout: self.blackout,
+            paused: self.paused,
             output_visible: self.output_visible,
             audio_status: self.audio_status,
         }

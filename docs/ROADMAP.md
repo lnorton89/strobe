@@ -45,6 +45,11 @@ which backend proved a claim.
 
 ### In flight
 
+- **Pause and step (D1286, D1287, 2026-12-24).** P stops a scene that runs by
+  itself on its frame (time, script, audio uniforms and feedback), O draws the
+  next one, and an Editor reload while paused comes back at the same instant.
+  A playlist keeps Hold. By tests on headless Mesa; the T480 check is U-37.
+
 - **Any control reacts (D1219 to D1224, 2026-12-23).** Right-click a control and
   it moves with a band, an event (beat, downbeat, drop, breakdown, new song) or an LFO, with
   attack, release and amount, round the value the operator set, which nothing

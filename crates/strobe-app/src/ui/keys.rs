@@ -334,6 +334,8 @@ pub fn run(command: CommandId, model: &mut Model<'_>, actions: &mut Vec<Action>)
         CommandId::ExtendCue => actions.push(Action::ExtendCue),
         CommandId::RestartCue => actions.push(Action::RestartCue),
         CommandId::SkipSection => actions.push(Action::SkipSection),
+        CommandId::TogglePause => actions.push(Action::TogglePause),
+        CommandId::StepFrame => actions.push(Action::StepFrame),
         CommandId::ToggleBlackout => {
             actions.push(Action::SetBlackout(!model.transport.blackout));
         }
@@ -532,6 +534,8 @@ mod tests {
             egui::Key::K,
             egui::Key::L,
             egui::Key::Z,
+            egui::Key::P,
+            egui::Key::O,
         ];
         for command in CommandId::ALL {
             let Some(wanted) = command.chord().map(|chord| chord.key) else {
