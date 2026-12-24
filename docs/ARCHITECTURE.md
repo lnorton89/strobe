@@ -29,7 +29,7 @@ A Cargo workspace of twenty crates. The rules that matter:
 | [`strobe-script`](../crates/strobe-script/README.md) | The QuickJS host for Synesthesia's JavaScript API, with an interrupt budget and a conformance suite. |
 | [`strobe-audio`](../crates/strobe-audio/README.md) | Capture on its own thread, FFT, bands, onsets, BPM, and the audio textures; a synthetic 120 BPM track for tests. |
 | [`strobe-playlist`](../crates/strobe-playlist/README.md) | Playlists: the model, TOML, inheritance, the seeded generator, the timeline and the playback clock. Pure. |
-| [`strobe-io`](../crates/strobe-io/README.md) | Show control: MIDI and OSC workers, mappings with learn and soft takeover, macros, OSC feedback, `show-control.json`. Never touches GL. |
+| [`strobe-io`](../crates/strobe-io/README.md) | Show control: MIDI, game controller and OSC workers, mappings with learn and soft takeover, macros, OSC feedback, `show-control.json`. Never touches GL. |
 | [`strobe-net`](../crates/strobe-net/README.md) | TCP and UDP sockets read with a timeout that lose nothing when it runs out, which Windows' own do (D1143). Every socket that waits is one of these. std only. |
 | [`strobe-shadertoy`](../crates/strobe-shadertoy/README.md) | Shadertoy import: URL and id parsing, the converter to a scene folder, the REST client, texture cache, the loopback listener, and `strobe-import`. |
 | [`strobe-autocontrol`](../crates/strobe-autocontrol/README.md) | Control generation: finds candidate literals, rewrites them to uniforms, renders to score each one, keeps those that matter. Also the `strobe-autocontrol` binary. |
@@ -67,13 +67,13 @@ assembler makes real SSF code valid GLSL ES:
 ### A frame in brief
 
 One thread owns the GL context and runs the frame. Workers for audio,
-MIDI, OSC, OSC feedback, the import listener, the LAN remote and its
+MIDI, game controllers, OSC, OSC feedback, the import listener, the LAN remote and its
 discovery, webcam capture, file dialogs, file saving and the crash monitor
 only hand values to it, through bounded queues it never waits on.
 Each output frame, in order:
 
-1. Drain MIDI and OSC into the control banks and commands, and queue OSC
-   feedback for what has changed.
+1. Drain MIDI, game controllers and OSC into the control banks and commands,
+   and queue OSC feedback for what has changed.
 2. Advance the playlist clock: start cues, warm up the next scene, and run
    transitions.
 3. Advance each live scene:
@@ -115,7 +115,7 @@ crates/
 ├── strobe-autocontrol  Auto-generated controls: finds tunable literals, rewrites them to uniforms, keeps those that measurably change the image
 ├── strobe-app          winit event loop, control window (egui) + output window, wiring
 ├── strobe-playlist     Playlist model, TOML, generator, timeline, playback clock (pure)
-├── strobe-io           Show control: MIDI and OSC workers, mappings, learn, soft takeover, macros (no GL)
+├── strobe-io           Show control: MIDI, gamepad and OSC workers, mappings, learn, soft takeover, macros (no GL)
 ├── strobe-net          Sockets with a read timeout that lose no data on Windows (std only)
 ├── strobe-remote       LAN remote: protocol, app-thread bridge, pairing, and the opt-in listener
 ├── strobe-projector    Projector power: PJLink + NTCONTROL, the token-protected web page, `pj` and its headless service
@@ -155,7 +155,7 @@ Arrows point at what a crate depends on; this is `cargo metadata`'s
 workspace graph. `strobe-playlist`, `strobe-net`, `strobe-capture`,
 `strobe-output` and
 `strobe-diag` depend on no Strobe crate, and `strobe-remote` only on
-`strobe-net`; `strobe-io` brings in `midir` and `rosc`, and
+`strobe-net`; `strobe-io` brings in `midir`, `rosc` and, on Windows and macOS, `gilrs`, and
 `strobe-remote` `serde`, `serde_json`, `sha1`, `sha2`, `hmac` and `getrandom`. The app runs
 `strobe-autocontrol` in a worker process (D202); the browser build runs it on
 the page's one context, a step at a time (D558).
@@ -180,12 +180,13 @@ the page's one context, a step at a time (D558).
   feature, off for every crate that links it, so the library also builds for
   the browser.
 - `strobe-io` depends on `strobe-scene` (for `ControlBank`, name matching
-  and presets) and on `rosc` and `midir`, and **never on `strobe-gfx`**, a
+  and presets) and on `rosc`, `midir` and `gilrs`, and **never on `strobe-gfx`**, a
   window or egui. It writes controls only through `ControlBank`, so toggle,
-  bang and smoothing semantics have one implementation (D170). Its two worker
+  bang and smoothing semantics have one implementation (D170). Its three worker
   threads own every blocking call and hand typed events to the app through
   bounded queues the app drains once per frame: notes, OSC and status in
-  order, and the latest value of each MIDI fader (D171, D421).
+  order, and the latest value of each MIDI fader, stick and trigger (D171, D421,
+  D1323).
 - `strobe-remote` depends on `strobe-net` alone among Strobe's crates and never on a window,
   egui or `strobe-gfx`. Its listener runs on threads of its own and reaches
   the app only through `bridge`: commands in on a bounded queue, a
@@ -343,10 +344,11 @@ threads only ever hand values *to* it.
    the perf: line's counting and the live perf feed (D206, D567); render-size
    housekeeping (`settle_resize`)
 1b. Show control (`Running::drain_remote`, `app::remote`): take up to 256 queued
-    MIDI and OSC events (never blocks), run each through `strobe_io::Engine`,
+    MIDI, game controller and OSC events (never blocks), run each through `strobe_io::Engine`,
     which writes the live session's scene and meta `ControlBank`s directly and
     returns commands, cue jumps, fav-slot and preset recalls, which the app
-    carries out through the same `Action`s the buttons send (D171, D173)
+    carries out through the same `Action`s the buttons send (D171, D173); then
+    `Engine::tick` moves what a held stick is pushing (D1322)
 1c. LAN remote, only while it is on (`Running::drain_lan`, `app::lan`): take
     up to 8 commands off `strobe_remote::bridge` (never blocks), check each
     against the app's state, run it through its command's `Action`, answer
@@ -504,7 +506,7 @@ transport strip: prev, hold, next, NOW and NEXT, time, BPM, BLACKOUT
 macros: the operator's pinned Performance Macros (the scene's first controls until there is one)
 help bar: what the control under the pointer does
 ```
-The Mappings view (`ui::map`) holds the OSC and MIDI connections, the macro
+The Mappings view (`ui::map`) holds the OSC, MIDI and game controller connections, the macro
 set, the mappings with learn and the activity monitor (D177, D467); the
 side panel's Presets tab holds the presets and, in a short window, the eight
 fav slots (`ui::presets`, D176, D484).
@@ -523,7 +525,8 @@ Portable modules (no egui, unit-tested anywhere): `color`, `palette`,
 `motion`, `icon`, `workspace` (the pane model and how it fits a window),
 `prefs`, `commands`, and `library` (search, filter, health and stepping). The
 egui layer is `ui/`: `theme`, `motion` and `icon` bind the portable ones;
-`fonts` loads the system's Segoe UI (D465); `widgets`, `form` (pages, group
+`fonts` installs the bundled Google Sans Flex and the system's Segoe UI
+behind it (D465, D1250); `widgets`, `form` (pages, group
 cards, setting rows, toggles, fields: the grammar every pane uses, D466) and
 `modal` are the shared vocabulary; `shell` composes `chrome` (title bar and
 rail), `side` (the side panel), `perform`, `transport`, `macros` and `help`

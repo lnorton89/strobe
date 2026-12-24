@@ -15,7 +15,7 @@
 //!   show (D1177).
 //! - [`script`], [`mouse`]: a scene's `script.js` at run time, and the
 //!   pointer uniforms it and the shaders read.
-//! - [`audio`]: live capture or synthetic audio, and its settings.
+//! - [`audio`]: live capture, silence or the synthetic track, and its settings.
 //! - [`live`]: live sources behind `syn_Media`, webcams (D528) and Spout
 //!   and NDI input (D575): the registry the player asks for a source by
 //!   name, and listing each kind off the frame thread; [`share_input`] is
@@ -102,6 +102,7 @@ pub mod library;
 pub mod link_helper;
 pub mod live;
 pub mod localtime;
+pub mod merge;
 pub mod motion;
 pub mod mouse;
 pub mod onair;
@@ -114,6 +115,7 @@ pub mod perf;
 pub mod perf_feed;
 pub mod perf_watch;
 pub mod picker;
+pub mod placement;
 pub mod pointer;
 pub mod prefs;
 pub mod prerender;

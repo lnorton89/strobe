@@ -614,7 +614,7 @@ fn cell(
 /// The entries every card's menu has: what to do with the macro.
 fn card_items(ui: &mut Ui, chosen: &mut Option<Intent>) {
     let items = [
-        ("Learn a MIDI or OSC source", Intent::Learn),
+        ("Learn what moves it", Intent::Learn),
         ("Move earlier", Intent::Earlier),
         ("Move later", Intent::Later),
         ("Unpin", Intent::Unpin),

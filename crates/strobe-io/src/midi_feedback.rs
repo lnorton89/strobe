@@ -167,7 +167,10 @@ fn device_of(source: &Source) -> Option<&str> {
         | Source::MidiPitchBend { device, .. }
         | Source::MidiPressure { device, .. }
         | Source::MidiKeyPressure { device, .. } => device.as_deref(),
-        Source::MidiProgram { .. } | Source::Osc { .. } => None,
+        Source::MidiProgram { .. }
+        | Source::Osc { .. }
+        | Source::PadAxis { .. }
+        | Source::PadButton { .. } => None,
     }
 }
 
@@ -227,7 +230,9 @@ fn message_for(
         Source::MidiPressure { .. }
         | Source::MidiKeyPressure { .. }
         | Source::MidiProgram { .. }
-        | Source::Osc { .. } => None,
+        | Source::Osc { .. }
+        | Source::PadAxis { .. }
+        | Source::PadButton { .. } => None,
     }
 }
 

@@ -82,7 +82,7 @@ and `scenes/` this way.
 | `app` | The winit application and the frame loop (`redraw_output` is the frame). |
 | `session` | One scene: load, advance (clock, audio, script, controls), render, prime, restart its clock. |
 | `show` | A playlist being played (D150-D158): `run::Show` (precompile, now in the background where the driver compiles in parallel, D859; clock events, warm-up, transitions), `cache`, `resolve`, `start`, `resume`, `watch`, `view`, `generate`, `beat`, and the authoring side, `edit` (one pure function per change to a cue) and `paste` (a Shadertoy URL or id pasted onto the cue list). |
-| `audio` | `AudioInput`: live capture started on a thread, with synthetic fallback and settings (device, reactivity, speed, tap tempo). |
+| `audio` | `AudioInput`: live capture started on a thread, silence when no input is open, and settings (device, levels and hits, moments, speed, tap tempo). |
 | `camera` | Webcams behind `syn_Media` (D528): the registry the player asks for a camera by name over `strobe-capture`, and listing cameras off the frame thread. |
 | `prerender` | The library's scenes loaded and drawn once at launch and after a rescan, parked lean, compiled in the background (D859), and handed out only while their folder is unchanged (D542). |
 | `projectors` | Projector power (D502): `projectors.json`, power and status on worker threads, and the web page's service. |
@@ -98,6 +98,7 @@ and `scenes/` this way.
 | `library`, `console`, `stats` | The data the UI shows: scenes with their tags (D205), health and search over names and tags, the console, frame timings. |
 | `lan` | The LAN remote as the app holds it: the `strobe_remote::server` listener and the discovery responder and scanner, the app end of its bridge, which commands may run now (`refusal`), the 10 Hz state publish, and what Settings and the title bar show (D254, D468). |
 | `desktop`, `trusted`, `venue` | Controlling another Strobe: the viewer, input translation and the bounded JPEG capture and decode workers (D275); the controller's proof of a venue trust file, its retry schedule and what a refusal says (D294); venue mode's launch-time pieces, `--make-remote-trust` and loading `--remote-trust` so a failure is reported without stopping the show (D288). |
+| `placement` | Where each window was when last up, so that the pair rebuilt after a lost context goes back there, across monitors and scales (D1295). |
 | `picker` | Native file and folder dialogs (`rfd`, the Browse buttons) on a thread of their own, polled for their answer, so the frame loop never waits on one (D470). |
 | `output_monitor` | Which monitor the output goes to, followed by name, position and size across display changes (D400, D451). |
 | `import` | Shadertoy import: the worker thread that runs the converter, the panel's state, and the listener's handler (D113, D114, D116). |
@@ -132,7 +133,7 @@ Flags (from the clap `Cli`):
 | `--no-prerender` | off | Do not prerender the library's scenes this run, whatever Settings says (D542). |
 | `--render-scale <f>` | `1.0` | Render resolution as a fraction of the output window, 0.25 to 1.0. |
 | `--no-adaptive` | off | Turn adaptive resolution off; the scale stays where you put it. |
-| `--audio auto\|synthetic\|ambient` | `auto` | Capture an input device (synthetic fallback), always the fixed 120 BPM pattern, or that pattern without its hits and beats. |
+| `--audio auto\|synthetic\|ambient` | `auto` | Capture an input device (silence with none open), always the fixed 120 BPM pattern, or that pattern without its hits and beats. |
 | `--spout <name>`, `--spout-clean <name>`, `--ndi <name>`, `--ndi-groups <list>`, `--ndi-fps <n>`, `--share-size <WxH\|picture>` | off | Turn on and name the list's first Spout sender of the full output, the clean Spout sender (the picture before the output's look, never blacked out) and the first NDI sender, adding one if the list has none; set the NDI groups and frame-rate cap on every NDI sender; and the shared size. For this run; Settings > Output > Sharing is the list of senders that is saved (D570-D574, D1075, D1077). |
 | `--show-output`, `--fullscreen`, `--output-monitor <n>` | off | Show the output window at launch, fullscreen, on monitor N as Settings numbers them (D451 waits for one not connected yet). |
 | `--playlist <file>`, `--no-resume` | none | Load a playlist at launch (everything compiles before the first cue); start it from the top rather than where it was. |
@@ -140,6 +141,7 @@ Flags (from the clap `Cli`):
 | `--osc-port <n>` | `9000` | The UDP port, for this run. |
 | `--osc-all-interfaces` | off | Listen on every network interface, for this run only. OSC has no password (D172); never saved. |
 | `--no-midi` | off | Do not open MIDI input devices, for this run. |
+| `--no-gamepad` | off | Do not read game controllers, for this run (D1320). |
 | `--show-control <file>` | data dir's `show-control.json` | Read mappings, macros, fav slots and hotkeys from this file. |
 | `--screenshot <path>` | none | Render `--frames` frames, write `<path>-control.png` and `<path>-output.png`, exit. |
 | `--frames <n>` | `60` | Frames before the screenshot; requires `--screenshot`. |
@@ -262,8 +264,8 @@ runs are listed in [`DEBUGGING.md`](../../docs/DEBUGGING.md).
   ANGLE; a forced backend is retried, never abandoned (D66).
 - **The console is a view of `strobe-diag`'s ring** (D60), not a second log;
   failures are structured records.
-- **Audio belongs to the app and falls back to synthetic by capture state**
-  (D61), so switching scenes never restarts capture or loses a tapped tempo.
+- **Audio belongs to the app, and with no input open nothing reacts** (D61,
+  D1227), so switching scenes never restarts capture or loses a tapped tempo.
 - **Script uniforms are compiled in at load** from the script's first frame
   (D62), so no shader compiles during playback.
 - **GPU timing never waits, and adaptation holds for a second after a scene

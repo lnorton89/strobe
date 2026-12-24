@@ -110,7 +110,7 @@ honours `CARGO` and `RUSTC` if set.
 
 `clippy no-midi` is `cargo clippy -p strobe-io --no-default-features
 --all-targets -- -D warnings`: the show-control crate without its `midi`
-feature, which `--all-features` never builds. It runs on Linux only and is
+and `gamepad` features, which `--all-features` never builds. It runs on Linux only and is
 skipped, with that reason, elsewhere.
 
 Some steps report `MISSING` with the command that enables them, which makes

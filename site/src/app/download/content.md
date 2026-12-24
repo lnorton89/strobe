@@ -48,7 +48,7 @@ you only need to turn a crash report into function names.
 
 - A GPU with OpenGL 3.3, or failing that Direct3D 11. Strobe picks one by itself. The slowest GPUs tested so far are an Intel UHD 620 and an AMD Vega 3.
 - 64-bit Windows. It has been checked on Windows 10 and Windows 11.
-- An audio input for audio-reactive scenes. Without one, Strobe plays a synthetic 120 BPM track.
+- An audio input for audio-reactive scenes. Without one, scenes play but nothing reacts.
 
 <!-- @linux -->
 

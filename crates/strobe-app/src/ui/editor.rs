@@ -404,6 +404,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
                     .layouter(&mut layouter)
                     .show(ui);
                 widgets::name_control(ui, output.response.id, &tab.file);
+                super::clipboard::mark_code(ui.ctx(), output.response.id);
                 if output.response.changed() && tab.file == editor::SCENE_JSON {
                     // The refusal was about the text before this edit.
                     *invalid = None;

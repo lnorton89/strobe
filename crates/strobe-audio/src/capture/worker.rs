@@ -282,6 +282,9 @@ pub(crate) fn run(
             match outcome {
                 Ok(opened) => {
                     follow_rate(&mut analyzer, opened.sample_rate);
+                    analyzer.input_opened();
+                    // What this computer plays has no room in it (D1227).
+                    analyzer.set_microphone(!opened.loopback);
                     // Another source may be far quieter or louder: measure
                     // its levels afresh (P-18, D913). The same device coming
                     // back keeps its history.

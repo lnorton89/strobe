@@ -3,7 +3,7 @@
 // Description:  A mapping: one source, one target, and how the one becomes
 //               the other (range, curve, inversion, button mode, takeover).
 //
-// Dependencies: crate::{event, target, curve, takeover}; serde
+// Dependencies: crate::{event, target, curve, takeover, gamepad}; serde
 // ============================================================================
 
 //! The mapping model (UI_DESIGN section 15).
@@ -32,6 +32,10 @@
 //! - **`threshold`**: where an analog source counts as "pressed" when it
 //!   drives a button-like target (a command, a bang, a toggle). It releases
 //!   [`HYSTERESIS`] below, so a shaky fader at the line does not machine-gun.
+//! - **`axis`**, **`speed`** and **`dead_zone`** (D1321, D1322): how a game
+//!   controller's stick or trigger drives. Pushing it moves the control
+//!   ([`AxisMode::Rate`]), or the control is where it is
+//!   ([`AxisMode::Position`]). Left out, each is the axis's own default.
 //!
 //! A mapping is plain data in `show-control.json`. Its runtime state (the
 //! pickup, whether it is held down) is `#[serde(skip)]` and is not part of
@@ -39,6 +43,7 @@
 
 use crate::curve::Curve;
 use crate::event::{Signal, Source};
+use crate::gamepad::{self, AxisMode, DEFAULT_SPEED, MAX_SPEED};
 use crate::takeover::{Pickup, Takeover};
 use crate::target::Target;
 use serde::{Deserialize, Serialize};
@@ -148,6 +153,11 @@ pub struct Runtime {
     pub down: bool,
     /// Soft takeover.
     pub pickup: Pickup,
+    /// How far the stick or trigger is pushed, its dead zone taken off
+    /// (D1321); a push that moves the control goes on until this is 0.
+    pub push: f32,
+    /// The last message changed `push`.
+    pub pushed: bool,
 }
 
 /// What a signal did to a button-like state.
@@ -176,7 +186,7 @@ impl Runtime {
             // A struck key is a press, and a click to the right is one.
             Signal::Struck(_) => (true, was),
             Signal::Delta(clicks) => (clicks > 0.0, clicks > 0.0),
-            Signal::Analog(x) => {
+            Signal::Analog(x) | Signal::Push(x) => {
                 let now = if was {
                     x >= threshold - HYSTERESIS
                 } else {
@@ -235,6 +245,17 @@ pub struct Mapping {
     /// A note read as how hard it was struck, not as a button (D942).
     #[serde(default, skip_serializing_if = "is_default")]
     pub velocity: bool,
+    /// How a stick or trigger drives a control that has a position; `None`
+    /// is the axis's own way ([`Self::axis_mode`], D1322).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<AxisMode>,
+    /// How much of the control's reach a second of full push covers.
+    #[serde(default = "default_speed", skip_serializing_if = "is_default_speed")]
+    pub speed: f32,
+    /// How much of a stick's or trigger's travel is rest; `None` is the
+    /// axis's own ([`Self::rest`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dead_zone: Option<f32>,
     /// Switched on.
     #[serde(default = "yes")]
     pub enabled: bool,
@@ -263,6 +284,14 @@ fn is_default_step(step: &f32) -> bool {
     *step == DEFAULT_STEP
 }
 
+fn default_speed() -> f32 {
+    DEFAULT_SPEED
+}
+
+fn is_default_speed(speed: &f32) -> bool {
+    *speed == DEFAULT_SPEED
+}
+
 fn yes() -> bool {
     true
 }
@@ -282,6 +311,9 @@ impl PartialEq for Mapping {
             && self.step == other.step
             && self.wide == other.wide
             && self.velocity == other.velocity
+            && self.axis == other.axis
+            && self.speed == other.speed
+            && self.dead_zone == other.dead_zone
             && self.enabled == other.enabled
     }
 }
@@ -303,6 +335,9 @@ impl Mapping {
             step: DEFAULT_STEP,
             wide: false,
             velocity: false,
+            axis: None,
+            speed: DEFAULT_SPEED,
+            dead_zone: None,
             enabled: true,
             runtime: Runtime::default(),
         }
@@ -319,8 +354,30 @@ impl Mapping {
             takeover: self.takeover,
             threshold: self.threshold,
             step: self.step,
+            rate: self.is_rate(),
+            centred: self.source.pad_axis().is_some_and(|axis| axis.is_stick()),
+            speed: self.speed.clamp(0.0, MAX_SPEED),
             stateless: false,
         }
+    }
+
+    /// How this row's stick or trigger drives; `None` when its source is
+    /// neither.
+    pub fn axis_mode(&self) -> Option<AxisMode> {
+        let axis = self.source.pad_axis()?;
+        Some(self.axis.unwrap_or_else(|| axis.default_mode()))
+    }
+
+    /// Whether pushing this row's stick or trigger moves the control.
+    pub fn is_rate(&self) -> bool {
+        self.axis_mode() == Some(AxisMode::Rate)
+    }
+
+    /// The dead zone of this row's stick or trigger; 0 for any other source.
+    pub fn rest(&self) -> f32 {
+        self.source.pad_axis().map_or(0.0, |axis| {
+            self.dead_zone.unwrap_or_else(|| axis.default_dead_zone())
+        })
     }
 
     /// Where `travel` (`0..=1`, the source's position) puts the target, as a
@@ -361,6 +418,14 @@ impl Mapping {
             Signal::Struck(v) if self.velocity => Signal::Analog(v),
             Signal::Button(false) if self.velocity => return None,
             Signal::Struck(_) => Signal::Button(true),
+            Signal::Push(raw) => {
+                let push = gamepad::dead_zone(raw, self.rest());
+                self.runtime.pushed = push != self.runtime.push;
+                // Kept whatever becomes of it, so a stick let go while its
+                // control is away does not go on moving it later.
+                self.runtime.push = push;
+                Signal::Push(push)
+            }
             Signal::Analog(_) | Signal::Button(_) | Signal::Delta(_) => signal,
         })
     }
@@ -422,6 +487,12 @@ pub struct Cfg {
     pub threshold: f32,
     /// See [`Mapping::step`].
     pub step: f32,
+    /// See [`Mapping::is_rate`].
+    pub rate: bool,
+    /// The source is a stick, which rests in the middle of its travel.
+    pub centred: bool,
+    /// See [`Mapping::speed`].
+    pub speed: f32,
     /// No memory between messages: a toggle follows the level of every
     /// message instead of waiting for an edge. The built-in OSC addresses
     /// work this way, since they have no mapping to remember anything.

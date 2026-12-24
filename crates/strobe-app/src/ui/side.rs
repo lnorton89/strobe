@@ -342,8 +342,11 @@ fn audio_reading(
     reserve: f32,
 ) {
     let audio = &model.audio;
-    let colour = if audio.live {
+    let heard = audio.live && audio.playing;
+    let colour = if heard {
         theme.success
+    } else if audio.live {
+        theme.text_faint
     } else if audio.can_capture {
         theme.warning
     } else {
@@ -354,7 +357,7 @@ fn audio_reading(
     let level = audio_level(audio.input_rms);
     let room = (ui.available_width() - reserve - icons::DISCLOSURE).max(0.0);
     let meter_width = room.clamp(24.0, 220.0);
-    let fill = if audio.live {
+    let fill = if heard {
         theme.accent
     } else {
         theme.text_faint

@@ -13,6 +13,7 @@
 //! in through [`Analyzer::push`] and the SSF uniforms come out of
 //! [`Analyzer::analyze`], exactly as a render loop would use them.
 
+use crate::response::Response;
 use anyhow::{Result, anyhow};
 use strobe_scene::audio::{SCALARS, silent_value};
 
@@ -270,6 +271,7 @@ fn a_rebase_lets_a_much_quieter_source_read_loud_without_moving_the_clocks() -> 
         .collect();
     let best_level = |rebase: bool| -> Result<(f32, f32, f32)> {
         let mut analyzer = Analyzer::new(RATE);
+        analyzer.set_microphone(false);
         offline::run(&mut analyzer, &loud, FPS, |_, _| {});
         let before = get(analyzer.frame(), "syn_BeatTime")?;
         if rebase {
@@ -831,5 +833,61 @@ fn silence_is_timed_in_audio_time_not_twice() -> Result<()> {
         after >= before - 0.005,
         "2.2 s of silence is inside the 2.5 s hold: fade went {before} -> {after}"
     );
+    Ok(())
+}
+
+/// `loud` seconds of kicks, then `quiet` seconds of them 14 dB down: the
+/// mean of `name` over the last three seconds.
+fn level_in_a_quiet_part(response: Response, quiet: f32, name: &str) -> Result<f32> {
+    let loud = fixtures::kicks(120.0, 30.0, RATE);
+    let part: Vec<f32> = fixtures::kicks(120.0, quiet, RATE)
+        .into_iter()
+        .map(|x| 0.2 * x)
+        .collect();
+    let mut analyzer = Analyzer::new(RATE);
+    analyzer.set_response(response);
+    let mut sum = (0.0, 0.0);
+    let samples: Vec<f32> = loud.into_iter().chain(part).collect();
+    offline::run(&mut analyzer, &samples, FPS, |time, frame| {
+        if time > 27.0 + quiet {
+            sum.0 += frame.scalar(name).unwrap_or(f32::NAN);
+            sum.1 += 1.0;
+        }
+    });
+    Ok(sum.0 / sum.1)
+}
+
+#[test]
+fn a_quiet_part_stays_quieter_and_the_contrast_setting_evens_it_out() -> Result<()> {
+    let even = Response {
+        contrast: 0.0,
+        ..Response::default()
+    };
+    let full = level_in_a_quiet_part(Response::default(), 0.0, "syn_Level")?;
+    let kept = level_in_a_quiet_part(Response::default(), 30.0, "syn_Level")?;
+    let evened = level_in_a_quiet_part(even, 30.0, "syn_Level")?;
+    assert!(kept < 0.6 * full, "after 30 s: {kept} against {full}");
+    assert!(evened > 0.9 * full, "evened out: {evened} against {full}");
+    Ok(())
+}
+
+#[test]
+fn a_bands_gain_moves_that_band_alone() -> Result<()> {
+    let half = Response {
+        bands: [0.5, 1.0, 1.0, 1.0],
+        ..Response::default()
+    };
+    for (name, share) in [
+        ("syn_BassLevel", 0.5),
+        ("syn_Level", 1.0),
+        ("syn_MidLevel", 1.0),
+    ] {
+        let plain = level_in_a_quiet_part(Response::default(), 0.0, name)?;
+        let turned = level_in_a_quiet_part(half, 0.0, name)?;
+        assert!(
+            (turned - share * plain).abs() < 1e-3,
+            "{name}: {turned} against {plain}"
+        );
+    }
     Ok(())
 }

@@ -116,10 +116,12 @@ for (const name of ["strobe_web_bg.wasm", "strobe_web.js"]) {
  * the same engine, a little larger. Either way the
  * size is printed and held to a budget, so growth shows up in the `site`
  * lane as a failure rather than as a slower page. Raise the budget in the
- * same change that grows the engine, saying why.
+ * same change that grows the engine, saying why. Last raised from 680,000
+ * gzipped for the ear that tells music from a room (D1227) and finds the bar
+ * line in a song's sections (D1233).
  */
-const BUDGET_RAW = 1_600_000;
-const BUDGET_GZIP = 680_000;
+const BUDGET_RAW = 1_620_000;
+const BUDGET_GZIP = 690_000;
 const wasm = path.join(OUT, "strobe_web_bg.wasm");
 // Binaryen is a pinned devDependency (package-lock.json), so `npm ci` brings
 // the same wasm-opt everywhere. In CI it must run, or the budget below would

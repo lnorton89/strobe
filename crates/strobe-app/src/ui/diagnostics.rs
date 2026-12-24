@@ -253,8 +253,10 @@ fn renderer_card(ui: &mut Ui, model: &Model<'_>, theme: &Palette) {
 }
 
 fn audio_card(ui: &mut Ui, model: &Model<'_>, theme: &Palette) {
-    let audio_tone = if model.audio.live {
+    let audio_tone = if model.audio.live && model.audio.playing {
         (Tone::Info, "live")
+    } else if model.audio.live {
+        (Tone::Info, "live, no music")
     } else if model.audio.can_capture {
         (Tone::Warning, "no input")
     } else {
@@ -271,11 +273,22 @@ fn audio_card(ui: &mut Ui, model: &Model<'_>, theme: &Palette) {
                 "Input",
                 input_level(model.audio.live, model.audio.input_rms),
             ),
-            ("Tempo", format!("{:.1} BPM", model.audio.bpm)),
+            (
+                "Tempo",
+                if model.audio.bpm > 0.0 {
+                    format!("{:.1} BPM", model.audio.bpm)
+                } else {
+                    "none yet".to_string()
+                },
+            ),
             (
                 "Effect",
-                if model.audio.live {
+                if model.audio.live && model.audio.playing {
                     "visuals react to the input".to_string()
+                } else if model.audio.live {
+                    "nothing until the input hears music".to_string()
+                } else if model.audio.can_capture {
+                    "nothing: no input is open".to_string()
                 } else {
                     "visuals run on the fixed 120 BPM track".to_string()
                 },

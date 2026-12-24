@@ -370,6 +370,12 @@ impl Engine {
         self.sandbox.set_sample_rate(sample_rate);
     }
 
+    /// Whether the live input is a microphone, and not a file (D1227).
+    #[wasm_bindgen(js_name = setMicrophone)]
+    pub fn set_microphone(&mut self, microphone: bool) {
+        self.sandbox.set_microphone(microphone);
+    }
+
     /// This frame's audio scalars, in `SCALARS` order.
     #[wasm_bindgen(js_name = audioScalars)]
     pub fn audio_scalars(&self) -> Vec<f32> {
