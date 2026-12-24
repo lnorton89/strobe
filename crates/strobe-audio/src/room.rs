@@ -199,8 +199,11 @@ impl Room {
 #[cfg(test)]
 mod tests {
     use crate::analyzer::Analyzer;
+    use crate::events::EventDetector;
     use crate::fixtures::{self, FPS, RATE};
     use crate::offline;
+    use crate::tempo::BPM_DEFAULT;
+    use crate::window::Window;
     use anyhow::{Context, Result};
 
     /// Pink noise of `rms`, as a room sounds to a microphone: white noise
@@ -242,6 +245,52 @@ mod tests {
                 assert!(value < 0.02, "{name} is {value} in a room at {db} dBFS");
                 assert!(!playing, "nothing plays in a room at {db} dBFS");
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_window_makes_no_music_of_silence_or_of_a_tone_in_the_room() -> Result<()> {
+        // A narrow window right on the one thing there is to hear, and moved
+        // there half way, when its channel forgets fast (D1330).
+        let seconds = 20.0;
+        let hum: Vec<f32> = room(10.0_f32.powf(-65.0 / 20.0), seconds)
+            .into_iter()
+            .zip(fixtures::tone(1_000.0, 0.0015, seconds, RATE))
+            .map(|(noise, tone)| noise + tone)
+            .collect();
+        let silence = vec![0.0; hum.len()];
+        for (what, sound) in [("silence", silence), ("a quiet tone", hum)] {
+            let mut analyzer = Analyzer::new(RATE);
+            let mut events = EventDetector::default();
+            let (first, second) = sound.split_at(sound.len() / 2);
+            let mut wrong = Vec::new();
+            for (samples, window) in [
+                (first, Window::new(900.0, 1_100.0)),
+                (second, Window::new(990.0, 1_010.0)),
+            ] {
+                analyzer.set_window(window);
+                offline::run(&mut analyzer, samples, FPS, |time, frame| {
+                    let beat = ["syn_OnBeat", "syn_BeatTime", "syn_Hits", "syn_Level"]
+                        .map(|name| frame.scalar(name).unwrap_or(f32::MAX));
+                    let heard = frame.heard();
+                    let event = events.hear(1.0 / FPS, heard);
+                    if frame.playing
+                        || heard.energy != [0.0; 2]
+                        || event.is_some()
+                        || beat.iter().chain(&frame.window).any(|value| *value > 0.02)
+                        || frame.scalar("syn_BPM") != Some(BPM_DEFAULT)
+                    {
+                        wrong.push((time, beat, frame.window, frame.scalar("syn_BPM")));
+                    }
+                });
+            }
+            assert!(
+                wrong.is_empty(),
+                "{what} is no music, whatever the window: {:?} and {} more",
+                wrong.first(),
+                wrong.len()
+            );
         }
         Ok(())
     }
