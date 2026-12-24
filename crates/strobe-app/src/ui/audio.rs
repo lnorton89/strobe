@@ -127,6 +127,13 @@ pub fn show(
                 theme.text,
             );
         }
+        // And music from a mixer or the room is not what the computer plays.
+        if audio.live && !audio.playing && loopback_chosen(audio) {
+            row = row.note(
+                "Music from a mixer or a microphone? Choose that input here.",
+                theme.text,
+            );
+        }
         group.row(row, |ui| {
             ui.add_enabled_ui(audio.can_capture, |ui| {
                 if widgets::icon_button(ui, theme, Icon::Refresh, "List the audio devices again")

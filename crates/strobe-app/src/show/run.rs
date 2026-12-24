@@ -52,6 +52,7 @@
 
 use super::beat::BeatReader;
 use super::cache::{Progress, SceneCache};
+use super::moves::{Moves, Position, Recorded};
 use super::resolve::{self, Resolved};
 use super::resume::{EndGrace, ResumeWriter, SaveTimer};
 use super::start::{self, Start};
@@ -61,7 +62,7 @@ use crate::arriving::{Arrival, Arriving};
 use crate::audio::AudioInput;
 use crate::library::Library;
 use crate::prerender::{Reading, Stamp, stamp};
-use crate::session::{PendingSession, SceneClock, Session};
+use crate::session::{PendingSession, SceneClock, Session, Targets};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use strobe_audio::events::{Event, EventDetector};
@@ -70,9 +71,9 @@ use strobe_diag::failure::{self, Failure, Subsystem};
 use strobe_gfx::gl::Gl;
 use strobe_gfx::{Blend, Caps, Compositor, MediaRequest, Mouse, Settle};
 use strobe_playlist::{
-    AudioEventKind, BeatInfo, ClockConfig, ClockEvent, ClockState, Command, LoopMode, Placement,
-    Playlist, PlaylistClock, ResolvedCue, ResumePoint, SceneRef, SkipReason, Timeline,
-    TimelineConfig, TransitionKind,
+    AudioEventKind, BeatInfo, ClockConfig, ClockEvent, ClockState, Command, Cue, CueMoves,
+    LoopMode, Placement, Playlist, PlaylistClock, ResolvedCue, ResumePoint, SceneRef, SkipReason,
+    Timeline, TimelineConfig, TransitionKind,
 };
 
 /// Whether `new` has the same look as `old`, the cue that was live before a
@@ -84,6 +85,29 @@ fn same_cue(old: &ResolvedCue, new: &ResolvedCue) -> bool {
         && old.media == new.media
         && old.overrides == new.overrides
         && old.meta == new.meta
+}
+
+/// A session's two control banks.
+fn banks(session: &Session) -> [&strobe_scene::control::runtime::ControlBank; 2] {
+    [&session.controls, &session.meta]
+}
+
+/// The recorded moves of the timeline's cue `index`.
+fn moves_of(clock: &PlaylistClock, index: usize) -> Option<&CueMoves> {
+    clock.timeline().cues().get(index)?.resolved.moves.as_ref()
+}
+
+/// The cue authored at `section` and `cue`.
+fn cue_mut(playlist: &mut Playlist, section: usize, cue: usize) -> Option<&mut Cue> {
+    playlist.sections.get_mut(section)?.cues.get_mut(cue)
+}
+
+/// Adds what was recorded to what `cue` has.
+fn put_moves(cue: &mut Cue, made: CueMoves) {
+    match cue.moves.as_mut().filter(|moves| moves.base == made.base) {
+        Some(moves) => moves.absorb(made),
+        None => cue.moves = Some(made),
+    }
 }
 
 /// The longest real-time step one frame gives the playlist clock (D300).
@@ -208,6 +232,9 @@ pub struct FrameReport {
     pub blackout: Option<bool>,
     /// A message for the banner.
     pub notice: Option<Notice>,
+    /// A recording of control moves went into the playlist, which is an
+    /// edit nobody has saved (D1300).
+    pub recorded: bool,
 }
 
 /// "Resumed at cue N" (U-24, D968): the show picked up where it was.
@@ -541,7 +568,11 @@ pub struct Show {
     resume_in: Option<ResumePoint>,
     /// The cue that was live when the playlist was replaced, so the restore
     /// can leave the live scene alone if the save did not change that cue.
-    carried: Option<ResolvedCue>,
+    carried: Option<(ResolvedCue, Position)>,
+    /// The live cue's recorded control moves, played and recorded (D1300).
+    moves: Moves,
+    /// A recording went into the playlist since the app last heard.
+    recorded: bool,
     /// The frame loop stood still long enough that an anchored show has to
     /// look at the wall clock again (D1165).
     missed: bool,
@@ -668,6 +699,8 @@ impl Show {
             waiting: None,
             resume_in: resume,
             carried: None,
+            moves: Moves::default(),
+            recorded: false,
             missed: false,
             compiling_for: 0.0,
             run: None,
@@ -1685,7 +1718,8 @@ impl Show {
     /// compiled; the show returns to where it was (leniently: the playlist
     /// is meant to be the same show, D158). The old clock's position is
     /// restored once the new scenes are compiled.
-    pub fn replace_playlist(&mut self, playlist: Playlist, library: &Library) {
+    pub fn replace_playlist(&mut self, mut playlist: Playlist, library: &Library) {
+        self.record_into(&mut playlist);
         // A save that changed nothing the show plays (Ctrl+S out of habit, a
         // comment, a sync tool touching the file) is not a reload: one would
         // cut a crossfade short and throw away the next scene's warm-up for
@@ -1724,7 +1758,7 @@ impl Show {
         let rescheduled = playlist.anchor.is_some() && playlist.anchor != self.playlist.anchor;
         self.ended_by_hand &= !rescheduled;
         if let Some(live) = self.clock.current_cue() {
-            self.carried = Some(live.resolved.clone());
+            self.carried = Some((live.resolved.clone(), self.position()));
         }
         // Scenes in flight go back to the cache so they can be kept.
         if let Some(out) = self.outgoing.take() {
@@ -1786,6 +1820,13 @@ impl Show {
         } else {
             dt
         };
+        // Before the clock moves: what the operator did since the last frame
+        // was done at the position they saw (D1304).
+        if self.clock.current().is_some()
+            && let Some(session) = env.active.as_ref()
+        {
+            self.moves.observe(banks(session), self.position());
+        }
         self.show_time.advance(wall);
         let frame = env.audio.frame_at(self.show_time.seconds());
         let beat = self
@@ -1839,7 +1880,13 @@ impl Show {
         }
 
         if let Some(session) = env.active.as_mut() {
+            if self.clock.current().is_some() {
+                let at = self.position();
+                self.moves
+                    .play([&mut session.controls, &mut session.meta], at);
+            }
             session.advance(dt, env.audio, env.mouse, env.date);
+            self.moves.settle(banks(session));
         }
         if let Some(out) = self.outgoing.as_mut() {
             out.session.advance(dt, env.audio, env.mouse, env.date);
@@ -1852,6 +1899,7 @@ impl Show {
         if report.notice.is_none() {
             report.notice = self.notice.take();
         }
+        report.recorded = self.take_recorded();
         report
     }
 
@@ -2145,6 +2193,7 @@ impl Show {
             ClockEvent::PlaylistEnded => {
                 if !self.ended_noted {
                     self.ended_noted = true;
+                    self.stop_recording();
                     log::info!("playlist: ended");
                     // The file stays a few seconds, so Previous after a
                     // stray Next can take it back (P-14).
@@ -2303,6 +2352,8 @@ impl Show {
         else {
             return;
         };
+        // A recording ends with its cue, restarts included.
+        self.stop_recording();
         let carried = self.carried.take();
         // The same scene again (a restart, or two cues in a row): keep the
         // session, give it the cue's settings. Unless this is a reload
@@ -2313,12 +2364,21 @@ impl Show {
         if self.active_scene.as_ref() == Some(&scene)
             && let Some(session) = env.active.as_mut()
         {
-            let untouched = carried
-                .as_ref()
-                .zip(self.clock.timeline().cues().get(index))
-                .is_some_and(|(old, cue)| same_cue(old, &cue.resolved));
-            if !untouched {
+            let untouched = carried.filter(|(old, _)| {
+                let cue = self.clock.timeline().cues().get(index);
+                cue.is_some_and(|cue| same_cue(old, &cue.resolved))
+            });
+            if let Some((_, at)) = untouched {
+                self.clock.carry_beats(at.beats, at.seconds);
+                let at = self.position();
+                let moves = moves_of(&self.clock, index);
+                self.moves.carry_on(banks(session), moves, at);
+            } else {
+                if let Some(meta) = self.moves.given_back(&session.meta) {
+                    session.meta = meta;
+                }
                 self.prepare_active(session, index, env.start_time, media);
+                self.begin_moves(index, session);
             }
             return;
         }
@@ -2380,8 +2440,13 @@ impl Show {
         // The operator's output settings carry over, under whatever the
         // cue, its preset or the scene's script set (D207).
         if let Some(live) = env.active.as_ref() {
-            session.meta.carry_unchanged_from(&live.meta);
+            // What the last cue's recording did to them goes with that cue
+            // (D1307).
+            let back = self.moves.given_back(&live.meta);
+            let live = back.as_ref().unwrap_or(&live.meta);
+            session.meta.carry_unchanged_from(live);
         }
+        self.begin_moves(index, &session);
         let previous = env.active.replace(session);
         let previous_scene = self.active_scene.replace(scene);
         if let (Some(session), Some(scene)) = (previous, previous_scene) {
@@ -2546,6 +2611,137 @@ impl Show {
         if let Err(error) = compositor.resize(full) {
             log::warn!("playlist: resizing the compositor failed: {error}");
         }
+    }
+
+    // ---- recorded control moves (D1300) ------------------------------------
+
+    /// Where in the active cue playback is.
+    fn position(&self) -> Position {
+        Position {
+            seconds: self.clock.elapsed(),
+            beats: self.clock.beats(),
+        }
+    }
+
+    /// Cue `index` has begun in `session`: its moves are matched to the
+    /// scene's controls now, so that no frame has to.
+    fn begin_moves(&mut self, index: usize, session: &Session) {
+        let [seconds, beats] = self.clock.began_at();
+        let moves = moves_of(&self.clock, index);
+        self.moves
+            .begin(banks(session), moves, Position { seconds, beats });
+    }
+
+    /// The live cue's moves, played and recorded.
+    pub fn moves(&self) -> &Moves {
+        &self.moves
+    }
+
+    /// Records the operator's control moves into the cue that is playing,
+    /// from here until [`Self::stop_recording`] or the cue's end. Returns
+    /// whether a recording is on; without a cue there is nothing to record
+    /// into.
+    pub fn start_recording(&mut self) -> bool {
+        if self.phase == Phase::Ready
+            && !self.moves.is_recording()
+            && let Some(cue) = self.clock.current_cue()
+        {
+            let (section, cue) = (cue.resolved.section, cue.resolved.cue);
+            self.moves.record(section, cue, self.clock.on_the_beat());
+            log::info!("playlist: recording control moves");
+        }
+        self.moves.is_recording()
+    }
+
+    /// Ends the recording, if one is on, and puts it into its cue: the lanes
+    /// it has replace the cue's own of the same controls. Nothing that plays
+    /// is disturbed, so a crossfade runs on.
+    pub fn stop_recording(&mut self) {
+        self.keep_recording();
+    }
+
+    /// Whether a recording went into the playlist since this was last asked:
+    /// an edit to save.
+    pub fn take_recorded(&mut self) -> bool {
+        std::mem::take(&mut self.recorded)
+    }
+
+    /// A recording under way without a scene, for a picture of the pane.
+    #[cfg(test)]
+    pub(crate) fn pretend_recording(&mut self) {
+        self.moves.record(0, 0, true);
+    }
+
+    /// Ends the recording, if one is on, and forgets it.
+    pub fn discard_recording(&mut self) {
+        self.moves.discard();
+    }
+
+    fn keep_recording(&mut self) -> Option<Recorded> {
+        let made = self.moves.finish()?;
+        let index = self.clock.authored(made.section, made.cue);
+        let name = index.unwrap_or(made.cue) + 1;
+        if made.moves.is_empty() {
+            log::info!("playlist: nothing was recorded");
+            self.notice = Some(Notice {
+                warning: false,
+                text: format!("Nothing recorded: no control moved during cue {name}."),
+            });
+            return None;
+        }
+        let cue = cue_mut(&mut self.playlist, made.section, made.cue)?;
+        put_moves(cue, made.moves.clone());
+        let now = cue.moves.clone();
+        let lanes = made.moves.lanes();
+        log::info!("playlist: recorded {lanes} control(s) into cue {name}");
+        self.notice = Some(Notice {
+            warning: false,
+            text: format!(
+                "Recorded {lanes} control{} into cue {name}. Save the playlist to keep it.",
+                if lanes == 1 { "" } else { "s" }
+            ),
+        });
+        self.moves.set(now.as_ref());
+        if let Some(index) = index {
+            self.clock.set_moves(index, now);
+        }
+        self.rows = view::rows(self.clock.timeline());
+        self.rev = fresh_rev();
+        self.recorded = true;
+        Some(made)
+    }
+
+    /// Ends a recording under way because `next` is about to replace the
+    /// playlist, and puts it into the same cue there.
+    fn record_into(&mut self, next: &mut Playlist) {
+        let Some((section, cue, _)) = self.moves.recording() else {
+            return;
+        };
+        let there = ResumePoint {
+            section,
+            cue,
+            ..ResumePoint::default()
+        }
+        .follow(&self.playlist, next);
+        if let Some(made) = self.keep_recording()
+            && let Some(cue) = cue_mut(next, there.section, there.cue)
+        {
+            put_moves(cue, made.moves);
+        }
+    }
+
+    /// `session`'s control targets as the operator has them, for the resume
+    /// file and a lost context: not where the replay is just now (D1307).
+    pub fn operators_targets(&self, session: &Session) -> Targets {
+        let mut targets = session.control_targets();
+        self.moves.operators(&mut targets);
+        targets
+    }
+
+    /// Targets saved by [`Self::operators_targets`] were put back into the
+    /// live scene.
+    pub fn targets_restored(&mut self, session: &Session, targets: &Targets) {
+        self.moves.restored(banks(session), targets);
     }
 
     // ---- commands ----------------------------------------------------------

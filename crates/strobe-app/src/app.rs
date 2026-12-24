@@ -2276,6 +2276,7 @@ impl Running {
     }
 
     fn shutdown(mut self) {
+        self.keep_recording();
         // A half-loaded scene's programs go while their context is current.
         self.cancel_loading();
         // Windows ends the process a few seconds into a shutdown (D1291), so
@@ -3083,6 +3084,7 @@ impl Running {
         let started = Instant::now();
         let before = self.stack.gfx.backend();
         let scene = self.stack.session.as_ref().map(|s| s.name.clone());
+        self.keep_recording();
         // A playlist is reloaded from where it was; its single-scene
         // fallback below would only load a second copy.
         let reload = self.stack.show.as_ref().map(Show::reload_spec);
@@ -3099,8 +3101,9 @@ impl Running {
             .stack
             .session
             .as_ref()
+            .zip(self.stack.show.as_ref())
             .filter(|_| reload_running)
-            .map(|session| (session.name.clone(), session.control_targets()));
+            .map(|(session, show)| (session.name.clone(), show.operators_targets(session)));
         // A playlist opened over the one playing was compiling in the context
         // that is gone: it starts over in the new one.
         let staged = self
@@ -4262,8 +4265,15 @@ impl Running {
             })
         );
         let editor = self.editor_doc.as_ref().is_some_and(editor::Doc::is_dirty);
+        // A recording under way is work nobody has saved yet either.
+        let recorded = self
+            .stack
+            .show
+            .as_ref()
+            .and_then(|show| show.moves().recording())
+            .is_some_and(|(_, _, controls)| controls > 0);
         close_asks(asked, self.rebuild.is_some())
-            .then(|| unsaved_on_close(self.playlist_ui.dirty, editor))
+            .then(|| unsaved_on_close(self.playlist_ui.dirty || recorded, editor))
             .flatten()
     }
 
@@ -6742,6 +6752,7 @@ impl Running {
 
     /// Acts on what a show frame decided.
     fn apply_show_report(&mut self, report: show::FrameReport) {
+        self.playlist_ui.dirty |= report.recorded;
         if let Some(on) = report.blackout
             && self.blackout != on
         {
@@ -6911,6 +6922,9 @@ impl Running {
                 && self.stack.show.as_ref().is_some_and(Show::resumed)
             {
                 session.restore_control_targets(&targets);
+                if let Some(show) = self.stack.show.as_mut() {
+                    show.targets_restored(session, &targets);
+                }
             }
             self.playing = self
                 .library
@@ -6945,7 +6959,8 @@ impl Running {
         if show.ended() || self.pending_targets.is_some() {
             return;
         }
-        let Some(text) = show::controls::encode(&session.name, &session.control_targets()) else {
+        let Some(text) = show::controls::encode(&session.name, &show.operators_targets(session))
+        else {
             return;
         };
         if text != self.targets_sent {
@@ -7147,6 +7162,7 @@ impl Running {
     fn drop_show(&mut self) {
         // A playlist staged behind it was meant to replace it; it goes too.
         self.drop_incoming();
+        self.keep_recording();
         if let Some(mut show) = self.stack.show.take() {
             for pending in show.take_unwanted(true) {
                 self.give_up_building(pending);
@@ -7386,6 +7402,71 @@ impl Running {
             "Recovered the unsaved edits. Save to keep them.".to_string(),
         ));
         log::info!("playlist: recovered unsaved edits from {}", path.display());
+    }
+
+    /// Ends a recording of control moves, if one is on, and keeps it in the
+    /// playlist: the show is about to go (D1304).
+    fn keep_recording(&mut self) {
+        if let Some(show) = self.stack.show.as_mut() {
+            show.stop_recording();
+            self.playlist_ui.dirty |= show.take_recorded();
+        }
+    }
+
+    /// Records control moves into the cue that is playing, or stops.
+    fn toggle_recording(&mut self) {
+        let Some(show) = self.stack.show.as_mut() else {
+            self.say(
+                Tone::Info,
+                "Recording control moves needs a playlist. Open one in Playlist.",
+            );
+            return;
+        };
+        if show.moves().is_recording() {
+            show.stop_recording();
+        } else if !show.start_recording() {
+            self.say(Tone::Info, "No cue is playing, so nothing is recorded.");
+        }
+    }
+
+    /// Forgets the control moves of the cue that is playing, a recording
+    /// under way included. The selection in the pane stays where it is.
+    fn clear_recorded_moves(&mut self) {
+        let Some(show) = self.stack.show.as_mut() else {
+            return;
+        };
+        let was_on = show.moves().is_recording();
+        show.discard_recording();
+        let cue = show
+            .clock()
+            .current_cue()
+            .map(|cue| (&cue.resolved, cue.resolved.moves.is_some()));
+        let Some((at, true)) = cue.map(|(cue, has)| {
+            let at = crate::show::edit::At {
+                section: cue.section,
+                cue: cue.cue,
+            };
+            (at, has)
+        }) else {
+            self.say(
+                Tone::Info,
+                if was_on {
+                    "The recording was thrown away."
+                } else {
+                    "The cue has no recorded moves."
+                },
+            );
+            return;
+        };
+        let selected = self.playlist_ui.selected;
+        let also = self.playlist_ui.also.clone();
+        self.edit_cue(at, &crate::show::edit::CueEdit::ClearMoves);
+        self.playlist_ui.selected = selected;
+        self.playlist_ui.also = also;
+        self.say(
+            Tone::Info,
+            "Cleared the cue's recorded moves. Save the playlist to keep that.",
+        );
     }
 
     /// Makes one change to a cue of the loaded playlist (D213). The new
@@ -9676,6 +9757,8 @@ impl Running {
                 Action::SkipSection => {
                     self.playlist_command(Command::SkipSection);
                 }
+                Action::RecordMoves => self.toggle_recording(),
+                Action::ClearMoves => self.clear_recorded_moves(),
                 Action::JumpToCue(index) => {
                     if !self.playlist_command(Command::JumpTo(index)) && self.stack.show.is_none() {
                         self.say(
@@ -12233,6 +12316,7 @@ fn show_transport<'a>(
             elapsed: 0.0,
             remaining: None,
             held: false,
+            recording: false,
             transition: None,
             waiting,
         })
@@ -12244,6 +12328,7 @@ fn show_transport<'a>(
             elapsed: clock.elapsed() as f32,
             remaining: clock.remaining().map(|seconds| seconds as f32),
             held: clock.is_held(),
+            recording: show.moves().is_recording(),
             transition: clock.transition().map(|t| t.progress as f32),
             waiting: None,
         })
@@ -12680,6 +12765,8 @@ fn command_action(command: CommandId, blackout: bool) -> Option<Action> {
         CommandId::ExtendCue => Some(Action::ExtendCue),
         CommandId::RestartCue => Some(Action::RestartCue),
         CommandId::SkipSection => Some(Action::SkipSection),
+        CommandId::RecordMoves => Some(Action::RecordMoves),
+        CommandId::ClearMoves => Some(Action::ClearMoves),
         CommandId::ToggleBlackout => Some(Action::SetBlackout(!blackout)),
         CommandId::BlackoutOn => Some(Action::SetBlackout(true)),
         CommandId::BlackoutOff => Some(Action::SetBlackout(false)),

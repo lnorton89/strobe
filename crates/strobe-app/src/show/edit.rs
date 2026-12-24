@@ -26,7 +26,7 @@
 //! inheritance inspector reads (D714).
 
 use strobe_playlist::inspect::FieldValue;
-use strobe_playlist::{Cue, DurationSpec, Playlist, SceneRef, TransitionSpec};
+use strobe_playlist::{Bank, Cue, DurationSpec, MovesEnd, Playlist, SceneRef, TransitionSpec};
 
 /// Where a cue is, as authored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +61,12 @@ pub enum CueEdit {
     SetMedia(Option<String>),
     /// Whether it plays.
     SetEnabled(bool),
+    /// Without its recorded control moves (D1300).
+    ClearMoves,
+    /// Without one control's.
+    ClearLane(Bank, String),
+    /// What its recorded moves do when they run out.
+    SetMovesEnd(MovesEnd),
 }
 
 /// `playlist` with `edit` made to the cue at `at`, and where that cue (or,
@@ -138,6 +144,24 @@ pub fn apply(
             cue_at(section, at.cue)?.enabled = *enabled;
             same
         }
+        CueEdit::ClearMoves => {
+            cue_at(section, at.cue)?.moves = None;
+            same
+        }
+        CueEdit::ClearLane(bank, name) => {
+            let cue = cue_at(section, at.cue)?;
+            if let Some(moves) = cue.moves.as_mut() {
+                moves.bank_mut(*bank).remove(name);
+            }
+            cue.moves = cue.moves.take().filter(|moves| !moves.is_empty());
+            same
+        }
+        CueEdit::SetMovesEnd(end) => {
+            if let Some(moves) = cue_at(section, at.cue)?.moves.as_mut() {
+                moves.end = *end;
+            }
+            same
+        }
     };
     Ok((next, landed))
 }
@@ -152,12 +176,15 @@ pub fn apply_many(playlist: &Playlist, ats: &[At], edit: &CueEdit) -> Result<Pla
         | CueEdit::SetTransition(_)
         | CueEdit::SetPreset(_)
         | CueEdit::SetMedia(_)
-        | CueEdit::SetEnabled(_) => {}
+        | CueEdit::SetEnabled(_)
+        | CueEdit::ClearMoves
+        | CueEdit::SetMovesEnd(_) => {}
         CueEdit::MoveUp
         | CueEdit::MoveDown
         | CueEdit::Duplicate
         | CueEdit::Delete
-        | CueEdit::InsertAfter(_) => {
+        | CueEdit::InsertAfter(_)
+        | CueEdit::ClearLane(..) => {
             return Err("that edit is made to one cue at a time".to_string());
         }
     }
@@ -196,7 +223,10 @@ pub fn follow(anchor: At, edited: At, edit: &CueEdit) -> Option<At> {
         | CueEdit::SetTransition(_)
         | CueEdit::SetPreset(_)
         | CueEdit::SetMedia(_)
-        | CueEdit::SetEnabled(_) => a,
+        | CueEdit::SetEnabled(_)
+        | CueEdit::ClearMoves
+        | CueEdit::ClearLane(..)
+        | CueEdit::SetMovesEnd(_) => a,
     };
     Some(At { cue, ..anchor })
 }
@@ -526,6 +556,52 @@ mod tests {
         assert!(
             apply(&base, at(5, 0), &CueEdit::Delete).is_err(),
             "a stale position is refused, not guessed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn recorded_moves_are_cleared_by_control_or_whole_and_told_how_to_end() -> Result<()> {
+        use strobe_playlist::{CueMoves, Lane, Move};
+        let lane = Lane {
+            values: 1,
+            points: vec![Move {
+                at: 0.0,
+                value: [1.0, 0.0, 0.0],
+            }],
+        };
+        let mut base = playlist();
+        base.sections[0].cues[1].moves = Some(CueMoves {
+            controls: [("zoom".to_string(), lane.clone())].into(),
+            output: [("zoom".to_string(), lane)].into(),
+            ..CueMoves::default()
+        });
+        let edited = |playlist: &Playlist, edit: CueEdit| -> Result<Playlist> {
+            let (next, landed) = apply(playlist, at(0, 1), &edit).map_err(|e| anyhow!(e))?;
+            assert_eq!(landed, Some(at(0, 1)), "the cue stays where it is");
+            Ok(next)
+        };
+        let moves = |playlist: &Playlist| playlist.sections[0].cues[1].moves.clone();
+
+        let looping = edited(&base, CueEdit::SetMovesEnd(MovesEnd::Loop))?;
+        assert_eq!(
+            moves(&looping).map(|moves| (moves.end, moves.lanes())),
+            Some((MovesEnd::Loop, 2)),
+            "only the end changed"
+        );
+        let clear = |bank| CueEdit::ClearLane(bank, "zoom".to_string());
+        let one = edited(&base, clear(Bank::Scene))?;
+        assert_eq!(
+            moves(&one).map(|moves| (moves.controls.len(), moves.output.len())),
+            Some((0, 1)),
+            "the scene's, not the output's of the same name"
+        );
+        let none = edited(&one, clear(Bank::Output))?;
+        assert_eq!(moves(&none), None, "without lanes there is no recording");
+        assert_eq!(moves(&edited(&base, CueEdit::ClearMoves)?), None, "whole");
+        assert!(
+            apply_many(&base, &[at(0, 0), at(0, 1)], &clear(Bank::Scene)).is_err(),
+            "a control is one cue's"
         );
         Ok(())
     }
