@@ -596,6 +596,14 @@ pub struct UiState {
     /// Import precision (I-10): feedback buffers of a Shadertoy import at
     /// half floats, for a slow machine. Saved.
     pub import_half_precision: bool,
+    /// Take shaders from the browser userscript (D1262). Saved: what was
+    /// asked for, which is not in effect while the port is taken.
+    pub import_listen: bool,
+    /// The output's monitor, and its rendering settings (D1261). Saved: what
+    /// was asked for; the app holds what is in effect.
+    pub output: crate::prefs::OutputPref,
+    /// Where the LAN remote listens once switched on (D1263). Saved.
+    pub lan: crate::prefs::LanPref,
     /// Sharing the output through Spout and NDI (D570).
     pub sharing: SharingUi,
     /// The VR output's choices and state (M-08).
@@ -650,6 +658,9 @@ pub struct UiState {
     saver: Option<Saver>,
     debounce: Debounce,
     last_fingerprint: u64,
+    /// What the command line changed for this run, which is not saved
+    /// (D1260).
+    run_only: Option<crate::prefs::RunOnly>,
     rng: u64,
     /// The preference keys this build did not know, written back as read
     /// (D780).
@@ -693,8 +704,42 @@ impl UiState {
             None => true,
         };
         let mut state = Self::from_prefs(&prefs);
-        state.saver = kept.then(|| Saver::start(path));
+        if kept {
+            match state.to_prefs().to_text() {
+                Ok(base) => {
+                    state.saver = Some(Saver::start(path, crate::prefs::Format::Preferences, base));
+                }
+                Err(error) => log::warn!("settings are not saved this run: {error}"),
+            }
+        }
         state
+    }
+
+    /// Lays the command line over the saved settings (D1260): `apply` makes
+    /// the flags' changes, and none of them is written to the file until a
+    /// person changes that setting. Called once, at start-up.
+    pub fn for_this_run(&mut self, apply: impl FnOnce(&mut Self)) {
+        let before = self.to_prefs().to_table();
+        let settled = self.fingerprint() == self.last_fingerprint;
+        apply(self);
+        if settled {
+            self.last_fingerprint = self.fingerprint();
+        }
+        match (before, self.to_prefs().to_table()) {
+            (Ok(before), Ok(after)) => {
+                self.run_only = Some(crate::prefs::RunOnly { before, after });
+            }
+            (Err(error), _) | (_, Err(error)) => log::warn!("{error}"),
+        }
+    }
+
+    /// The GL context was made again, and with it egui's: the pictures
+    /// uploaded to the old one are gone (D550), and the new one has neither
+    /// the theme's density nor the interface size (D1267).
+    pub fn context_changed(&mut self) {
+        self.thumbs.forget_textures();
+        self.theme_changed = true;
+        self.zoom_pending = true;
     }
 
     /// The defaults, with nothing read and nothing ever written: screenshot
@@ -783,6 +828,12 @@ impl UiState {
                 note: String::new(),
             },
             import_half_precision: prefs.import.half_precision,
+            import_listen: prefs.import.listen,
+            output: crate::prefs::OutputPref {
+                render_scale: crate::session::clamp_scale(prefs.output.render_scale),
+                ..prefs.output.clone()
+            },
+            lan: prefs.lan.clone(),
             prerender: PrerenderState {
                 enabled: prefs.prerender.enabled,
                 note: String::new(),
@@ -828,6 +879,7 @@ impl UiState {
             saver: None,
             debounce: Debounce::default(),
             last_fingerprint: 0,
+            run_only: None,
             rng: 0x9e37_79b9_7f4a_7c15,
         };
         state.last_fingerprint = state.fingerprint();
@@ -878,7 +930,10 @@ impl UiState {
         };
         prefs.import = crate::prefs::ImportPref {
             half_precision: self.import_half_precision,
+            listen: self.import_listen,
         };
+        prefs.output.clone_from(&self.output);
+        prefs.lan.clone_from(&self.lan);
         prefs.prerender = crate::prefs::PrerenderPref {
             enabled: self.prerender.enabled,
         };
@@ -1142,18 +1197,17 @@ impl UiState {
         self.synesthesia.show.hash(&mut hasher);
         self.prerender.enabled.hash(&mut hasher);
         self.import_half_precision.hash(&mut hasher);
+        self.import_listen.hash(&mut hasher);
+        self.output.render_scale.to_bits().hash(&mut hasher);
+        self.output.adaptive.hash(&mut hasher);
+        self.output.monitor.hash(&mut hasher);
+        self.lan.hash(&mut hasher);
         self.sharing.saved.hash(&mut hasher);
         self.vr.saved.hash_into(&mut hasher);
-        self.audio.tempo_source.hash(&mut hasher);
-        self.audio.device.hash(&mut hasher);
-        self.audio.tempo_reading.hash(&mut hasher);
-        for (device, pref) in &self.audio.devices {
-            device.hash(&mut hasher);
-            pref.channels.hash(&mut hasher);
-            pref.delay_ms.hash(&mut hasher);
-        }
+        hash_shown(&self.audio, &mut hasher);
         self.remote.trust_file.hash(&mut hasher);
         self.remote.use_trust.hash(&mut hasher);
+        self.remote.host.hash(&mut hasher);
         self.remote.controller_id.hash(&mut hasher);
         for (name, layout) in &self.layouts {
             name.hash(&mut hasher);
@@ -1179,20 +1233,34 @@ impl UiState {
     }
 
     /// Queues the preferences to be written now, changed or not.
-    pub fn save_now(&self) {
-        let Some(saver) = &self.saver else {
+    pub fn save_now(&mut self) {
+        if self.saver.is_none() {
             return;
-        };
-        match self.to_prefs().to_text() {
-            Ok(text) => saver.save(text),
-            Err(error) => log::warn!("{error}"),
+        }
+        let text = self.saved_text();
+        match (&self.saver, text) {
+            (Some(saver), Ok(text)) => saver.save(text),
+            (None, _) => {}
+            (Some(_), Err(error)) => log::warn!("{error}"),
         }
     }
 
-    /// Writes any pending change and stops the writer, waiting briefly for
-    /// it. Called at shutdown.
+    /// What a save writes: this state, but for what only the command line
+    /// changed (D1260).
+    fn saved_text(&mut self) -> Result<String, String> {
+        let mut table = self.to_prefs().to_table()?;
+        if let Some(run) = &mut self.run_only {
+            run.withhold(&mut table);
+        }
+        crate::prefs::table_text(&table)
+    }
+
+    /// Writes any change not written yet and stops the writer, waiting
+    /// briefly for it. Called at shutdown. The last frame's actions are
+    /// carried out after its [`Self::tick`], so the state is looked at once
+    /// more: a setting changed just before Strobe closes is kept (D1264).
     pub fn finish(mut self) {
-        if self.debounce.pending() {
+        if self.debounce.pending() || self.fingerprint() != self.last_fingerprint {
             self.save_now();
         }
         if let Some(saver) = self.saver.take() {
@@ -1201,13 +1269,28 @@ impl UiState {
     }
 }
 
+/// Feeds all of `value` to `hasher` as its debug text, without building the
+/// text: a field added to it later is noticed with nothing to remember here
+/// (D1268).
+fn hash_shown(value: &impl std::fmt::Debug, hasher: &mut impl Hasher) {
+    struct Into<'a, H>(&'a mut H);
+    impl<H: Hasher> std::fmt::Write for Into<'_, H> {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0.write(text.as_bytes());
+            Ok(())
+        }
+    }
+    // Writing to a hasher cannot fail.
+    let _ = std::fmt::Write::write_fmt(&mut Into(hasher), format_args!("{value:?}"));
+}
+
 /// Whether `STROBE_REDUCED_MOTION` asks for reduced motion.
 fn env_wants_reduced_motion() -> bool {
     std::env::var("STROBE_REDUCED_MOTION").is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::ui) mod tests {
     use super::*;
     use crate::library::Entry;
     use anyhow::Result;
@@ -1250,6 +1333,322 @@ mod tests {
                 .map(|n| Entry::new((*n).to_string(), PathBuf::from(n)))
                 .collect(),
         }
+    }
+
+    /// Every saved setting at a value that is not its default. The literals
+    /// name every field and take nothing from `Default`, so a new setting
+    /// does not compile until it has a value here, and then
+    /// [`every_saved_setting_is_noticed_kept_and_read_back`] checks it
+    /// (D1268).
+    pub(in crate::ui) fn nothing_default() -> Result<Prefs> {
+        use crate::prefs;
+        let sender = crate::senders::SenderPref {
+            id: 3,
+            enabled: false,
+            kind: SenderKind::Ndi,
+            name: "Wall".to_string(),
+            source: SenderSource::Clean,
+            ndi_groups: "stage".to_string(),
+            ndi_fps: 30,
+            sound: true,
+        };
+        let mut panes = Panes::default();
+        panes.open(Pane::Settings);
+        panes.set_width(Pane::Inspector, 411.0);
+        let layout = prefs::Layout::capture(&panes);
+        Ok(Prefs {
+            version: Prefs::default().version,
+            theme: "void".to_string(),
+            custom_title_bar: !prefs::default_custom_title_bar(),
+            reduced_motion: Some(true),
+            density: "compact".to_string(),
+            interface_size: 120,
+            hand_load_asks: false,
+            carry_over_offered: "C:/old".to_string(),
+            panes: layout.panes.clone(),
+            order: layout.order.clone(),
+            browser: BrowserPref {
+                query: "tunnel".to_string(),
+                filter: "failed".to_string(),
+                favourites: vec!["a".to_string()],
+                cards: "large".to_string(),
+                sort: SortKey::ALL
+                    .into_iter()
+                    .find(|sort| *sort != SortKey::default())
+                    .map(|sort| sort.key().to_string())
+                    .unwrap_or_default(),
+                descending: true,
+            },
+            collapsed_groups: vec!["Colour".to_string()],
+            last_scene: "05-domain-warp".to_string(),
+            recent_playlists: vec!["shows/a.toml".to_string()],
+            layouts: std::iter::once(("Show".to_string(), layout)).collect(),
+            scene_folders: prefs::SceneFoldersPref {
+                folders: vec!["D:/friends".to_string()],
+            },
+            drop_folder: prefs::DropFolderPref {
+                folder: "D:/Downloads".to_string(),
+                enabled: true,
+            },
+            side_tab: "playlist".to_string(),
+            // Read from an older file only, and never written.
+            library_page: String::new(),
+            synesthesia: prefs::SynesthesiaPref { show: false },
+            prerender: prefs::PrerenderPref { enabled: false },
+            import: prefs::ImportPref {
+                half_precision: true,
+                listen: true,
+            },
+            output: prefs::OutputPref {
+                render_scale: 0.5,
+                adaptive: false,
+                monitor: Some(crate::output_monitor::Identity {
+                    name: Some("DISPLAY2".to_string()),
+                    position: [1920, 10],
+                    size: [1280, 720],
+                }),
+            },
+            sharing: prefs::SharingPref {
+                senders: vec![sender],
+                size: Some([1280, 720]),
+            },
+            vr: prefs::VrPref {
+                mode: prefs::VrChoice::Dome,
+                scale: 1.25,
+                distance: Some(4.0),
+                arc: Some(100.0),
+                tilt: Some(20.0),
+                lift: Some(1.0),
+            },
+            fades: prefs::FadePref {
+                manual: "crossfade".to_string(),
+                manual_seconds: 2.5,
+                blackout_seconds: 1.5,
+            },
+            audio: prefs::AudioPref {
+                tempo_source: "midi-clock".to_string(),
+                tempo_reading: "slower".to_string(),
+                device: "mic".to_string(),
+                reactivity: 1.5,
+                speed: 0.5,
+                room_noise: "heard".to_string(),
+                bands: [0.5, 1.5, 0.75, 1.25],
+                rise: 0.2,
+                fall: 0.6,
+                hit_fade: 0.4,
+                contrast: 0.25,
+                drops: "high".to_string(),
+                songs: "low".to_string(),
+                devices: std::iter::once((
+                    "mic".to_string(),
+                    prefs::DevicePref {
+                        channels: "1".to_string(),
+                        delay_ms: 40,
+                    },
+                ))
+                .collect(),
+            },
+            remote: prefs::RemotePref {
+                trust_file: "C:/venue.trust".to_string(),
+                use_trust: true,
+                host: "192.168.1.60".to_string(),
+                controller_id: "laptop-1a2b3c4d".to_string(),
+            },
+            lan: prefs::LanPref {
+                address: "192.168.1.7".to_string(),
+                port: Some(4_790),
+            },
+            unknown: toml::Table::new(),
+        })
+    }
+
+    /// Each setting in `table`, as the path to it, and its value. What is
+    /// one choice in several keys (the panes and their order, a layout, a
+    /// device) is one setting.
+    fn settings(table: &toml::Table) -> Vec<(Vec<String>, toml::Value)> {
+        const WHOLE: [&str; 4] = ["panes", "layouts", "devices", "monitor"];
+        let mut found = Vec::new();
+        for (key, value) in table {
+            match value {
+                toml::Value::Table(inner) if !WHOLE.contains(&key.as_str()) => {
+                    for (mut path, value) in settings(inner) {
+                        path.insert(0, key.clone());
+                        found.push((path, value));
+                    }
+                }
+                toml::Value::Table(_)
+                | toml::Value::Array(_)
+                | toml::Value::String(_)
+                | toml::Value::Integer(_)
+                | toml::Value::Float(_)
+                | toml::Value::Boolean(_)
+                | toml::Value::Datetime(_) => {
+                    found.push((vec![key.clone()], value.clone()));
+                }
+            }
+        }
+        found
+    }
+
+    /// Any setting the preferences file holds, changed from its default, must
+    /// be noticed (or it is never written), written, and there in the state
+    /// the next start makes. This is the net for the whole class of "it was
+    /// back at its default after a restart" (D1268).
+    #[test]
+    fn every_saved_setting_is_noticed_kept_and_read_back() -> Result<()> {
+        let table = |prefs: &Prefs| prefs.to_table().map_err(anyhow::Error::msg);
+        let state = |prefs: &Prefs| UiState::from_prefs_forcing(prefs, false, false);
+        let all = nothing_default()?;
+        let (full, plain) = (table(&all)?, table(&Prefs::default())?);
+        assert_eq!(
+            table(&state(&all).to_prefs())?,
+            full,
+            "every setting read into the state is written back"
+        );
+        let untouched = state(&Prefs::default()).fingerprint();
+        let at = |table: &toml::Table, path: &[String]| {
+            let mut value = Some(toml::Value::Table(table.clone()));
+            for key in path {
+                value = value.and_then(|value| value.get(key).cloned());
+            }
+            value
+        };
+        for (path, value) in settings(&full) {
+            // The version is not a setting, and the order says which of the
+            // open panes is on top: nothing without them.
+            if path == ["version"] || path == ["order"] {
+                continue;
+            }
+            let name = path.join(".");
+            assert_ne!(
+                at(&plain, &path).as_ref(),
+                Some(&value),
+                "{name} needs a value here that is not its default"
+            );
+            let mut one = value.clone();
+            for key in path.iter().rev() {
+                let mut around = toml::Table::new();
+                around.insert(key.clone(), one);
+                one = toml::Value::Table(around);
+            }
+            let prefs = Prefs::from_text(&toml::to_string(&one)?).map_err(anyhow::Error::msg)?;
+            let state = state(&prefs);
+            assert_eq!(
+                at(&table(&state.to_prefs())?, &path),
+                Some(value),
+                "{name} alone is kept"
+            );
+            assert_ne!(
+                state.fingerprint(),
+                untouched,
+                "a change of {name} is noticed, or it would never be saved"
+            );
+        }
+        Ok(())
+    }
+
+    /// A folder of its own for a test's settings file.
+    fn folder(tag: &str) -> Result<PathBuf> {
+        let dir = std::env::temp_dir().join(format!("strobe-state-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
+    #[test]
+    fn what_the_command_line_sets_is_not_saved_until_a_person_changes_it() -> Result<()> {
+        let dir = folder("flags")?;
+        let file = dir.join("ui.toml");
+        let mut state = UiState::load_from(file.clone());
+        let saved = state.to_prefs();
+        state.for_this_run(|state| {
+            state.set_theme("high-contrast");
+            state.set_density(super::super::theme::Density::Compact);
+            state.custom_title_bar = !state.custom_title_bar;
+            state.output.render_scale = 0.5;
+            state.output.adaptive = false;
+            state.browser.query = "warp".to_string();
+            state.panes.close_all();
+        });
+        assert_eq!(state.theme_id(), "high-contrast", "in effect");
+        state.hand_load_asks = false;
+        state.finish();
+        let (after, _) = Prefs::load(&file);
+        assert_eq!(
+            after,
+            Prefs {
+                hand_load_asks: false,
+                ..saved.clone()
+            },
+            "a run with flags saves what the person changed and no flag (D1260)"
+        );
+
+        let mut state = UiState::load_from(file.clone());
+        state.for_this_run(|state| {
+            state.output.render_scale = 0.5;
+            state.output.adaptive = false;
+            state.audio.speed = 0.5;
+            state.audio.reactivity = 0.5;
+        });
+        state.output.render_scale = 0.75;
+        state.audio.reactivity = 1.5;
+        state.finish();
+        let (after, _) = Prefs::load(&file);
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(
+            (after.output.render_scale, after.output.adaptive),
+            (0.75, true),
+            "a flag's setting the person then changed is theirs; the other is not"
+        );
+        assert_eq!(
+            (after.audio.reactivity, after.audio.speed),
+            (1.5, 1.0),
+            "the audio page's too"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_setting_changed_in_the_last_frame_is_kept() -> Result<()> {
+        let dir = folder("last-frame")?;
+        let file = dir.join("ui.toml");
+        let mut state = UiState::load_from(file.clone());
+        state.tick(Instant::now());
+        // An action is carried out after the frame's tick; then Strobe closes.
+        state.prerender.enabled = false;
+        state.finish();
+        let (prefs, _) = Prefs::load(&file);
+        std::fs::remove_dir_all(&dir)?;
+        assert!(!prefs.prerender.enabled, "saved though no tick saw it");
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_graphics_context_keeps_the_interface_size_and_the_density() {
+        let mut state = UiState::ephemeral();
+        state.set_interface_size(130);
+        let zoomed = |state: &mut UiState, ctx: &egui::Context| {
+            for _ in 0..3 {
+                let _ = crate::ui::testing::run(
+                    ctx,
+                    crate::ui::testing::input(egui::Vec2::new(200.0, 100.0), Vec::new()),
+                    |_| {},
+                );
+                state.sync_zoom(ctx);
+            }
+            ctx.zoom_factor()
+        };
+        assert!(
+            (zoomed(&mut state, &egui::Context::default()) - 1.3).abs() < 0.001,
+            "the first window"
+        );
+        let _ = state.take_theme_change();
+        // Recovery makes a new window with a new egui context, at 100%.
+        state.context_changed();
+        let factor = zoomed(&mut state, &egui::Context::default());
+        assert_eq!(state.interface_size(), 130, "the size is not read back");
+        assert!((factor - 1.3).abs() < 0.001, "and is in effect: {factor}");
+        assert!(state.take_theme_change(), "the style is derived again");
     }
 
     #[test]

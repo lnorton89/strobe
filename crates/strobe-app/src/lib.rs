@@ -102,6 +102,7 @@ pub mod library;
 pub mod link_helper;
 pub mod live;
 pub mod localtime;
+pub mod merge;
 pub mod motion;
 pub mod mouse;
 pub mod onair;

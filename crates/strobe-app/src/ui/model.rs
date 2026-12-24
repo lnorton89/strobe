@@ -1169,3 +1169,216 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod kept_tests {
+    use super::*;
+
+    /// Where what an action chose is kept.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Kept {
+        /// In `ui.toml`, at this key.
+        Preference(&'static str),
+        /// In `ui.toml` under `[audio]`.
+        Audio,
+        /// In `show-control.json`.
+        ShowControl,
+        /// In a file of its own: a scene, a preset, a playlist, the paired
+        /// devices, `projectors.json`.
+        OwnFile,
+        /// Nowhere, on purpose: it lasts for the run, for this recorded
+        /// reason.
+        ThisRun(&'static str),
+        /// Nothing to keep: it does something once, or answers a question.
+        Once,
+    }
+
+    /// Every action by name, so one that is added does not compile until it
+    /// is decided whether what it chooses is kept. Reactivity and Audio
+    /// speed were settings nobody had asked that of (D1268).
+    fn kept(action: &Action) -> Kept {
+        use Kept::{Audio, Once, OwnFile, Preference, ShowControl, ThisRun};
+        match action {
+            Action::SetRenderScale(_) => Preference("output.render_scale"),
+            Action::SetAdaptive(_) => Preference("output.adaptive"),
+            Action::MoveToMonitor(_) => Preference("output.monitor"),
+            Action::Load(_) => Preference("last_scene"),
+            Action::LoadPlaylist(_) => Preference("recent_playlists"),
+            Action::SetShowSynesthesia(_) => Preference("synesthesia.show"),
+            Action::SetImportHalfPrecision(_) => Preference("import.half_precision"),
+            Action::SetImportListener(_) => Preference("import.listen"),
+            Action::SetSharing(_) => Preference("sharing.senders"),
+            Action::SetPrerender(_) => Preference("prerender.enabled"),
+            Action::SetVr(_) => Preference("vr.mode"),
+            Action::AddSceneFolder(_) | Action::RemoveSceneFolder(_) => {
+                Preference("scene_folders.folders")
+            }
+            Action::SetDropFolder { .. } => Preference("drop_folder.folder"),
+            Action::SetCustomTitleBar(_) => Preference("custom_title_bar"),
+            Action::DismissNotice => Preference("carry_over_offered"),
+            Action::ConnectDesktop => Preference("remote.host"),
+            Action::SelectAudioInput(_)
+            | Action::SetReactivity(_)
+            | Action::SetAudioSpeed(_)
+            | Action::SetAudioResponse(_)
+            | Action::SetDropSensitivity(_)
+            | Action::SetSongSensitivity(_)
+            | Action::SetAudioChannels(_)
+            | Action::SetAudioDelay(_)
+            | Action::SetTempoSource(_)
+            | Action::SetTempoReading(_) => Audio,
+            Action::SetHotkey { .. }
+            | Action::ResetHotkey(_)
+            | Action::PinMacro { .. }
+            | Action::SetOsc(_)
+            | Action::SetMidiEnabled(_)
+            | Action::SetMidiFeedback(_)
+            | Action::SetMidiDevice(..)
+            | Action::StoreFav(_)
+            | Action::ClearFav(_)
+            | Action::RestoreFav { .. } => ShowControl,
+            Action::SetSceneTags { .. }
+            | Action::CaptureThumbnail
+            | Action::MakeThumbnails
+            | Action::CopyToLibrary(_)
+            | Action::CarryOver
+            | Action::EditCues { .. }
+            | Action::EditCue { .. }
+            | Action::ImportCueAfter { .. }
+            | Action::OpenGenerated
+            | Action::SaveGeneratedToScene
+            | Action::EditorSave
+            | Action::EditorSaveReload
+            | Action::EditorRestoreBackup
+            | Action::RecoverPlaylistEdits
+            | Action::GenerateCommit
+            | Action::SavePlaylist
+            | Action::Import(_)
+            | Action::ConfirmReplace
+            | Action::SavePreset(_)
+            | Action::DeletePreset(_)
+            | Action::RenamePreset { .. }
+            | Action::AddScenesToPlaylist(_)
+            | Action::NewPlaylistFrom(_)
+            | Action::NewPlaylistFromView(_)
+            | Action::SetProjectorControl(_)
+            | Action::SetProjectorWeb(_)
+            | Action::SaveProjectors
+            | Action::DecideRemotePairing { .. }
+            | Action::RevokeRemoteClient(_)
+            | Action::RevokeAllRemoteClients => OwnFile,
+            Action::SetOutputVisible(_) | Action::ToggleFullscreen => ThisRun("D96"),
+            Action::SetLanRemote(_) => ThisRun("D254"),
+            Action::SetMedia(_) => ThisRun("D217"),
+            Action::SetDesktopAccess(_) => ThisRun("D275"),
+            Action::Preview(_)
+            | Action::ClosePreview
+            | Action::DeckMix(_)
+            | Action::DeckTake
+            | Action::DeckControls(_)
+            | Action::StageNext
+            | Action::BackToScene
+            | Action::Reload
+            | Action::RestartScript
+            | Action::GenerateControls
+            | Action::CancelGenerate
+            | Action::ToggleTestCard
+            | Action::DiscardGenerated
+            | Action::DismissGenerated
+            | Action::OpenEditor(_)
+            | Action::MacroKey { .. }
+            | Action::ReloadPlaylistFromDisk
+            | Action::DiscardPlaylistRecovery
+            | Action::EditorRevert
+            | Action::RescanLibrary
+            | Action::NextScene
+            | Action::PrevScene
+            | Action::ToggleHold
+            | Action::SetHold(_)
+            | Action::Browse(_)
+            | Action::UnloadPlaylist
+            | Action::ExtendCue
+            | Action::RestartCue
+            | Action::SkipSection
+            | Action::JumpToCue(_)
+            | Action::PlayNextCue(_)
+            | Action::GeneratePreview
+            | Action::SetBlackout(_)
+            | Action::SetBlackoutFade(_)
+            | Action::ClearConsole
+            | Action::RefreshAudioDevices
+            | Action::TapTempo
+            | Action::NewSong
+            | Action::UndoControls
+            | Action::RetryVr
+            | Action::CancelReplace
+            | Action::Quit
+            | Action::DismissFailure
+            | Action::CloseNotice
+            | Action::AckWarnings
+            | Action::RescanMidi
+            | Action::RecallPreset(_)
+            | Action::RecallFav(_)
+            | Action::RunCommand(_)
+            | Action::ControlAction(_)
+            | Action::ProjectorPower { .. }
+            | Action::RefreshProjectors
+            | Action::RevertProjectors
+            | Action::DisconnectDesktop
+            | Action::ControlAnotherDesktop => Once,
+        }
+    }
+
+    #[test]
+    fn every_settings_action_names_where_its_choice_is_kept() -> anyhow::Result<()> {
+        let table = crate::ui::state::tests::nothing_default()?
+            .to_table()
+            .map_err(anyhow::Error::msg)?;
+        for action in [
+            Action::SetRenderScale(0.5),
+            Action::SetAdaptive(false),
+            Action::MoveToMonitor(1),
+            Action::Load(0),
+            Action::LoadPlaylist(String::new()),
+            Action::SetShowSynesthesia(false),
+            Action::SetImportHalfPrecision(true),
+            Action::SetImportListener(true),
+            Action::SetSharing(crate::ui::state::SharingEdit::Size(None)),
+            Action::SetPrerender(false),
+            Action::AddSceneFolder(String::new()),
+            Action::SetDropFolder {
+                folder: String::new(),
+                enabled: true,
+            },
+            Action::SetCustomTitleBar(false),
+            Action::DismissNotice,
+            Action::ConnectDesktop,
+        ] {
+            let Kept::Preference(key) = kept(&action) else {
+                anyhow::bail!("{action:?} is a setting kept in the preferences");
+            };
+            let found = key
+                .split('.')
+                .try_fold(toml::Value::Table(table.clone()), |value, key| {
+                    value.get(key).cloned()
+                });
+            assert!(
+                found.is_some(),
+                "{action:?} is kept as {key}, which is there"
+            );
+        }
+        for (action, reason) in [
+            (Action::SetLanRemote(true), "D254"),
+            (Action::SetDesktopAccess(true), "D275"),
+            (Action::SetOutputVisible(true), "D96"),
+            (Action::SetMedia(None), "D217"),
+        ] {
+            assert_eq!(
+                kept(&action),
+                Kept::ThisRun(reason),
+                "{action:?} is for the run, as recorded"
+            );
+        }
+        Ok(())
+    }
+}

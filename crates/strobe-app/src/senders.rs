@@ -348,6 +348,20 @@ impl SharingPref {
                 sender.id = u32::try_from(free).unwrap_or(0);
             }
         }
+        // Settings refuses a blank name; a file's is given one (D1266).
+        while let Some(at) = self
+            .senders
+            .iter()
+            .position(|sender| sender.name.trim().is_empty())
+        {
+            let Some((kind, source)) = self.senders.get(at).map(|s| (s.kind, s.source)) else {
+                break;
+            };
+            let name = self.fresh_name(kind, source);
+            if let Some(sender) = self.senders.get_mut(at) {
+                sender.name = name;
+            }
+        }
     }
 }
 
@@ -472,6 +486,26 @@ mod tests {
             sharing: SharingPref,
         }
         Ok(toml::from_str::<File>(text)?.sharing)
+    }
+
+    #[test]
+    fn a_blank_name_in_the_file_becomes_one_a_receiver_can_list() {
+        let blank = |id| SenderPref {
+            id,
+            name: "  ".to_string(),
+            ..SenderPref::default()
+        };
+        let mut pref = SharingPref {
+            senders: vec![blank(0), blank(1)],
+            size: None,
+        };
+        pref.normalize();
+        let names: Vec<&str> = pref.senders.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [DEFAULT_NAME, "Strobe 2"],
+            "named as a new sender is"
+        );
     }
 
     #[test]

@@ -42,7 +42,7 @@ use crate::workspace::{Pane, Panes};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use strobe_audio::response::{Response, RoomNoise};
@@ -178,6 +178,8 @@ pub struct Prefs {
     pub prerender: PrerenderPref,
     /// How a Shadertoy import is made (I-10).
     pub import: ImportPref,
+    /// The output's monitor and how hard the GPU works to draw it (D1261).
+    pub output: OutputPref,
     /// Sharing the output through Spout and NDI (D573).
     pub sharing: SharingPref,
     /// The experimental VR output (M-08): which surface the show hangs on in
@@ -193,6 +195,8 @@ pub struct Prefs {
     /// Controlling another Strobe (D294): the trust file's path and this
     /// laptop's controller id.
     pub remote: RemotePref,
+    /// Where the LAN remote listens once it is switched on (D1263).
+    pub lan: LanPref,
     /// Keys this build does not know, at any depth, as read: a newer
     /// build's settings, written back as they were so going back to an
     /// older build and forward again loses nothing (D780). Known keys are
@@ -211,6 +215,10 @@ pub struct RemotePref {
     pub trust_file: String,
     /// Whether the form connects with the trust file rather than a code.
     pub use_trust: bool,
+    /// The address typed for a Strobe that is not listed; empty for none
+    /// (D1263).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub host: String,
     /// This computer's id on a host's list: `name-1a2b3c4d`, made once and
     /// kept, so the host can tell this laptop from another and revoke it by
     /// name. Empty until the first launch makes one.
@@ -218,6 +226,41 @@ pub struct RemotePref {
 }
 
 pub use crate::senders::SharingPref;
+
+/// The Remote page's Network group (D1263): the address and port the LAN
+/// remote listens on. Whether it listens is never saved (D254).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LanPref {
+    /// The address as typed; empty for this computer's LAN address.
+    pub address: String,
+    /// The port; `None` for the usual one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+}
+
+/// The Output page's monitor and rendering settings (D1261).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutputPref {
+    /// The most the scene renders at, as a share of the output's size.
+    pub render_scale: f32,
+    /// Lower the render scale when the GPU misses its budget.
+    pub adaptive: bool,
+    /// The monitor chosen for the output; `None` until one is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<crate::output_monitor::Identity>,
+}
+
+impl Default for OutputPref {
+    fn default() -> Self {
+        Self {
+            render_scale: *crate::session::RENDER_SCALE.end(),
+            adaptive: true,
+            monitor: None,
+        }
+    }
+}
 
 /// What the VR output shows in the headset (M-08, D760, D761). `Off` is the
 /// default: nothing starts SteamVR unless the operator asked for it.
@@ -382,6 +425,9 @@ pub struct ImportPref {
     /// Leave a feedback buffer at half floats, for a slow machine, where
     /// Shadertoy's own are 32-bit. Off: full precision.
     pub half_precision: bool,
+    /// Take shaders from the browser userscript, on this computer only
+    /// (D1262).
+    pub listen: bool,
 }
 
 /// What the audio page remembers (P-20, P-22).
@@ -711,11 +757,13 @@ impl Prefs {
             synesthesia: SynesthesiaPref::default(),
             prerender: PrerenderPref::default(),
             import: ImportPref::default(),
+            output: OutputPref::default(),
             sharing: SharingPref::default(),
             vr: VrPref::default(),
             fades: FadePref::default(),
             audio: AudioPref::default(),
             remote: RemotePref::default(),
+            lan: LanPref::default(),
             unknown: toml::Table::new(),
         }
     }
@@ -733,10 +781,15 @@ impl Prefs {
     /// Serialises to TOML text, with the keys this build did not know put
     /// back where they were (D780).
     pub fn to_text(&self) -> Result<String, String> {
-        let encoding = |e: toml::ser::Error| format!("encoding preferences: {e}");
-        let mut table = toml::Table::try_from(self).map_err(encoding)?;
+        table_text(&self.to_table()?)
+    }
+
+    /// What [`Self::to_text`] writes, as a table.
+    pub fn to_table(&self) -> Result<toml::Table, String> {
+        let mut table =
+            toml::Table::try_from(self).map_err(|e| format!("encoding preferences: {e}"))?;
         add_missing(&mut table, &self.unknown);
-        toml::to_string_pretty(&table).map_err(encoding)
+        Ok(table)
     }
 
     /// Parses TOML text, bringing an older version's up to date. A value
@@ -757,8 +810,8 @@ impl Prefs {
     /// tried alone, in a file that holds nothing else (every struct here
     /// takes `#[serde(default)]`, so a file of one value parses exactly
     /// when that value fits). A table that does not fit is searched the
-    /// same way for the values inside it that do not, and only those go;
-    /// anything else that does not fit (a scalar, an array) goes whole.
+    /// same way for the values inside it that do not, and only those go, and
+    /// so is an array for its entries (D1266); a scalar goes whole.
     /// Start-up only, on a file of a few kilobytes.
     pub fn parse(text: &str) -> Result<(Self, Vec<String>), String> {
         let (mut table, mut dropped) = parse_leniently(text)?;
@@ -867,6 +920,70 @@ impl Prefs {
     }
 }
 
+/// `table` as the preferences file's text.
+pub fn table_text(table: &toml::Table) -> Result<String, String> {
+    toml::to_string_pretty(table).map_err(|e| format!("encoding preferences: {e}"))
+}
+
+/// What the command line laid over the saved settings for one run (D1260):
+/// the settings as they were and as the flags left them. A setting the
+/// flags changed is saved as it was, until a person changes it.
+#[derive(Debug)]
+pub struct RunOnly {
+    /// The settings before the flags.
+    pub before: toml::Table,
+    /// The settings with the flags applied.
+    pub after: toml::Table,
+}
+
+impl RunOnly {
+    /// Puts the saved value back in `now`, about to be written, wherever it
+    /// still holds what a flag set. A value that holds something else was
+    /// chosen since, and the flag is forgotten for it.
+    pub fn withhold(&mut self, now: &mut toml::Table) {
+        withhold(now, &self.before, &mut self.after);
+    }
+}
+
+/// [`RunOnly::withhold`] for one table.
+fn withhold(now: &mut toml::Table, before: &toml::Table, after: &mut toml::Table) {
+    let mut keys: Vec<String> = after.keys().cloned().collect();
+    keys.extend(
+        before
+            .keys()
+            .filter(|key| !after.contains_key(*key))
+            .cloned(),
+    );
+    for key in keys {
+        let was = before.get(&key);
+        if let (
+            Some(toml::Value::Table(now)),
+            Some(toml::Value::Table(was)),
+            Some(toml::Value::Table(flagged)),
+        ) = (now.get_mut(&key), was, after.get_mut(&key))
+        {
+            withhold(now, was, flagged);
+            continue;
+        }
+        if after.get(&key) == was {
+            continue;
+        }
+        let target = if now.get(&key) == after.get(&key) {
+            &mut *now
+        } else {
+            &mut *after
+        };
+        match was {
+            Some(was) => {
+                target.insert(key, was.clone());
+            }
+            None => {
+                target.remove(&key);
+            }
+        }
+    }
+}
+
 /// Parses `text` as TOML, and when a line makes it invalid (a duplicate key,
 /// a stray word) takes that line out and tries again, so one bad line costs
 /// one value and not the file (D992). A bad table header takes its whole
@@ -938,6 +1055,19 @@ fn drop_misfits(table: &mut toml::Table, path: &mut Vec<String>, dropped: &mut V
         if !table.get(&key).is_some_and(|value| fits(path, value)) {
             if let Some(toml::Value::Table(inner)) = table.get_mut(&key) {
                 drop_misfits(inner, path, dropped);
+            } else if fits(path, &toml::Value::Array(Vec::new()))
+                && let Some(toml::Value::Array(entries)) = table.get_mut(&key)
+            {
+                // One bad favourite or sender costs itself, not the list.
+                let mut number = 0;
+                entries.retain(|entry| {
+                    number += 1;
+                    let fit = fits(path, &toml::Value::Array(vec![entry.clone()]));
+                    if !fit {
+                        dropped.push(format!("{}[{number}]", path.join(".")));
+                    }
+                    fit
+                });
             }
             if !table.get(&key).is_some_and(|value| fits(path, value)) {
                 table.remove(&key);
@@ -1144,31 +1274,204 @@ impl Debounce {
     }
 }
 
-/// Writes preferences on a thread of its own.
+/// How a settings file is read, to merge what another Strobe wrote into it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// `ui.toml`: [`Prefs`].
+    Preferences,
+    /// `show-control.json`: [`strobe_io::config::ShowControl`].
+    ShowControl,
+}
+
+impl Format {
+    /// `ours` with what the file (`theirs`) gained since `base`, all three
+    /// texts of this kind of file (D1265). The second value says whether all
+    /// of `theirs` could be read.
+    fn merge(self, base: &str, ours: &str, theirs: &str) -> Result<(String, bool), String> {
+        match self {
+            Self::Preferences => {
+                let Ok((theirs, dropped)) = Prefs::parse(theirs) else {
+                    return Ok((ours.to_string(), false));
+                };
+                let tree = |text: &str| {
+                    toml::from_str::<toml::Table>(text)
+                        .map(toml::Value::Table)
+                        .map_err(|e| format!("reading preferences back: {e}"))
+                };
+                let theirs = toml::Value::Table(theirs.to_table()?);
+                let merged = crate::merge::merged(&tree(base)?, &tree(ours)?, &theirs);
+                let text = toml::to_string_pretty(&merged)
+                    .map_err(|e| format!("encoding preferences: {e}"))?;
+                Ok((text, dropped.is_empty()))
+            }
+            Self::ShowControl => {
+                let loaded = strobe_io::config::ShowControl::from_text(theirs);
+                let encoding = |e: serde_json::Error| format!("merging show control: {e}");
+                let tree =
+                    |text: &str| serde_json::from_str::<serde_json::Value>(text).map_err(encoding);
+                let theirs = tree(&loaded.config.to_text().map_err(encoding)?)?;
+                let merged = crate::merge::merged(&tree(base)?, &tree(ours)?, &theirs);
+                let mut text = serde_json::to_string_pretty(&merged).map_err(encoding)?;
+                text.push('\n');
+                Ok((text, loaded.problems.is_empty()))
+            }
+        }
+    }
+}
+
+/// The writer's side of one settings file.
+struct Writer {
+    path: PathBuf,
+    format: Format,
+    /// What this Strobe last had: what was read at start-up, then each text
+    /// it was given and wrote. What the file holds beyond it is another's.
+    base: String,
+    /// The bytes last put in the file.
+    written: Option<String>,
+}
+
+impl Writer {
+    /// Writes `ours`, with what another Strobe (or a person's editor) put in
+    /// the file meanwhile merged in (D1265).
+    fn write(&mut self, ours: &str) -> Result<(), String> {
+        let found = match read_text(&self.path) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            // Text in no known encoding: kept beside it, then replaced.
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                self.keep()?;
+                None
+            }
+            Err(error) => return Err(format!("reading {}: {error}", self.path.display())),
+        };
+        let text = match found {
+            Some(theirs) if self.written.as_ref() != Some(&theirs) => {
+                let (text, whole) = self.format.merge(&self.base, ours, &theirs)?;
+                if !whole {
+                    self.keep()?;
+                }
+                text
+            }
+            Some(_) | None => ours.to_string(),
+        };
+        write_atomically(&self.path, &text)?;
+        // What the file holds beyond this copy's own settings is merged into
+        // the next save too, so only a file that is just `ours` needs none.
+        self.written = (text == ours).then_some(text);
+        ours.clone_into(&mut self.base);
+        Ok(())
+    }
+
+    /// Keeps a copy of a file that could not be read in full.
+    fn keep(&self) -> Result<(), String> {
+        if keep_a_copy(&self.path) {
+            Ok(())
+        } else {
+            Err(format!(
+                "{} could not be read in full, and no copy could be kept",
+                self.path.display()
+            ))
+        }
+    }
+
+    /// Writes what `rx` brings until it closes, trying a write that failed
+    /// again every two seconds and telling the operator once if it goes on
+    /// failing (D1264).
+    fn run(mut self, rx: &std::sync::mpsc::Receiver<String>) {
+        /// How long until a failed write is tried again.
+        const RETRY: Duration = Duration::from_secs(2);
+        /// The same once Strobe is closing, and how many tries it gets.
+        const LAST_RETRY: Duration = Duration::from_millis(100);
+        const LAST_TRIES: u32 = 15;
+        remove_stale_temporaries(&self.path);
+        let mut waiting: Option<String> = None;
+        let mut failures = 0_u32;
+        loop {
+            let next = if waiting.is_some() {
+                rx.recv_timeout(RETRY)
+            } else {
+                rx.recv().map_err(RecvTimeoutError::from)
+            };
+            match next {
+                // Several queued saves collapse into the newest.
+                Ok(text) => waiting = Some(rx.try_iter().last().unwrap_or(text)),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            let Some(text) = &waiting else {
+                continue;
+            };
+            match self.write(text) {
+                Ok(()) => {
+                    if failures > 0 {
+                        log::info!("{} is saved again", self.path.display());
+                    }
+                    waiting = None;
+                    failures = 0;
+                }
+                Err(error) => {
+                    failures = failures.saturating_add(1);
+                    self.failed(failures, &error);
+                }
+            }
+        }
+        let Some(text) = waiting else {
+            return;
+        };
+        for _ in 0..LAST_TRIES {
+            if self.write(&text).is_ok() {
+                return;
+            }
+            std::thread::sleep(LAST_RETRY);
+        }
+        log::error!(
+            "{} could not be saved before Strobe closed: the last changes to it are lost",
+            self.path.display()
+        );
+    }
+
+    /// Says that a write failed: the first time in the log, since a virus
+    /// scanner holding the file for a moment is over by the next try, and
+    /// the second time to the operator.
+    fn failed(&self, failures: u32, error: &str) {
+        match failures {
+            1 => log::warn!("could not save {}: {error}", self.path.display()),
+            2 => strobe_diag::failure::report(
+                strobe_diag::failure::Failure::new(
+                    strobe_diag::failure::Subsystem::Io,
+                    "save settings",
+                )
+                .path(&self.path)
+                .message(format!("your settings are not being saved: {error}"))
+                .action("Strobe keeps trying; free some disk space or check the folder"),
+            ),
+            _ => {}
+        }
+    }
+}
+
+/// Writes a settings file on a thread of its own.
 pub struct Saver {
     tx: Option<Sender<String>>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl Saver {
-    /// Starts the writer for `path`. If the thread cannot start, saving is
+    /// Starts the writer for `path`. `base` is the text this Strobe would
+    /// have written for what it read, so what another Strobe writes to the
+    /// file later can be told from it. If the thread cannot start, saving is
     /// off for the run (and said so in the log).
-    pub fn start(path: PathBuf) -> Self {
+    pub fn start(path: PathBuf, format: Format, base: String) -> Self {
         let (tx, rx) = channel::<String>();
+        let writer = Writer {
+            path,
+            format,
+            base,
+            written: None,
+        };
         let spawned = std::thread::Builder::new()
             .name("strobe-prefs".to_string())
-            .spawn(move || {
-                remove_stale_temporaries(&path);
-                // Several queued saves collapse into the newest.
-                while let Ok(mut text) = rx.recv() {
-                    while let Ok(newer) = rx.try_recv() {
-                        text = newer;
-                    }
-                    if let Err(error) = write_atomically(&path, &text) {
-                        log::warn!("could not save {}: {error}", path.display());
-                    }
-                }
-            });
+            .spawn(move || writer.run(&rx));
         match spawned {
             Ok(worker) => Self {
                 tx: Some(tx),
@@ -1216,8 +1519,8 @@ impl Saver {
 /// Writes `text` to `path` through a temporary file and a rename.
 ///
 /// The temporary file is this process's own (`ui.toml.<pid>.tmp`): two
-/// Strobes saving at once each rename a whole file of their own, so the
-/// last writer wins with a whole file, never a mix of the two. It is synced
+/// Strobes saving at once each rename a whole file of their own, never a mix
+/// of the two ([`Writer::write`] merges what each changed). It is synced
 /// before the rename, so a power cut leaves the old file or the new one,
 /// not an empty one.
 fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
@@ -1368,11 +1671,13 @@ mod tests {
         prefs.prerender = PrerenderPref { enabled: false };
         prefs.import = ImportPref {
             half_precision: true,
+            listen: true,
         };
         prefs.remote = RemotePref {
             trust_file: "C:\\Users\\me\\venue.trust".to_string(),
             use_trust: true,
             controller_id: "t480-1a2b3c4d".to_string(),
+            host: "192.168.1.60".to_string(),
         };
         let text = prefs.to_text().map_err(anyhow::Error::msg)?;
         let back = Prefs::from_text(&text).map_err(anyhow::Error::msg)?;
@@ -1675,6 +1980,164 @@ width = 0.0
     }
 
     #[test]
+    fn a_bad_audio_value_costs_itself_and_a_wild_one_is_brought_into_range() -> Result<()> {
+        let text = "[audio]\nreactivity = \"loud\"\nspeed = 0.5\nroom_noise = \"heard\"\n\
+                    bands = [1.0, \"x\", 1.0, 1.0]\nrise = 0.2\nfall = false\nhit_fade = nan\n\
+                    contrast = 900.0\ndrops = 3\nsongs = \"low\"\n";
+        let (prefs, dropped) = Prefs::parse(text).map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            dropped,
+            [
+                "audio.bands",
+                "audio.drops",
+                "audio.fall",
+                "audio.reactivity"
+            ],
+            "the values that cannot be read, and no others"
+        );
+        // As text, since a NaN equals nothing, itself included.
+        assert_eq!(
+            format!("{:?}", prefs.audio),
+            format!(
+                "{:?}",
+                AudioPref {
+                    speed: 0.5,
+                    room_noise: "heard".to_string(),
+                    rise: 0.2,
+                    hit_fade: f32::NAN,
+                    contrast: 900.0,
+                    songs: "low".to_string(),
+                    ..AudioPref::default()
+                }
+            ),
+            "the rest is kept and the bad ones are the defaults"
+        );
+        let response = prefs.audio.response();
+        assert_eq!(response, response.clamped(), "in range: {response:?}");
+        assert!(
+            response.hit_fade.is_finite() && response.contrast <= 1.0,
+            "a number no slider can give does not reach the analyser: {response:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn one_bad_entry_of_a_list_costs_itself_and_not_the_list() -> Result<()> {
+        let text = "[browser]\nfavourites = [\"a\", 7, \"b\"]\n\
+                    [[sharing.senders]]\nid = 1\nname = \"Good\"\n\
+                    [[sharing.senders]]\nid = 2\nname = 4\n";
+        let (prefs, dropped) = Prefs::parse(text).map_err(anyhow::Error::msg)?;
+        assert_eq!(prefs.browser.favourites, ["a", "b"], "both good stars");
+        let names: Vec<&str> = prefs
+            .sharing
+            .senders
+            .iter()
+            .map(|sender| sender.name.as_str())
+            .collect();
+        assert_eq!(names, ["Good"], "the good sender");
+        assert_eq!(
+            dropped,
+            ["browser.favourites[2]", "sharing.senders[2]"],
+            "the bad ones are named by their place"
+        );
+        Ok(())
+    }
+
+    /// A folder of its own for a test's settings file.
+    fn folder(tag: &str) -> Result<PathBuf> {
+        let dir = std::env::temp_dir().join(format!("strobe-prefs-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
+    /// The text `change` makes of the default preferences.
+    fn changed(change: impl FnOnce(&mut Prefs)) -> Result<String> {
+        let mut prefs = Prefs::default();
+        change(&mut prefs);
+        prefs.to_text().map_err(anyhow::Error::msg)
+    }
+
+    #[test]
+    fn two_strobes_saving_to_one_file_keep_each_others_changes() -> Result<()> {
+        let dir = folder("two")?;
+        let file = dir.join(FILE);
+        let base = changed(|_| {})?;
+        let start = || Saver::start(file.clone(), Format::Preferences, base.clone());
+        let (one, two) = (start(), start());
+        one.save(changed(|prefs| {
+            prefs.hand_load_asks = false;
+            prefs.browser.favourites = vec!["a".to_string()];
+        })?);
+        one.finish(Duration::from_secs(5));
+        two.save(changed(|prefs| {
+            prefs.reduced_motion = Some(true);
+            prefs.browser.favourites = vec!["b".to_string()];
+        })?);
+        // Its next save, on top of the merged file, keeps them too.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !std::fs::read_to_string(&file)?.contains("reduced_motion = true")
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        two.save(changed(|prefs| {
+            prefs.reduced_motion = Some(true);
+            prefs.browser.favourites = vec!["b".to_string()];
+            prefs.interface_size = 120;
+        })?);
+        two.finish(Duration::from_secs(5));
+        let (prefs, problem) = Prefs::load(&file);
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(problem, None, "the merged file reads clean");
+        assert!(!prefs.hand_load_asks, "the first one's change is kept");
+        assert_eq!(
+            (prefs.reduced_motion, prefs.interface_size),
+            (Some(true), 120),
+            "and the second one's, from both its saves"
+        );
+        let mut stars = prefs.browser.favourites;
+        stars.sort();
+        assert_eq!(stars, ["a", "b"], "and both their stars");
+        Ok(())
+    }
+
+    #[test]
+    fn a_save_that_fails_is_told_and_made_again_when_it_can_be() -> Result<()> {
+        let dir = folder("blocked")?;
+        let file = dir.join(FILE);
+        // A folder where the file goes: no write can succeed.
+        std::fs::create_dir(&file)?;
+        let saver = Saver::start(file.clone(), Format::Preferences, String::new());
+        saver.save(changed(|prefs| prefs.hand_load_asks = false)?);
+        let told = || {
+            strobe_diag::failure::recent(64).iter().any(|failure| {
+                failure
+                    .to_string()
+                    .contains("your settings are not being saved")
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !told() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let was_told = told();
+        std::fs::remove_dir(&file)?;
+        while !file.is_file() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let (prefs, _) = Prefs::load(&file);
+        saver.finish(Duration::from_secs(5));
+        std::fs::remove_dir_all(&dir)?;
+        assert!(was_told, "the operator hears that nothing is being saved");
+        assert!(
+            !prefs.hand_load_asks,
+            "the change is written once it can be, with nothing changed again"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_file_with_a_bad_value_is_reported_so_a_copy_is_kept() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("strobe-prefs-one-bad-{}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
@@ -1817,7 +2280,7 @@ width = 0.0
     fn the_saver_writes_the_newest_text_and_leaves_no_temporary_file() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("strobe-prefs-save-{}", std::process::id()));
         let file = dir.join(FILE);
-        let saver = Saver::start(file.clone());
+        let saver = Saver::start(file.clone(), Format::Preferences, String::new());
         saver.save("first = 1\n".to_string());
         saver.save("second = 2\n".to_string());
         saver.finish(Duration::from_secs(5));

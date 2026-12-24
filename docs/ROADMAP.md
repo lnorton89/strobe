@@ -56,6 +56,13 @@ which backend proved a claim.
   a virus scanner or OneDrive; folders with commas open; the Editor keeps what
   another program saved; paths are saved whole. Not checked: a real log-off, a
   real unplug.
+- **A sweep of every setting (D1260 to D1268, 2026-12-23).** The render scale,
+  adaptive resolution, the output's monitor, the browser listener and the Remote
+  page's fields are kept across a restart; a flag no longer ends up in the saved
+  settings; the interface size survives a lost graphics context; two copies
+  running at once, a failed save and a newer build's keys lose nothing. Four
+  tests hold every new setting to being saved and findable. By tests and real
+  runs on Windows.
 - **Any control reacts (D1219 to D1224, 2026-12-23).** Right-click a control and
   it moves with a band, an event (beat, downbeat, drop, breakdown, new song) or an LFO, with
   attack, release and amount, round the value the operator set, which nothing

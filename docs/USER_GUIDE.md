@@ -362,7 +362,8 @@ Scenes react to sound through the default **recording** device.
   placed it by hand meanwhile.
 - **Settings > Output** holds the render scale and adaptive
   resolution, which lowers the render size by itself when the GPU falls
-  behind; `--no-adaptive` turns it off for a run.
+  behind; `--no-adaptive` turns it off for a run. Both, and the monitor you
+  chose, are there again the next time Strobe starts.
 - The output's look (brightness, hue, mirror, colour limits and the like)
   is under *Output (meta)* in Controls (the page or the panel's tab). It
   carries over from scene to scene. The controls work as Synesthesia's do:
@@ -508,7 +509,7 @@ uses; each applies to this run only and none changes your saved settings.
 
 | Flag | What it does |
 |---|---|
-| `--render-scale <0.25 to 1.0>` | Render at a fraction of the output's size (default 1.0). Adaptive resolution may still move it; add `--no-adaptive` to keep it where you put it. |
+| `--render-scale <0.25 to 1.0>` | Render at a fraction of the output's size (default: the one in Settings). Adaptive resolution may still move it; add `--no-adaptive` to keep it where you put it. |
 | `--no-midi` | Do not open MIDI input devices. |
 | `--blackout` | Start with the output blacked out. |
 | `--listen` | Accept shaders from the "Send to Strobe" browser userscript, on this computer only (127.0.0.1). |
@@ -859,7 +860,7 @@ to connect with the host's approval.
 Or, from the running laptop, open **Settings > Remote**, and under *Control
 another Strobe* type the address in **Connect by address**, tick **Use a
 trust file (venue mode)**, type or paste the file's path and press
-**Connect**. Strobe remembers the path (never the
+**Connect**. Strobe remembers the address, the path (never the
 file's contents) and the choice for next time.
 
 **If the connection drops, the laptop reconnects by itself.** After a host
@@ -1080,7 +1081,7 @@ Everything Strobe writes lives in `%LOCALAPPDATA%\strobe`:
 |---|---|
 | `logs\` | A log per session, newest last. |
 | `crashes\` | A report (`.txt`) and a minidump (`.dmp`) per crash. |
-| `ui.toml` | Window and pane layout, theme, density, favourites, and what Settings keeps: scene folders, fades, senders, audio, VR. |
+| `ui.toml` | Window and pane layout, theme, density, favourites, and what Settings keeps: the output's scale and monitor, scene folders, fades, senders, audio, VR. |
 | `show-control.json` | MIDI and OSC settings, mappings, macros, keys. |
 | `remote-clients.json` | Phones paired with the remote (no usable keys: only their fingerprints). Deleting it un-pairs every phone. |
 | `projectors.json` | Settings > Projectors: the projectors and the projector page. |

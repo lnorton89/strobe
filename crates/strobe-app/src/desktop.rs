@@ -846,6 +846,9 @@ pub struct Controller {
     /// This laptop's id on the host's list: stable across launches, and
     /// valid for the protocol (`trust::valid_controller_id`).
     pub controller_id: String,
+    /// The address, the trust file and its switch as last looked at, to tell
+    /// a person's edit from what the command line filled in (D1263).
+    seen: (String, String, bool),
     /// The current (or last) connection proves a trust file, so it retries
     /// by itself and a refusal offers Reconnect rather than a new code.
     trusted: bool,
@@ -927,6 +930,7 @@ impl Default for Controller {
             code: String::new(),
             use_trust: false,
             trust_path: String::new(),
+            seen: (String::new(), String::new(), false),
             controller_id: String::new(),
             trusted: false,
             view: Arc::new(Mutex::new(View::default())),
@@ -994,21 +998,48 @@ impl Controller {
             .controller_id
             .clone_from(&remembered.controller_id);
         controller.trust_path.clone_from(&remembered.trust_file);
-        controller.use_trust = remembered.use_trust && !remembered.trust_file.is_empty();
-        let Some(address) = control else {
-            return (controller, None);
-        };
-        controller.address = address.to_string();
-        match trust_file {
-            Some(file) => {
-                controller.trust_path = file.display().to_string();
-                controller.use_trust = true;
-                (controller, Some(crate::ui::Action::ConnectDesktop))
+        controller.use_trust = remembered.use_trust;
+        controller.address.clone_from(&remembered.host);
+        let first = control.map(|address| {
+            controller.address = address.to_string();
+            match trust_file {
+                Some(file) => {
+                    controller.trust_path = file.display().to_string();
+                    controller.use_trust = true;
+                    crate::ui::Action::ConnectDesktop
+                }
+                None => {
+                    controller.use_trust = false;
+                    crate::ui::Action::ControlAnotherDesktop
+                }
             }
-            None => {
-                controller.use_trust = false;
-                (controller, Some(crate::ui::Action::ControlAnotherDesktop))
-            }
+        });
+        controller.seen = (
+            controller.address.clone(),
+            controller.trust_path.clone(),
+            controller.use_trust,
+        );
+        (controller, first)
+    }
+
+    /// Puts what a person changed in the form since the last call in `into`:
+    /// the address, the trust file's path (never its contents) and whether
+    /// it is used, so what was typed is there at the next launch whether or
+    /// not Connect was pressed (D1263). What `--control` and
+    /// `--remote-trust` filled in is not an edit.
+    pub fn keep_edits(&mut self, into: &mut crate::prefs::RemotePref) {
+        let (address, trust_path, use_trust) = &mut self.seen;
+        if *address != self.address {
+            address.clone_from(&self.address);
+            self.address.trim().clone_into(&mut into.host);
+        }
+        if *trust_path != self.trust_path {
+            trust_path.clone_from(&self.trust_path);
+            into.trust_file = trusted::clean_path(&self.trust_path).to_string();
+        }
+        if *use_trust != self.use_trust {
+            *use_trust = self.use_trust;
+            into.use_trust = self.use_trust;
         }
     }
 
@@ -5461,6 +5492,7 @@ mod tests {
             trust_file: "C:/Users/me/venue.trust".into(),
             use_trust: true,
             controller_id: "t480-1a2b3c4d".into(),
+            host: "10.0.0.9".into(),
         };
         let host = SocketAddr::from(([192, 168, 1, 50], 47812));
 
@@ -5470,6 +5502,7 @@ mod tests {
             form.use_trust && form.trust_path == "C:/Users/me/venue.trust",
             "the form comes back as it was left"
         );
+        assert_eq!(form.address, "10.0.0.9", "with the address typed last");
         assert_eq!(form.controller_id, "t480-1a2b3c4d", "the same laptop id");
 
         let (viewer, first) = Controller::at_launch(
@@ -5506,6 +5539,52 @@ mod tests {
             ("C:/Users/me/venue.trust", true),
             "the path as a clean path, nothing else about the file"
         );
+    }
+
+    #[test]
+    fn the_form_keeps_what_is_typed_without_a_connect_and_not_what_a_flag_filled_in() {
+        use crate::prefs::RemotePref;
+        let host = SocketAddr::from(([192, 168, 1, 50], 47812));
+        let mut saved = RemotePref::default();
+        let (mut form, _) =
+            Controller::at_launch(&saved, Some(host), Some(Path::new("D:/show.trust")));
+        form.keep_edits(&mut saved);
+        assert_eq!(
+            saved,
+            RemotePref::default(),
+            "--control and --remote-trust are for this run (D1260)"
+        );
+        form.address = "192.168.1.60".into();
+        form.keep_edits(&mut saved);
+        assert_eq!(
+            (saved.host.as_str(), saved.trust_file.as_str()),
+            ("192.168.1.60", ""),
+            "the typed address, and not the flag's file"
+        );
+        form.trust_path = "\"C:/Users/me/venue.trust\"".into();
+        form.use_trust = false;
+        form.keep_edits(&mut saved);
+        form.use_trust = true;
+        form.keep_edits(&mut saved);
+        let (again, _) = Controller::at_launch(&saved, None, None);
+        assert_eq!(
+            (
+                again.address.as_str(),
+                again.trust_path.as_str(),
+                again.use_trust
+            ),
+            ("192.168.1.60", "C:/Users/me/venue.trust", true),
+            "all of it is there at the next launch"
+        );
+        let (again, _) = Controller::at_launch(
+            &RemotePref {
+                use_trust: true,
+                ..RemotePref::default()
+            },
+            None,
+            None,
+        );
+        assert!(again.use_trust, "the switch too, before a path is typed");
     }
 
     #[test]

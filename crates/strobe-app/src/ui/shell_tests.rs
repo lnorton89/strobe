@@ -1639,9 +1639,11 @@ fn draw_core(
                 id,
                 kind: SenderKind::Ndi,
                 ndi_groups: "Public".to_string(),
+                ndi_fps: 24,
                 ..SenderPref::default()
             })
             .to_vec();
+        ui_state.sharing.live.size = Some([800, 600]);
         for mapping in &mut remote.engine.mappings {
             mapping.encoder = strobe_io::mapping::Encoder::SignBit;
         }
@@ -3066,7 +3068,7 @@ fn every_row_settings_search_finds_is_drawn_on_its_page() -> Result<()> {
             panes: &[Pane::Settings],
             ..BASE
         };
-        let drawn = draw(scenario, (1600.0, 4200.0), 4)?;
+        let drawn = draw(scenario, (1600.0, 5200.0), 4)?;
         let lines: Vec<String> = texts(&drawn)
             .into_iter()
             .map(|(_, line, _)| line.trim().to_string())
@@ -3077,6 +3079,43 @@ fn every_row_settings_search_finds_is_drawn_on_its_page() -> Result<()> {
                 "{page:?} lists {title:?} in search but does not draw it: {lines:?}"
             );
         }
+    }
+    Ok(())
+}
+
+/// The other way round: what a row says, typed into the search, leads to its
+/// page. A row left out of the index is one a person cannot find (D1268).
+#[test]
+fn every_row_a_settings_page_draws_is_found_by_searching_for_it() -> Result<()> {
+    use crate::ui::settings::SettingsPage;
+    for page in SettingsPage::listed() {
+        // The Shortcuts rows are the commands, matched by name, and the
+        // About rows are credits, with nothing to set. A scene
+        // folder's row is its path and a found Strobe's is its name.
+        if page == SettingsPage::Shortcuts || page == SettingsPage::About {
+            continue;
+        }
+        crate::ui::form::ROWS.with_borrow_mut(Vec::clear);
+        let scenario = Scenario {
+            settings_page: Some(page),
+            panes: &[Pane::Settings],
+            ..BASE
+        };
+        // Only the rows it recorded are wanted.
+        drop(draw(scenario, (1600.0, 5200.0), 4)?);
+        let mut rows = crate::ui::form::ROWS.with_borrow_mut(std::mem::take);
+        rows.sort();
+        rows.dedup();
+        rows.retain(|row| row != crate::prefs::SceneFoldersPref::DEFAULT && row != "Lighting desk");
+        assert!(!rows.is_empty(), "{page:?} draws rows");
+        let lost: Vec<&String> = rows
+            .iter()
+            .filter(|row| !crate::ui::settings::tests::finds(row, page))
+            .collect();
+        assert!(
+            lost.is_empty(),
+            "{page:?} draws rows that searching for their own words does not find: {lost:?}"
+        );
     }
     Ok(())
 }
@@ -5474,6 +5513,27 @@ fn the_output_page_offers_to_add_a_sender_and_names_the_shared_size() -> Result<
         assert!(
             rows.iter().any(|(_, line, _)| line.trim() == title),
             "{title:?} is drawn: {rows:?}"
+        );
+    }
+    Ok(())
+}
+
+/// `--share-size 800x600` and `--ndi-fps 24` are none of the choices the
+/// dropdowns offer, and each still shows what is in effect (D1267).
+#[test]
+fn a_shared_size_and_rate_from_the_command_line_are_shown() -> Result<()> {
+    let scenario = Scenario {
+        settings_page: Some(crate::ui::settings::SettingsPage::Output),
+        panes: &[Pane::Settings],
+        extra_fields: true,
+        ..BASE
+    };
+    let drawn = draw(scenario, (1600.0, 3200.0), 6)?;
+    let rows = texts(&drawn);
+    for value in ["800 x 600", "24 fps"] {
+        assert!(
+            rows.iter().any(|(_, line, _)| line.contains(value)),
+            "{value:?} is in effect and drawn: {rows:?}"
         );
     }
     Ok(())

@@ -262,6 +262,8 @@ pub const SHOW_SYNESTHESIA: &str = "Show Synesthesia's scenes";
 const ADD_FOLDER: &str = "Add a scene folder";
 /// The label of the switch that watches the drop folder (D712).
 pub const DROP_FOLDER: &str = "Watch a drop folder";
+/// The folder that switch watches.
+const DROP_FOLDER_PATH: &str = "Folder";
 /// The VR page's headset row (M-08).
 const VR_HEADSET: &str = "Headset";
 /// The VR page's loader row.
@@ -287,11 +289,16 @@ struct Entry {
 
 /// Every row search finds, in page order. The Shortcuts page's rows are
 /// the commands, matched from [`CommandId::ALL`] instead.
-const INDEX: [Entry; 57] = [
+const INDEX: [Entry; 62] = [
     Entry {
         page: SettingsPage::Output,
         title: OUTPUT_WINDOW,
         words: "show hide fullscreen projector",
+    },
+    Entry {
+        page: SettingsPage::Output,
+        title: CHANGE_LENGTH,
+        words: "fade crossfade black seconds duration time",
     },
     Entry {
         page: SettingsPage::Output,
@@ -393,7 +400,7 @@ const INDEX: [Entry; 57] = [
     Entry {
         page: SettingsPage::Audio,
         title: audio::BASS,
-        words: "band equaliser eq bass mid high treble kick gain balance",
+        words: "band equaliser eq bass mid mid-high high treble kick gain balance",
     },
     Entry {
         page: SettingsPage::Audio,
@@ -476,6 +483,11 @@ const INDEX: [Entry; 57] = [
         words: "watch watched inbox downloads import shadertoy json automatic new",
     },
     Entry {
+        page: SettingsPage::Library,
+        title: DROP_FOLDER_PATH,
+        words: "drop directory path downloads watch apply",
+    },
+    Entry {
         page: SettingsPage::Remote,
         title: super::lan::REMOTE,
         words: "remote phone tablet network wifi lan advertise",
@@ -503,7 +515,17 @@ const INDEX: [Entry; 57] = [
     Entry {
         page: SettingsPage::Remote,
         title: super::lan::USE_TRUST,
-        words: "venue trust file",
+        words: "venue trust file path browse",
+    },
+    Entry {
+        page: SettingsPage::Remote,
+        title: super::lan::ADDRESS,
+        words: "network ip bind interface lan",
+    },
+    Entry {
+        page: SettingsPage::Remote,
+        title: super::lan::PORT,
+        words: "network tcp number 47812",
     },
     Entry {
         page: SettingsPage::Projectors,
@@ -529,6 +551,11 @@ const INDEX: [Entry; 57] = [
         page: SettingsPage::Projectors,
         title: super::projectors::PASSWORD,
         words: "projector web page password phone sign in login token",
+    },
+    Entry {
+        page: SettingsPage::Projectors,
+        title: super::projectors::SAVE,
+        words: "projector connections apply revert changes",
     },
     Entry {
         page: SettingsPage::Vr,
@@ -1057,11 +1084,28 @@ fn output(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec
     });
 }
 
-/// The sizes the shared picture can be given, besides the picture's own.
-const SHARE_SIZES: [[u32; 2]; 4] = [[1280, 720], [1920, 1080], [2560, 1440], [3840, 2160]];
+/// The sizes the shared picture can be given; `None` is the picture's own.
+const SHARE_SIZES: [Option<[u32; 2]>; 5] = [
+    None,
+    Some([1280, 720]),
+    Some([1920, 1080]),
+    Some([2560, 1440]),
+    Some([3840, 2160]),
+];
 
 /// The NDI frame-rate caps offered; 0 sends every frame.
 const NDI_RATES: [u32; 5] = [0, 60, 50, 30, 25];
+
+/// `offered` as a dropdown's options, with `current` after them when it is
+/// none of them: a value from the command line or a hand-edited file is
+/// shown as it is, not as "Select an option" (D1267).
+fn with_current<T: PartialEq + Copy>(offered: &[T], current: T) -> Vec<T> {
+    let mut options = offered.to_vec();
+    if !options.contains(&current) {
+        options.push(current);
+    }
+    options
+}
 
 /// The Sharing group (D573, D1075): the list of senders, each one a card
 /// with its switch, name, picture and, for NDI, its groups and rate cap,
@@ -1134,9 +1178,7 @@ fn sharing(
                  the render scale, or a fixed size that stays put whatever the scene renders at.",
             ),
             |ui| {
-                let sizes: Vec<Option<[u32; 2]>> = std::iter::once(None)
-                    .chain(SHARE_SIZES.into_iter().map(Some))
-                    .collect();
+                let sizes = with_current(&SHARE_SIZES, state.live.size);
                 let labels: Vec<String> = sizes.iter().map(|size| size_label(*size)).collect();
                 let options: Vec<(Option<[u32; 2]>, &str)> = sizes
                     .iter()
@@ -1354,9 +1396,11 @@ fn sender_block(
                     chosen = Some(SharingEdit::NdiGroups(id, groups.trim().to_owned()));
                 }
                 ui.label(NDI_FPS);
-                let labels = NDI_RATES.map(rate_label);
-                let options: Vec<(u32, &str)> = NDI_RATES
-                    .into_iter()
+                let rates = with_current(&NDI_RATES, sender.ndi_fps);
+                let labels: Vec<String> = rates.iter().copied().map(rate_label).collect();
+                let options: Vec<(u32, &str)> = rates
+                    .iter()
+                    .copied()
                     .zip(labels.iter().map(String::as_str))
                     .collect();
                 let mut rate = sender.ndi_fps;
@@ -1950,7 +1994,8 @@ fn drop_folder(
         }
         let ready = !state.draft.trim().is_empty();
         group.wide_row(
-            Row::new("Folder").description("Where exports and scenes arrive, such as Downloads."),
+            Row::new(DROP_FOLDER_PATH)
+                .description("Where exports and scenes arrive, such as Downloads."),
             |ui| {
                 let apply = ui
                     .add_enabled_ui(ready, |ui| {
@@ -2230,6 +2275,11 @@ pub(super) mod tests {
     /// shell's tests check each one is drawn on its page.
     pub(in crate::ui) fn indexed() -> impl Iterator<Item = Hit> {
         INDEX.iter().map(|entry| (entry.page, entry.title))
+    }
+
+    /// Whether searching for `text` offers a row of `page`.
+    pub(in crate::ui) fn finds(text: &str, page: SettingsPage) -> bool {
+        search(text).any(|(on, _)| on == page)
     }
 
     /// One pass of the scene-folders group; returns where each text was
