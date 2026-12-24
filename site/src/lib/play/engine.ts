@@ -92,11 +92,12 @@ type EngineModule = {
   };
 };
 
-const BASE = "/generated/engine/";
+/** Named by its content, so its two files are always of one build (D1344). */
+const BASE = `/generated/engine/${process.env.ENGINE_BUILD}/`;
 
 let loading: Promise<EngineModule> | undefined;
 
-/** The engine module, initialised once per page. */
+/** The engine module, initialised once per page; a failure is not kept. */
 export function loadEngine(): Promise<EngineModule> {
   loading ??= (async () => {
     const bindings = (await import(
@@ -104,7 +105,10 @@ export function loadEngine(): Promise<EngineModule> {
     )) as EngineModule;
     await bindings.default({ module_or_path: `${BASE}strobe_web_bg.wasm` });
     return bindings;
-  })();
+  })().catch((caught: unknown) => {
+    loading = undefined;
+    throw caught;
+  });
   return loading;
 }
 

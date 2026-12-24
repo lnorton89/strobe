@@ -328,11 +328,26 @@ export async function uploadShare(scene: Scene, card?: string): Promise<string> 
   return body.url;
 }
 
+/** How long a scene may take to arrive before the page goes on without it. */
+const SCENE_WAIT_MS = 15_000;
+
+/** `fetch` for a scene the page is waiting for, which gives up (D1344). */
+export async function fetchSceneFile(url: string): Promise<{ status: number; ok: boolean; json: unknown }> {
+  const signal = AbortSignal.timeout(SCENE_WAIT_MS);
+  try {
+    const response = await fetch(url, { signal });
+    return { status: response.status, ok: response.ok, json: response.ok ? await response.json() : undefined };
+  } catch (caught) {
+    if (signal.aborted) throw new Error("it took too long to arrive; reload the page to try again");
+    throw caught;
+  }
+}
+
 /** The scene a short link names. */
 export async function fetchShared(id: string): Promise<Scene> {
-  const response = await fetch(`/api/scene/${encodeURIComponent(id)}`);
+  const response = await fetchSceneFile(`/api/scene/${encodeURIComponent(id)}`);
   if (!response.ok) throw new Error(response.status === 404 ? "no such shared scene" : `the site answered ${response.status}`);
-  const scene = parseScene(await response.json());
+  const scene = parseScene(response.json);
   if (!scene) throw new Error("the shared scene is damaged");
   return scene;
 }
