@@ -14,7 +14,7 @@
 //! while the show plays (the current cue, a failed cue, the time left) is
 //! asked of the clock each frame and is not in a row.
 
-use strobe_playlist::{Length, Timeline, TransitionKind};
+use strobe_playlist::{CueMoves, Length, Timeline, TransitionKind};
 
 /// One cue, ready to draw.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +51,8 @@ pub struct CueRow {
     pub preset: Option<String>,
     /// The media the cue names, as written, if any (D217).
     pub media: Option<String>,
+    /// How many controls have recorded moves (D1300).
+    pub moves: usize,
 }
 
 /// The rows of `timeline`, in play order.
@@ -105,6 +107,7 @@ pub fn rows(timeline: &Timeline) -> Vec<CueRow> {
                     .media
                     .as_ref()
                     .map(|path| path.display().to_string()),
+                moves: resolved.moves.as_ref().map_or(0, CueMoves::lanes),
             }
         })
         .collect()

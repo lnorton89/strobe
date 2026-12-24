@@ -26,6 +26,7 @@
 //! | [`run`] | [`Show`]: the precompile, the frame, warm-up and transitions |
 //! | [`view`] | timeline rows for the LIST pane |
 //! | [`edit`] | cue edits by authored position |
+//! | [`moves`] | records control moves into the live cue and replays them (D1300) |
 //! | [`paste`] | a Shadertoy URL or id pasted onto the cue list |
 //! | [`watch`] | noticing that the playlist file was saved |
 //! | [`generate`] | the Generate dialog's form and the library snapshot |
@@ -39,6 +40,7 @@ pub mod changeover;
 pub mod controls;
 pub mod edit;
 pub mod generate;
+pub mod moves;
 pub mod paste;
 pub mod resolve;
 pub mod resume;
