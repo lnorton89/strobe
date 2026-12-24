@@ -180,6 +180,7 @@ use strobe_playlist::{Command, Playlist, ResumePoint};
 use strobe_remote::RemoteCommand;
 use strobe_remote::bridge::{Answer, Order};
 use strobe_scene::meta::MetaValues;
+use strobe_scene::palette::{self, Crossing};
 use strobe_shadertoy::listener::{Listener, ListenerConfig, Token};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
@@ -921,6 +922,8 @@ struct HandFade {
     elapsed: f32,
     /// Whether the compositor has drawn a mixed frame yet.
     drawn: bool,
+    /// Which hand load it is, counted over the run.
+    number: u64,
 }
 
 /// A hand load whose shaders are with the driver (D555).
@@ -1321,6 +1324,10 @@ struct Running {
     media_override: Option<std::path::PathBuf>,
     /// Set after the first post-stage failure so the log gets one line.
     post_failed: bool,
+    /// The palette on the output as scenes change (D1345).
+    crossing: Crossing,
+    /// How many hand loads have faded in this run.
+    hand_fades: u64,
     /// The previewed scene as the session context and the run marker have it.
     previewed_said: Option<String>,
     /// The run marker (R-11): names the scene being loaded, removed at a
@@ -1853,6 +1860,8 @@ impl Running {
             posted: false,
             media_override: cli.media.clone(),
             post_failed: false,
+            crossing: Crossing::default(),
+            hand_fades: 0,
             previewed_said: None,
             run_marker,
             carry,
@@ -5635,6 +5644,7 @@ impl Running {
                     .as_ref()
                     .is_some_and(|new| new.dir != old.dir) =>
             {
+                self.hand_fades += 1;
                 self.stack.hand_fade = Some(HandFade {
                     old,
                     stamp: old_stamp,
@@ -5642,6 +5652,7 @@ impl Running {
                     seconds: fade::clean_seconds(self.ui_state.manual_seconds),
                     elapsed: 0.0,
                     drawn: false,
+                    number: self.hand_fades,
                 });
             }
             (Some(old), _) => self.park_live(old, old_stamp),
@@ -11380,7 +11391,28 @@ impl Running {
     /// compositor's mix while `composited`, else the live scene's output),
     /// reading the live session's meta controls. Returns whether it drew:
     /// at neutral it does nothing and the frame is used as it stands (D180).
+    /// While one scene gives way to another the palettes are mixed as the
+    /// pictures are (D1345).
     fn apply_post(&mut self, composited: bool) -> bool {
+        let change = match (&self.stack.show, &self.stack.hand_fade) {
+            (Some(show), _) => show.crossing(),
+            (None, Some(fade)) if fade.drawn => {
+                let progress = fade::progress(fade.elapsed, fade.seconds);
+                Some((fade.number, fade::share(fade.blend, progress)))
+            }
+            (None, _) => None,
+        };
+        // The staged scene mixed in by the fader brings its own palette.
+        // Laid over as a layer it does not: the frame is still the live
+        // scene's (D1325).
+        let staged = (self.deck_drawn && self.ui_state.deck_mode.layer().is_none())
+            .then_some(self.stack.preview.as_mut())
+            .flatten()
+            .map(|staged| {
+                staged.palette.resolve(self.palettes.library());
+                let blend = crate::deck::blend(self.ui_state.manual_change);
+                (&staged.palette, fade::share(blend, self.deck.mix()))
+            });
         let Some(session) = self.stack.session.as_mut() else {
             return false;
         };
@@ -11388,6 +11420,13 @@ impl Running {
             log::warn!("there is no palette called \"{missing}\": the output is drawn without one");
         }
         let values = session.meta_values();
+        let mut drawn = self.crossing.step(change, values.drawn_palette());
+        if let Some((staged, share)) = staged {
+            let ramp = staged.ramp_after(&session.palette);
+            let to = values.with_palette(ramp).drawn_palette();
+            drawn = palette::blend(drawn, to, share);
+        }
+        let values = values.with_drawn_palette(drawn);
         if values.post_is_neutral() {
             return false;
         }

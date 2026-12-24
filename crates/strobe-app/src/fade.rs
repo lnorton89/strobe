@@ -116,6 +116,18 @@ pub fn progress(elapsed: f32, seconds: f32) -> f32 {
     }
 }
 
+/// How much of the picture is the incoming scene's at `progress`, for what is
+/// drawn on the mix and belongs to one of the two (D1345). Through black it
+/// is the old scene's until the black and the new one's after it.
+pub fn share(blend: Blend, progress: f32) -> f32 {
+    let [old, new] = strobe_gfx::weights(blend, progress);
+    if old + new > 0.0 {
+        new / (old + new)
+    } else {
+        1.0
+    }
+}
+
 /// The output's black level: 0 live, 1 dark.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Ramp {
