@@ -313,7 +313,7 @@ pub fn bar(
     // The identity comes from `id_salt`, as the rail's does, so a drag or a
     // typed value stays with its control when the rows above it change.
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, spec.height), Sense::hover());
-    let response = ui
+    let mut response = ui
         .interact(
             rect,
             ui.scope_id().with(("bar", id_salt)),
@@ -442,6 +442,11 @@ pub fn bar(
             }
             ui.data_mut(|d| d.insert_temp(typing_id, text));
         }
+    }
+    if out.changed {
+        // Both ways of asking say so: a caller that kept only the response
+        // saw a slider that never changed, and saved nothing (D1268).
+        response.mark_changed();
     }
     (response, out)
 }

@@ -670,11 +670,30 @@ pub fn slider(
         square: false,
     };
     let width = ui.available_width().min(SLIDER_WIDTH);
+    // A row may round what it keeps, and a slow drag moves less than that in
+    // a frame: the exact place is kept here while the drag goes on, or each
+    // frame would round it back to where it started.
+    let exact_id = ui.scope_id().with(("exact", name));
+    let coarse = 10.0_f32.powi(-(places as i32));
+    let mut exact = ui
+        .data(|data| data.get_temp::<f32>(exact_id))
+        .filter(|exact| (exact - *value).abs() <= coarse)
+        .unwrap_or(*value);
     let (response, _) = ui
         .allocate_ui(egui::vec2(width, spec.height), |ui| {
-            controls::bar(ui, theme, ("settings slider", name), &spec, value)
+            controls::bar(ui, theme, ("settings slider", name), &spec, &mut exact)
         })
         .inner;
+    if response.changed() {
+        *value = exact;
+    }
+    ui.data_mut(|data| {
+        if response.dragged() {
+            data.insert_temp(exact_id, exact);
+        } else {
+            data.remove::<f32>(exact_id);
+        }
+    });
     response
 }
 
@@ -892,6 +911,64 @@ mod tests {
         assert!(on, "a click on the description flips the switch");
         assert!(changed, "and the response says so");
         Ok(())
+    }
+
+    /// Drags a settings slider of 0 to 100, kept in whole numbers as its row
+    /// keeps it, `steps` times by `by` points. Returns where it ends, how
+    /// often it said it changed, and whether it did after the release.
+    fn drag_slider(steps: usize, by: f32) -> (f32, usize, bool) {
+        let ctx = egui::Context::default();
+        let theme = crate::palette::fallback().clone();
+        let mut kept = 50.0_f32;
+        let mut changes = 0;
+        let mut rect = Rect::NOTHING;
+        let mut pass = |events: Vec<egui::Event>| {
+            let mut changed = false;
+            crate::ui::testing::run(
+                &ctx,
+                crate::ui::testing::input(Vec2::new(400.0, 200.0), events),
+                |ui| {
+                    let mut value = kept;
+                    let slider = slider(ui, &theme, "Size", &mut value, 0.0..=100.0, 50.0, ("", 0));
+                    rect = slider.rect;
+                    if slider.changed() {
+                        kept = value.round();
+                        changed = true;
+                    }
+                },
+            );
+            (kept, changed, rect)
+        };
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut at = pass(Vec::new()).2.center();
+        pass(vec![egui::Event::PointerMoved(at), press(at, true)]);
+        for _ in 0..steps {
+            at.x += by;
+            changes += usize::from(pass(vec![egui::Event::PointerMoved(at)]).1);
+        }
+        pass(vec![press(at, false)]);
+        let (kept, late, _) = pass(Vec::new());
+        (kept, changes, late)
+    }
+
+    #[test]
+    fn a_dragged_slider_says_it_changed_so_its_row_keeps_the_value() {
+        let (kept, changes, late) = drag_slider(4, 20.0);
+        assert!(kept > 75.0, "80 of 220 points to the right: {kept}");
+        assert!(changes > 0, "or the row never hears of it");
+        assert!(!late, "and not once it is let go");
+    }
+
+    #[test]
+    fn a_slow_drag_gets_as_far_as_a_quick_one() {
+        // Each step is under half of a whole number, and the row rounds.
+        let (kept, ..) = drag_slider(80, 1.0);
+        assert!((80.0..=90.0).contains(&kept), "80 single points: {kept}");
     }
 
     /// The cursor a toggle row asks for with the pointer over it.
