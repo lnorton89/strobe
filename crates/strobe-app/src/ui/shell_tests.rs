@@ -1147,7 +1147,13 @@ fn sample_generated(unmeasured: bool) -> crate::generate::Outcome {
                 context: "vec3 tint = vec3(0.8, 0.3, 0.1);".to_string(),
             },
         ],
-        suggestions: vec!["speed with syn_BassLevel: motion follows the low end".to_string()],
+        suggestions: vec![crate::generate::AudioSuggestion {
+            control: "speed".to_string(),
+            band: "syn_BassLevel".to_string(),
+            amount: 0.5,
+            reason: "Motion follows the low end.".to_string(),
+            expressible: false,
+        }],
         not_measured: None,
     })
 }
@@ -4391,6 +4397,26 @@ fn generated_controls_are_reviewed_and_saved_from_the_controls_view() -> Result<
         "the review in the Controls view saves into the scene (D488): {:?}",
         drawn.all_actions
     );
+    Ok(())
+}
+
+#[test]
+fn a_suggested_reaction_is_accepted_and_taken_back_with_one_click() -> Result<()> {
+    let mut window = Drive::new();
+    window.scenario.generated = true;
+    window.size = (1600.0, 1000.0);
+    assert!(!window.has("Don't react")?, "nothing reacts unasked");
+    window.click("Make it react")?;
+    assert!(
+        window.has("speed will follow the bass once the scene plays.")?,
+        "and says when"
+    );
+    assert!(
+        window.has("Open 01-scene-0-auto")?,
+        "the copy needs no second writing for it"
+    );
+    window.click("Don't react")?;
+    assert!(window.has("Make it react")?, "taken back");
     Ok(())
 }
 
@@ -8111,6 +8137,21 @@ fn the_palette_picker_opens_chooses_saves_and_resets() -> Result<()> {
         assert!(window.named(name)?.is_some(), "the draft has {name:?}");
     }
     assert!(window.named("Colour 4")?.is_none(), "three colours");
+    // The swatch is painted in the colour it stands for (D1349).
+    let at = window
+        .named("Colour 2")?
+        .ok_or_else(|| anyhow::anyhow!("a swatch"))?;
+    let painted = window.drawn()?.shapes.iter().any(|clipped| {
+        let fill = egui::Color32::from_rgb(40, 150, 130);
+        if let egui::Shape::Rect(rect) = &clipped.shape {
+            rect.rect.contains(at) && rect.fill == fill
+        } else if let egui::Shape::Mesh(mesh) = &clipped.shape {
+            mesh.calc_bounds().contains(at) && mesh.vertices.iter().any(|v| v.color == fill)
+        } else {
+            false
+        }
+    });
+    assert!(painted, "Colour 2's swatch is its own colour");
     window.click_named("Add a colour")?;
     assert!(window.named("Colour 4")?.is_some(), "one more");
     window.click_named("Take out colour 1")?;
@@ -8541,6 +8582,37 @@ fn the_picture_of_the_frequency_window_when_asked() -> Result<()> {
     window.click("Window")?;
     let drawn = &mut window.drawn()?;
     shoot(drawn, Drive::SIZE, &dir.join("react-window.png"))?;
+    Ok(())
+}
+
+/// A palette being changed and a suggested reaction, for the pull request
+/// (D1347, D1348), in the folder `STROBE_UI_SHOTS` names; nothing without it.
+#[test]
+fn the_palette_editor_and_idea_pictures_when_asked() -> Result<()> {
+    let Some(dir) = std::env::var_os("STROBE_UI_SHOTS") else {
+        return Ok(());
+    };
+    let dir = PathBuf::from(dir);
+    let mut window = Drive::new();
+    window.size = (1440.0, 1700.0);
+    window.scenario.palettes_open = true;
+    shoot(
+        &mut window.drawn()?,
+        window.size,
+        &dir.join("palette-edit.png"),
+    )?;
+    window.click_named("Colour 2")?;
+    shoot(
+        &mut window.drawn()?,
+        window.size,
+        &dir.join("palette-edit-open.png"),
+    )?;
+    let mut window = Drive::new();
+    window.size = (1600.0, 1000.0);
+    window.scenario.generated = true;
+    shoot(&mut window.drawn()?, window.size, &dir.join("idea.png"))?;
+    window.click("Make it react")?;
+    shoot(&mut window.drawn()?, window.size, &dir.join("idea-on.png"))?;
     Ok(())
 }
 

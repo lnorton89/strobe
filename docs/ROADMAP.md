@@ -55,13 +55,15 @@ which backend proved a claim.
   OpenRouter, Ollama and custom-server presets and model lists. The forge
   behaves as before. Tested on Linux against loopback mock servers. Left: real
   servers (I-07, I-17) and the app's chat panel that will use it.
-- **Palettes (D1270 to D1273, 2026-12-23).** The whole output in up to five
+- **Palettes (D1270 to D1273, D1345 to D1347, 2026-12-24).** The whole output in up to five
   colours: ten built in, the operator's own, or five taken out of a picture.
   A step of Strobe's own after Limit Colors, which is unchanged; off it costs
   nothing. Presets and cues name one, Palette Amount maps and reacts like any
-  control, and `next_palette` steps through them. Left: fading between two
-  palettes, choosing one from the phone, and timings on an old Intel GPU
-  (U-37).
+  control, and `next_palette` steps through them. They fade with the picture, the
+  phone page chooses one, and their colours are changed in the picker, seen on
+  the output as they are. Left: timings on an old Intel GPU (U-37).
+- **A suggested reaction is accepted with one click (D1348, 2026-12-24)** in the
+  review of generated controls (U-35).
 - **On Windows Strobe listens to what the computer plays unless another input is
   chosen (D1340, 2026-12-23).**
 - **Audio that follows the music and nothing else (D1227 to D1233, 2026-12-23).** No

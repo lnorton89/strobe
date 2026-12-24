@@ -42,11 +42,14 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 pub use strobe_autocontrol::report::Kept;
+pub use strobe_autocontrol::suggest::AudioSuggestion;
 use strobe_autocontrol::{
     Options, authored_controls, generate, generate_scripted, output_name, write_scene_to,
 };
 use strobe_gfx::offscreen::{self, ContextMode, Request};
 use strobe_scene::SceneFolder;
+use strobe_scene::control::ControlBank;
+use strobe_scene::control::react::{Band, Follow, Reaction, Source};
 
 /// The flag that makes the executable a worker.
 pub const WORKER_FLAG: &str = "--generate-controls";
@@ -81,8 +84,8 @@ pub struct Summary {
     pub fidelity: Option<f32>,
     /// The controls made, strongest first.
     pub kept: Vec<Kept>,
-    /// Suggested audio pairings, one line each, for the review.
-    pub suggestions: Vec<String>,
+    /// Suggested audio pairings, which the review can accept (D1348).
+    pub suggestions: Vec<AudioSuggestion>,
     /// Why nothing could be measured, when that is the answer: the scene
     /// draws black, or its script could not run (not "no control found").
     #[serde(default)]
@@ -191,7 +194,7 @@ fn run_worker(args: &WorkerArgs) -> Result<Summary, String> {
         candidates: report.candidates.len(),
         fidelity: report.fidelity,
         kept: report.kept_controls(),
-        suggestions: report.suggestion_lines(),
+        suggestions: report.suggestions.clone(),
         not_measured: report.why_not_measured(),
     })
 }
@@ -347,6 +350,8 @@ pub struct Review {
     pub min: f32,
     /// A slider's upper bound.
     pub max: f32,
+    /// Whether it is to react as suggested once the scene plays (D1348).
+    pub react: bool,
 }
 
 impl Review {
@@ -357,7 +362,86 @@ impl Review {
             name: kept.name.clone(),
             min: kept.min.first().copied().unwrap_or(0.0),
             max: kept.max.first().copied().unwrap_or(1.0),
+            react: false,
         }
+    }
+
+    /// Whether the copy has to be written again for this. What a control
+    /// reacts to is not in the scene's files.
+    pub fn changes(&self, kept: &Kept) -> bool {
+        Self {
+            react: false,
+            ..self.clone()
+        } != Self::of(kept)
+    }
+}
+
+/// The part of the sound a suggestion names, and what the review calls it.
+pub fn heard(suggestion: &AudioSuggestion) -> Option<(Band, &'static str)> {
+    match suggestion.band.as_str() {
+        "syn_BassLevel" => Some((Band::Bass, "the bass")),
+        "syn_HighLevel" => Some((Band::High, "the highs")),
+        "syn_Level" => Some((Band::All, "the whole sound")),
+        _ => None,
+    }
+}
+
+/// The suggestions accepted in a review, waiting for the scene they are for
+/// to play with its new controls (D1348).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Accepted {
+    /// The scene's folder.
+    pub dir: PathBuf,
+    /// Each control by its name in the scene, the band and how far.
+    wanted: Vec<(String, Band, f32)>,
+}
+
+impl Accepted {
+    /// What `reviews` accepted, for the scene in `dir`; `None` for nothing.
+    pub fn of(summary: &Summary, reviews: &[Review], dir: &Path) -> Option<Self> {
+        let wanted: Vec<_> = summary
+            .suggestions
+            .iter()
+            .filter_map(|suggestion| {
+                let at = summary
+                    .kept
+                    .iter()
+                    .position(|kept| kept.name == suggestion.control)?;
+                let review = reviews.get(at).filter(|r| r.keep && r.react)?;
+                let (band, _) = heard(suggestion)?;
+                Some((review.name.trim().to_string(), band, suggestion.amount))
+            })
+            .collect();
+        (!wanted.is_empty()).then(|| Self {
+            dir: dir.to_path_buf(),
+            wanted,
+        })
+    }
+
+    /// Makes the controls react if `bank` has them all; false while it does
+    /// not, as before the scene is loaded again with them.
+    pub fn apply(&self, bank: &mut ControlBank) -> bool {
+        let found: Option<Vec<usize>> = self
+            .wanted
+            .iter()
+            .map(|(name, ..)| bank.find(name))
+            .collect();
+        let Some(found) = found else { return false };
+        let defs = bank.shared_defs();
+        for (index, (_, band, amount)) in found.into_iter().zip(&self.wanted) {
+            let source = Source::Band {
+                band: *band,
+                follow: Follow::Level,
+            };
+            let target = bank.target(index).copied().unwrap_or_default();
+            if let Some(def) = defs.get(index) {
+                let mut reaction = Reaction::new(source, def, &target);
+                // As far as was suggested, the way that has room.
+                reaction.amount = amount.copysign(reaction.amount);
+                bank.set_reaction(index, reaction.checked());
+            }
+        }
+        true
     }
 }
 
@@ -385,9 +469,12 @@ pub fn review(summary: &Summary, reviews: &[Review], library: &Path) -> Result<R
     let Some(written) = summary.written.as_ref() else {
         return Ok(Reviewed::AsWritten);
     };
-    let proposed = summary.kept.iter().map(Review::of);
-    let unchanged =
-        reviews.len() == summary.kept.len() && proposed.zip(reviews).all(|(a, b)| a == *b);
+    let unchanged = reviews.len() == summary.kept.len()
+        && !summary
+            .kept
+            .iter()
+            .zip(reviews)
+            .any(|(kept, review)| review.changes(kept));
     if unchanged {
         return Ok(Reviewed::AsWritten);
     }
@@ -679,7 +766,13 @@ mod tests {
                 score: Some(0.12),
                 context: "float t = TIME * 0.5;".to_owned(),
             }],
-            suggestions: vec!["speed with syn_BassLevel: bass drives motion".to_owned()],
+            suggestions: vec![AudioSuggestion {
+                control: "speed".to_owned(),
+                band: "syn_BassLevel".to_owned(),
+                amount: 0.5,
+                reason: "bass drives motion".to_owned(),
+                expressible: false,
+            }],
             not_measured: None,
         });
         let text = serde_json::to_string(&outcome)?;
@@ -872,6 +965,88 @@ mod tests {
             "neither writing, reviewing nor discarding touched the earlier copy"
         );
         std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_accepted_idea_waits_for_its_control_and_then_makes_it_react() -> Result<()> {
+        let kept = |name: &str| Kept {
+            candidate: 0,
+            name: name.to_owned(),
+            group: "Shape".to_owned(),
+            kind: "scale".to_owned(),
+            default: vec![0.5],
+            min: vec![0.0],
+            max: vec![1.0],
+            score: None,
+            context: String::new(),
+        };
+        let idea = |control: &str, band: &str| AudioSuggestion {
+            control: control.to_owned(),
+            band: band.to_owned(),
+            amount: 0.3,
+            reason: String::new(),
+            expressible: true,
+        };
+        let summary = Summary {
+            scene: "Scene".to_owned(),
+            source: PathBuf::from("a.synScene"),
+            written: None,
+            context: String::new(),
+            candidates: 2,
+            fidelity: None,
+            kept: vec![kept("zoom"), kept("glow")],
+            suggestions: vec![idea("zoom", "syn_BassLevel"), idea("glow", "syn_HighLevel")],
+            not_measured: None,
+        };
+        let mut reviews: Vec<Review> = summary.kept.iter().map(Review::of).collect();
+        let dir = Path::new("a.synScene");
+        assert_eq!(Accepted::of(&summary, &reviews, dir), None, "none unasked");
+        reviews[0].react = true;
+        reviews[0].name = " size ".to_owned();
+        reviews[1].react = true;
+        reviews[1].keep = false;
+        let accepted = Accepted::of(&summary, &reviews, dir)
+            .ok_or_else(|| anyhow::anyhow!("one was accepted"))?;
+
+        let bank = |names: [&str; 2]| -> Result<ControlBank> {
+            let json = format!(
+                r#"{{"CONTROLS":[{{"NAME":"{}","TYPE":"slider"}},{{"NAME":"{}","TYPE":"slider"}}]}}"#,
+                names[0], names[1]
+            );
+            Ok(ControlBank::new(
+                strobe_scene::SceneDef::parse(&json, "t")?.controls,
+            )?)
+        };
+        let mut before = bank(["speed", "tint"])?;
+        assert!(
+            !accepted.apply(&mut before),
+            "the scene as it was: it waits"
+        );
+        assert_eq!(before.reactions().count(), 0, "and nothing reacts");
+
+        let mut after = bank(["size", "glow"])?;
+        assert!(
+            accepted.apply(&mut after),
+            "the scene with its new controls"
+        );
+        let made: Vec<_> = after.reactions().collect();
+        assert_eq!(made.len(), 1, "not the one that was dropped: {made:?}");
+        let reaction = after
+            .reaction(0)
+            .ok_or_else(|| anyhow::anyhow!("under its new name"))?;
+        assert_eq!(
+            reaction.source,
+            Source::Band {
+                band: Band::Bass,
+                follow: Follow::Level
+            },
+            "the band suggested"
+        );
+        assert!(
+            (reaction.amount.abs() - 0.3).abs() < 1e-6,
+            "as far as suggested"
+        );
         Ok(())
     }
 }

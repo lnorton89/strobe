@@ -1732,12 +1732,36 @@ fn color_row(
 /// and could not be clicked, in the panel and the macro strip alike. The
 /// size is set in a scope of its own. The swatch is outlined, so a black or
 /// panel-coloured value still reads as a swatch on the dark theme.
+///
+/// egui's picker works in linear light and a scene's colour is what the screen
+/// shows, so it is converted on the way in and out: handed over as it was, an
+/// orange was drawn and picked as a peach (D1349).
 pub fn swatch(ui: &mut Ui, theme: &Palette, rgb: &mut [f32; 3], size: Vec2) -> Response {
     let response = ui
         .scope(|ui| {
             let item = ui.spacing().item_spacing;
             super::cache::spacing(ui, item, Some(size));
-            ui.color_edit_button_rgb(rgb)
+            // The picker finds the hue of a grey or a black by the exact
+            // colour it last gave, which a trip there and back would miss.
+            let id = ui.next_auto_id().with("picked");
+            let mut linear = ui
+                .data(|data| data.get_temp::<([f32; 3], [f32; 3])>(id))
+                .filter(|(given, _)| {
+                    given
+                        .iter()
+                        .zip(rgb.iter())
+                        .all(|(given, now)| (given - now).abs() <= 0.5 / 255.0)
+                })
+                .map_or_else(
+                    || rgb.map(egui::ecolor::linear_from_gamma),
+                    |(_, linear)| linear,
+                );
+            let response = ui.color_edit_button_rgb(&mut linear);
+            if response.changed() {
+                *rgb = linear.map(egui::ecolor::gamma_from_linear);
+                ui.data_mut(|data| data.insert_temp(id, (*rgb, linear)));
+            }
+            response
         })
         .inner;
     ui.painter().rect_stroke(

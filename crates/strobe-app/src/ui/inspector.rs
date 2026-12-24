@@ -870,6 +870,45 @@ fn generate_strip(
     }
 }
 
+/// A suggested reaction, with the button that accepts it (D1348). Nothing
+/// moves until the scene plays with the new controls.
+fn idea(
+    ui: &mut Ui,
+    theme: &Palette,
+    suggestion: &crate::generate::AudioSuggestion,
+    heard: &str,
+    edit: &mut Review,
+) {
+    ui.horizontal_wrapped(|ui| {
+        let (words, label) = if edit.react {
+            (
+                format!("{} will follow {heard} once the scene plays.", edit.name),
+                "Don't react",
+            )
+        } else {
+            (
+                format!("{} could follow {heard}. {}", edit.name, suggestion.reason),
+                "Make it react",
+            )
+        };
+        whole(
+            ui,
+            egui::RichText::new(words)
+                .small()
+                .color(theme::rgb(theme.text_muted)),
+        );
+        let button = widgets::button(ui, theme, None, label);
+        if super::help::hovered(
+            button,
+            "Its reaction is set when the scene plays, and changed or removed on its row",
+        )
+        .clicked()
+        {
+            edit.react = !edit.react;
+        }
+    });
+}
+
 /// The worker's result: what it made, how faithful it is, each control to
 /// keep or drop and re-range (D219), and the ways on: save into the scene
 /// (D488), keep it as a copy, or discard it. `read_only` (one of
@@ -992,19 +1031,22 @@ fn review(
                 }
             });
         }
-        for line in &summary.suggestions {
-            ui.label(
-                egui::RichText::new(format!("Audio idea: {line}"))
-                    .small()
-                    .color(theme::rgb(theme.text_faint)),
-            );
+        for suggestion in &summary.suggestions {
+            let at = summary
+                .kept
+                .iter()
+                .position(|kept| kept.name == suggestion.control);
+            let edit = at.and_then(|at| reviews.get_mut(at)).filter(|r| r.keep);
+            if let (Some(edit), Some((_, heard))) = (edit, crate::generate::heard(suggestion)) {
+                idea(ui, theme, suggestion, heard, edit);
+            }
         }
         ui.add_space(SPACE_XS);
         let edited = summary
             .kept
             .iter()
             .zip(reviews.iter())
-            .any(|(kept, edit)| Review::of(kept) != *edit);
+            .any(|(kept, edit)| edit.changes(kept));
         ui.horizontal_wrapped(|ui| {
             if !read_only
                 && widgets::primary_button(ui, theme, "Save to this scene")
