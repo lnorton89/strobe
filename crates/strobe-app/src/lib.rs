@@ -114,6 +114,7 @@ pub mod perf;
 pub mod perf_feed;
 pub mod perf_watch;
 pub mod picker;
+pub mod placement;
 pub mod pointer;
 pub mod prefs;
 pub mod prerender;

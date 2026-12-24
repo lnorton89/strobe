@@ -136,6 +136,7 @@ use crate::mouse::{Button, MouseTracker};
 use crate::onair::{OnAir, Told, recovered_text};
 use crate::outwindow::{Change, OutWindow};
 use crate::perf::{self, Performance};
+use crate::placement::{self, MONITOR_INSET, Place, Screen, Seen};
 use crate::prerender::FirstTime;
 use crate::prerender::{self, Prerender, Stamp};
 use crate::recovery::{
@@ -232,8 +233,6 @@ const MONITOR_REFRESH: Duration = Duration::from_secs(2);
 const SCREENSHOT_DT: f32 = 1.0 / 60.0;
 /// Scene time at the first screenshot frame, so scenes are not at t = 0.
 const SCREENSHOT_START: f32 = 2.0;
-/// Where a moved, windowed output lands relative to the monitor's corner.
-const MONITOR_INSET: i32 = 40;
 /// Seconds the extend command adds to a cue.
 const EXTEND_SECONDS: f64 = 30.0;
 /// What a `STROBE_FAULT` loss makes every `make_current` say.
@@ -453,42 +452,62 @@ impl Layout {
         }
     }
 
-    /// The layout the live windows are in now, so a rebuilt pair can be put
-    /// back where the operator left them. `output_visible` is whether the
-    /// output window is shown, which the window system may not report.
-    /// `minimised` is the size and place it had before it was, if it is.
-    fn capture(
-        stack: &Stack,
+    /// The layout the live windows were last up in, so a rebuilt pair can be
+    /// put back where the operator left them (D1295). `output_visible` is
+    /// whether the output window is shown, which the window system may not
+    /// report. A fullscreen output opens at the place it had as a window: it
+    /// goes back there from fullscreen, and fullscreen "where it is" is then
+    /// the same monitor.
+    fn again(
+        fullscreen: Option<Fullscreen>,
         output_visible: bool,
         custom_title_bar: bool,
-        minimised: Option<(
-            winit::dpi::PhysicalSize<u32>,
-            Option<winit::dpi::PhysicalPosition<i32>>,
-        )>,
+        [output, control]: [Place; 2],
+        screens: &[Screen],
     ) -> Self {
         let mut layout = Self::initial(output_visible, custom_title_bar, None);
-        let output = stack.output.window();
-        layout.fullscreen = output.fullscreen();
-        // A fullscreen window's size is the monitor's, not the window's own.
-        if layout.fullscreen.is_none() {
-            let (size, position) =
-                minimised.unwrap_or_else(|| (output.inner_size(), output.outer_position().ok()));
-            layout.output = layout.output.with_inner_size(size);
-            if let Some(position) = position {
-                layout.output = layout.output.with_position(position);
-            }
+        if let Some(opening) = output.opening(screens) {
+            layout.output = open_at(layout.output, opening);
         }
-        let control = stack.control.window();
-        let maximized = control.is_maximized();
-        layout.control = layout.control.with_maximized(maximized);
-        if !maximized {
-            layout.control = layout.control.with_inner_size(control.inner_size());
-            if let Ok(position) = control.outer_position() {
-                layout.control = layout.control.with_position(position);
-            }
+        if let Some(opening) = control.opening(screens) {
+            layout.control = open_at(layout.control, opening);
         }
+        layout.fullscreen = fullscreen;
         layout
     }
+}
+
+/// `window` opening as `opening` says.
+fn open_at(window: WindowAttributes, opening: placement::Opening) -> WindowAttributes {
+    let mut window = window.with_maximized(opening.maximized);
+    if let Some(size) = opening.size {
+        window = window.with_inner_size(size);
+    }
+    if let Some([x, y]) = opening.position {
+        window = window.with_position(PhysicalPosition::new(x, y));
+    }
+    window
+}
+
+/// Where `window` is now, for [`Place`].
+fn seen(window: &Window) -> Seen {
+    Seen {
+        size: window.inner_size().into(),
+        scale: window.scale_factor(),
+        position: window.outer_position().ok().map(Into::into),
+        monitor: window
+            .current_monitor()
+            .map(|monitor| monitor.position().into()),
+        maximized: window.is_maximized(),
+        minimised: window.is_minimized() == Some(true),
+    }
+}
+
+/// Makes `window` fullscreen on `monitor`, or where it is when that is `None`
+/// or has gone since the monitors were listed (D1295).
+fn go_fullscreen(window: &Window, monitor: Option<MonitorHandle>) {
+    let monitor = placement::still_there(monitor, window.available_monitors());
+    window.set_fullscreen(Some(Fullscreen::Borderless(monitor)));
 }
 
 /// The performance settings a context starts with.
@@ -655,8 +674,10 @@ impl Stack {
         if let Some(note) = slow_show_note(control_visible.saturating_sub(ui_made)) {
             log::warn!("{note}");
         }
-        if let Some(fullscreen) = layout.fullscreen.clone() {
-            output.window().set_fullscreen(Some(fullscreen));
+        match layout.fullscreen.clone() {
+            Some(Fullscreen::Borderless(monitor)) => go_fullscreen(output.window(), monitor),
+            // Strobe asks for no other kind.
+            Some(Fullscreen::Exclusive(_)) | None => {}
         }
 
         let windows_shown = opening.elapsed();
@@ -971,6 +992,8 @@ struct Resume {
 /// What a rebuild carries over from the context it replaces.
 struct Carried {
     layout: Layout,
+    /// Whether the control window was minimised.
+    control_minimised: bool,
     playing: Option<Resume>,
     scale: f32,
     start: PerfStart,
@@ -1153,9 +1176,9 @@ struct Running {
     output_visible: bool,
     /// The output window's size and whether it is minimised (D1176).
     out_window: OutWindow,
-    /// Where the output window was before it was minimised, which moves it
-    /// off every screen; for a rebuild.
-    output_place: Option<winit::dpi::PhysicalPosition<i32>>,
+    /// Where the two windows were when last up, for a rebuild (D1295).
+    output_place: Place,
+    control_place: Place,
     /// The modifiers held over the output window, so its keys are the
     /// same chords as the control window's (D351).
     output_modifiers: ModifiersState,
@@ -1833,7 +1856,9 @@ impl Running {
         }
         let opened = stack.output.window().inner_size();
         let opened_size = [opened.width, opened.height];
-        let output_place = stack.output.window().outer_position().ok();
+        let (mut output_place, mut control_place) = (Place::UNKNOWN, Place::UNKNOWN);
+        output_place.look(seen(stack.output.window()));
+        control_place.look(seen(stack.control.window()));
         let mut running = Self {
             proxy,
             stack,
@@ -1999,6 +2024,7 @@ impl Running {
             output_visible: cli.show_output,
             out_window: OutWindow::new(opened_size),
             output_place,
+            control_place,
             output_modifiers: ModifiersState::empty(),
             control_on_top: true,
             control_covered: false,
@@ -3316,14 +3342,20 @@ impl Running {
         self.pending_loss = None;
         self.publish_preparing();
         let carried = Carried {
-            layout: Layout::capture(
-                &self.stack,
+            layout: Layout::again(
+                self.stack.output.window().fullscreen(),
                 self.output_visible,
                 self.ui_state.custom_title_bar,
-                self.out_window
-                    .minimised()
-                    .then_some((self.output_size(), self.output_place)),
+                [self.output_place, self.control_place],
+                &event_loop
+                    .available_monitors()
+                    .map(|monitor| Screen {
+                        position: monitor.position().into(),
+                        size: monitor.size().into(),
+                    })
+                    .collect::<Vec<_>>(),
             ),
+            control_minimised: self.stack.control.window().is_minimized() == Some(true),
             playing: self
                 .playing
                 .filter(|_| reload.is_none() && !culprit && !playing_out)
@@ -3481,6 +3513,11 @@ impl Running {
         if running.output_visible && running.out_window.minimised() {
             // It goes back to where the operator had it, down in the taskbar.
             running.stack.output.window().set_minimized(true);
+        }
+        if carried.control_minimised {
+            // So do the controls, which on a single screen would come up over
+            // the output (D1295).
+            running.stack.control.window().set_minimized(true);
         }
         log::info!("GL: {}", running.gl_summary);
         // The new control window has a new egui context and painter: the
@@ -4392,7 +4429,7 @@ impl Running {
             }
             Step::Return(at) => {
                 if let Some(monitor) = self.monitors.get(at).cloned() {
-                    window.set_fullscreen(Some(Fullscreen::Borderless(Some(monitor))));
+                    go_fullscreen(window, Some(monitor));
                     self.stack.control.window().focus_window();
                     self.say(
                         Tone::Info,
@@ -4472,6 +4509,13 @@ impl Running {
             // Acted on in `schedule`, with the rest dropped with it (D712).
             self.pending_drops.push(path.clone());
         }
+        if matches!(event, WindowEvent::Resized(_) | WindowEvent::Moved(_)) {
+            if is_control {
+                self.control_place.look(seen(self.stack.control.window()));
+            } else if is_output && self.stack.output.window().fullscreen().is_none() {
+                self.output_place.look(seen(self.stack.output.window()));
+            }
+        }
         if let WindowEvent::Resized(size) = &event {
             if is_control {
                 self.stack.gfx.resize(&self.stack.control);
@@ -4499,11 +4543,8 @@ impl Running {
                 }
                 self.update_covered();
             }
-        } else if is_output && let WindowEvent::Moved(place) = &event {
+        } else if is_output && matches!(event, WindowEvent::Moved(_)) {
             self.look_at_output();
-            if !self.out_window.minimised() {
-                self.output_place = Some(*place);
-            }
         } else if is_output && let WindowEvent::Occluded(occluded) = &event {
             log::info!("output window occluded: {occluded}");
         } else if matches!(event, WindowEvent::RedrawRequested) {
@@ -4686,7 +4727,7 @@ impl Running {
             .index()
             .and_then(|index| self.monitors.get(index))
             .cloned();
-        window.set_fullscreen(Some(Fullscreen::Borderless(monitor)));
+        go_fullscreen(window, monitor);
         self.set_output_visible(true);
     }
 
@@ -4728,7 +4769,9 @@ impl Running {
     }
 
     fn move_to_monitor(&mut self, index: usize) {
-        let Some(monitor) = self.monitors.get(index).cloned() else {
+        let now = self.stack.output.window().available_monitors();
+        let Some(monitor) = placement::still_there(self.monitors.get(index).cloned(), now) else {
+            self.say(Tone::Warning, "That monitor is no longer connected.");
             return;
         };
         if !self.output_monitor.choose(index, &self.monitor_ids) {
@@ -4736,7 +4779,7 @@ impl Running {
         }
         let window = self.stack.output.window();
         if window.fullscreen().is_some() {
-            window.set_fullscreen(Some(Fullscreen::Borderless(Some(monitor))));
+            go_fullscreen(window, Some(monitor));
         } else {
             let corner = monitor.position();
             window.set_outer_position(PhysicalPosition::new(
@@ -11950,6 +11993,9 @@ impl Running {
                 [size.width, size.height],
                 rows,
             );
+        }
+        if let Some(trouble) = self.stack.ui.clipboard_trouble() {
+            self.say(Tone::Warning, trouble);
         }
         self.ui_state.tick(now);
         self.remote.persist(now);

@@ -50,7 +50,11 @@ which backend proved a claim.
   projector goes leaves the operator's screen and returns with it; saves wait for
   a virus scanner or OneDrive; folders with commas open; the Editor keeps what
   another program saved; paths are saved whole. Not checked: a real log-off, a
-  real unplug.
+  real unplug. A second round (D1294 to D1296): copies wait for a clipboard
+  another program holds and say when they fail, a paste too long for its field is
+  refused, windows rebuilt after a lost context come back where they were last
+  up, and a folder Explorer cannot open is said. Not checked: two monitors, or
+  two scales, on a real desk.
 - **Any control reacts (D1219 to D1224, 2026-12-23).** Right-click a control and
   it moves with a band, an event (beat, downbeat, drop, breakdown, new song) or an LFO, with
   attack, release and amount, round the value the operator set, which nothing

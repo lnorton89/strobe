@@ -691,7 +691,7 @@ Click in the image to focus it, then use its controls, keyboard shortcuts,
 editor, playlist, presets and file operations as usual. All edits, imports
 and file paths refer to the **host computer**. Clipboard text can be pasted
 into the host; Copy/Cut in a host widget returns selected text to the
-controller. Paste at most 64 KiB at a time. Local file drops/uploads and
+controller. Paste at most 64 KiB at a time, 32 KiB in a one-line field. Local file drops/uploads and
 operating-system dialogs are outside this Strobe window stream.
 
 The host's window is not sent as a picture. The host sends what its window

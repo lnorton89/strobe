@@ -4222,6 +4222,7 @@ version = "0.7.1"
 dependencies = [
  "allocation-counter",
  "anyhow",
+ "arboard",
  "base64 0.23.1",
  "clap",
  "egui",
