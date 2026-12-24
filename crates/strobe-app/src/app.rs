@@ -10444,6 +10444,7 @@ impl Running {
             presets: session.map(|s| s.preset_names.as_slice()),
             favs: &self.remote.favs,
             macros: &self.remote.engine.macros,
+            colours: self.palettes.library(),
             sections: self.lan.show_sections(),
         };
         match act_check(act, context) {
@@ -10487,6 +10488,7 @@ impl Running {
             favs: &self.remote.favs,
             macros: &self.remote.engine.macros,
             palette: self.ui_state.palette(),
+            colours: self.palettes.library(),
         };
         if let Some(lists) = self.show_feed.lists(sources, now) {
             self.lan.publish_show(lists);
@@ -10518,6 +10520,7 @@ impl Running {
             cue: cue.and_then(|c| u32::try_from(c.index).ok()),
             scene: self.playing.and_then(|i| u32::try_from(i).ok()),
             preset: session.and_then(|s| s.active_preset.clone()),
+            palette: session.and_then(|s| s.palette.name().map(str::to_string)),
             progress: cue.and_then(|c| {
                 let total = c.elapsed + c.remaining?;
                 (total > 0.0).then(|| c.elapsed / total)
@@ -11420,6 +11423,11 @@ impl Running {
             log::warn!("there is no palette called \"{missing}\": the output is drawn without one");
         }
         let values = session.meta_values();
+        // Colours being changed in the picker are seen on the output (D1347).
+        let values = match self.palettes.tried() {
+            Some(ramp) => values.with_palette(Some(ramp)),
+            None => values,
+        };
         let mut drawn = self.crossing.step(change, values.drawn_palette());
         if let Some((staged, share)) = staged {
             let ramp = staged.ramp_after(&session.palette);

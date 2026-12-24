@@ -375,6 +375,11 @@ impl Default for Library {
 }
 
 impl Library {
+    /// A number that moves with every change to what is here.
+    pub fn revision(&self) -> u64 {
+        self.rev
+    }
+
     /// The built-in palettes and `own`, the operator's. One of theirs with a
     /// built-in palette's name, or a name used twice, is left out and
     /// returned as why.
