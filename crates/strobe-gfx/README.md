@@ -71,6 +71,7 @@ is a non-blocking timer-query read (D64).
 | `offscreen::run`, `Request`, `ContextMode` | A context for work that draws nothing: an EGL device if the machine has one, else one hidden window (hidden, then tiny off-screen). Calls a job with `&Gl`, `&Caps` and a description and returns its value. Main thread, once per process. Used by `strobe-bench` and `strobe-autocontrol` (D140). |
 | `Caps` | Dialect, 1D-texture support and float-render support, decided once per context. `FloatPrecision` (`Half` default, `Full`). |
 | `ScenePlayer` | `new` / `with_extras` compile a `SceneFolder`; `render(&FrameInputs)`, `upload_audio`, `set_script_uniforms`, `resize`, `present`, `read_output`, `enable_final_pass_readback` / `final_pass_pixels`. |
+| `Compositor`, `Blend`, `Layer` (`compositor`) | Two finished frames into one: a transition's blend (D154), and the staged deck's Screen, Add, Multiply or Mask in one branchless program that `prepare_layers` builds when a scene is staged (D1325). |
 | `Post`, `PostError` (`post`) | The output post stage (D180), in Synesthesia's order and methods since D578: the mirrors, Limit Colors, Strobe's palette (D1271), invert, HSV hue and saturation, contrast, gamma, brightness and master in **one program compiled once**, applied to the finished frame (after the compositor). `apply(&mut self, src, &MetaValues)` does **nothing** and returns `false` when every value is neutral; otherwise one full-screen pass into its own target (`output_texture`, `present`, `read_output`). `render` always runs the program (tests). `ScenePlayer::set_fill` feeds the Fit or Fill meta control to `_Fit_or_Fill`. |
 | `assets` (`AssetProblem`, `MediaRequest`) | CPU-side decoding with no GL: cube map faces from six files or a strip/cross picture (`load_cubemap`, D185, or from bytes, `cubemap_from_bytes`, D564), and the `syn_Media` decoder thread (`spawn_decoder`, D186). The browser sandbox swaps them in from pictures the page holds with `ScenePlayer::replace_image`, `replace_cubemap` and `replace_media_still` (D554, D564). `ScenePlayer::take_asset_problems()` hands back what failed to load so the host can report it; the scene runs on with a black cube or black media. |
 | `ScenePlayer::set_media`, `finish_media_loading` | Show a user-chosen picture or folder behind `syn_Media` (decoded off the frame thread, one upload per frame at most, swapped in when its first picture lands); `finish_media_loading` blocks until done, for tests and the bench only. |
@@ -159,7 +160,8 @@ STROBE_REQUIRE_HEADLESS_GL=1 cargo test -p strobe-gfx --test render
 - `tests/live.rs` (both dialects): a fake camera's pictures shown upright
   as `syn_MediaType` 3 in one texture, and a failing camera reading black,
   said once, and coming back.
-- `tests/compositor.rs`: the transitions' mix of two scenes.
+- `tests/compositor.rs`: the transitions' mix of two scenes, and the staged
+  deck's layers (both dialects).
 - `tests/share.rs`: the share stage's UYVY packing (BT.709, limited range, top
   row first), scaling, an odd width, blackout, and a steady state that asks
   the driver nothing (D573).

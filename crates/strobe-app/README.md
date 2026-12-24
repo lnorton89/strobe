@@ -293,6 +293,8 @@ IDs given here; a gap with no ID is by design, with its decision named.
 - A cue's recorded control moves are cleared by control or replaced by recording
   again; no editor moves a point, and the remotes show no recording (backlog
   P-32).
+- The staged deck's blend modes have not been timed on the T480 or moved by a real
+  controller (backlog U-36).
 - The control window is Synesthesia's layout (D281-D285) with every pane
   rebuilt on one form grammar after a screenshot review (D464-D484,
   [`UI_REVIEW.md`](../../docs/UI_REVIEW.md)): the Playlist workspace with its

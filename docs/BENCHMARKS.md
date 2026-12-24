@@ -2352,3 +2352,30 @@ turn scene by scene, lowest mean of six each) sums to 28.46 ms before and
 28.72 ms after over its 29 scenes, with 11 scenes slower, 13 faster and 5 the
 same: the spread of a shared machine, as the library's timings do not include
 the output stage.
+
+## 2026-12-23: the staged deck's blend modes (U-36, D1325)
+
+`strobe-bench --context window --gl <native|angle-d3d11> --size 1920x1080
+--deck 02-plasma --stage 03-kaleido --mix 0.5`, before (`bbbbe806`) and after,
+the two binaries in turn, on an RX 580 desktop at 1080p. The cheap pair, so the
+mix is not lost in the scenes. Mean ms a frame (p95 in brackets), a `glFinish`
+per frame.
+
+**The machine was compiling other work throughout.** Single runs moved by up to
+ninety times, so each figure is the run with the lowest mean, of 5 on native
+(one of the after runs timed out) and 10 on ANGLE. The native figures agree with
+the quiet ones of 2026-12-19 above (0.247 and 0.436).
+
+| Row | Native, before | Native, after | ANGLE D3D11, before | ANGLE D3D11, after |
+|---|---:|---:|---:|---:|
+| Live scene alone | 0.213 (0.249) | 0.223 (0.258) | 0.195 (0.231) | 0.197 (0.226) |
+| Live + staged, Mix | 0.454 (0.604) | 0.391 (0.422) | 0.379 (0.433) | 0.390 (0.410) |
+| Screen | | 0.534 (0.938) | | 0.424 (0.588) |
+| Add | | 0.427 (0.666) | | 0.495 (1.039) |
+| Multiply | | 0.391 (0.409) | | 0.570 (1.201) |
+| Mask | | 0.398 (0.441) | | 0.421 (0.624) |
+
+Mix costs what it did. The other four run one program with different numbers in
+it, so what differs between them here is the noise (their p95 says so): native
+Multiply and Mask, the quietest rows, cost what Mix costs. Not measured: the
+ThinkPad T480, and a quiet machine.

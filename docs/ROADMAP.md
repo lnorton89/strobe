@@ -86,6 +86,11 @@ which backend proved a claim.
   Edge on a computer, `/play` takes the sound of a browser tab, so music playing
   there moves the scene. The picture is stopped at once, and nothing leaves the
   page. Not deployed. Left: the browser's own picker by hand (W-12).
+- **Blend modes for the staged deck (D1325 to D1327, 2026-12-23).** The staged
+  scene can be laid over the live one with Screen, Add, Multiply or Mask as well
+  as mixed, over a running playlist too, from the strip, a mapped controller or
+  `/strobe/deck/mode`; the choice is saved. Changing it compiles nothing and Mix
+  costs what it did. Left: the cost on the T480, and a real controller (U-36).
 - **Any control reacts (D1219 to D1224, 2026-12-23).** Right-click a control and
   it moves with a band, an event (beat, downbeat, drop, breakdown, new song) or an LFO, with
   attack, release and amount, round the value the operator set, which nothing

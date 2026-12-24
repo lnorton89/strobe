@@ -680,7 +680,7 @@ fn body(
                 actions.push(Action::RecallPreset(name.clone()));
             }
         }
-        Target::Macro { .. } | Target::Deck => {}
+        Target::Macro { .. } | Target::Deck | Target::DeckMode => {}
         Target::Action(action) => {
             let label = target_label_capitalised(&Target::Action(action.clone()));
             if controls::bang_button(ui, theme, &label).clicked() {

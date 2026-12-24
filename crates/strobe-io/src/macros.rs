@@ -632,6 +632,7 @@ fn reach(found: &Macro, scene: Option<&ControlBank>, meta: Option<&ControlBank>)
         | Target::FavSlot { .. }
         | Target::Preset { .. }
         | Target::Deck
+        | Target::DeckMode
         | Target::Macro { .. }
         | Target::Action(_) => return Reach::NotAControl,
     };

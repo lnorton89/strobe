@@ -85,7 +85,7 @@ Click a card in the Library and the scene plays (it says PREPARING while it comp
 and if it fails the scene that was playing carries on, with the reason on the card).
 Clicked the wrong one? **Back**, beside Next, loads the scene before with its controls.
 *Preview without loading* does something else: it **stages** the scene. A strip appears
-under every view with a LIVE-to-STAGED fader, a **Take** and an
+under every view with a LIVE-to-STAGED fader, a blend mode, a **Take** and an
 **Eject**, and the controls pane can point at the staged scene. The picture above is
 that fader at one half, `09-sdf-cathedral` live and `15-neon-ribbon-flow` staged,
 mixed with the blend a manual change uses. Over a running playlist the mix holds the
@@ -93,7 +93,11 @@ staged scene while the playlist keeps running underneath
 ([D974](docs/decisions/D974.md), [D975](docs/decisions/D975.md),
 [D977](docs/decisions/D977.md)). It is a cued next scene rather than an A/B deck: there
 is no second always-on renderer, and the staged slot is the same preview session the
-browser uses.
+browser uses. The mode is Mix, or Screen, Add, Multiply or Mask, which lay the staged
+scene over the live one instead ([D1325](docs/decisions/D1325.md),
+[D1326](docs/decisions/D1326.md)):
+
+![The live scene alone, then Mix, Screen, Add, Multiply and Mask with the staged scene](docs/images/deck-modes/modes.jpg)
 
 > **In Synesthesia** ([FAQ](https://app.synesthesia.live/docs/faq/), checked 2026-12-19): a scene change is a crossfade or a fade to
 > black, chosen in Settings, with a mix duration. **In Strobe:** those two, a cut
@@ -671,7 +675,7 @@ the authority.
 | Spout, Syphon, NDI | Spout and Syphon output in Standard; NDI in Pro ([licence FAQ](https://app.synesthesia.live/docs/faq/license.html)) | Spout and NDI, in and out, in the one build (NDI needs its runtime) |
 | Shadertoy | Imports a pasted URL, with audio inputs approximated since 1.24 ([changelog](https://www.synesthesia.live/public-release/windows/changelog/1.24.0.142.html)) | Imports from the shader's page, buffers A to D as passes, live audio |
 | Playlists | Scene and preset pairs, with a countdown per entry ([1.16 changelog](https://www.synesthesia.live/public-release/changelog/1.16.3.3.html)) | Inherited settings, a tag generator, bar-length cues and a time-of-day anchor |
-| Scene changes | Crossfade or fade to black ([FAQ](https://app.synesthesia.live/docs/faq/)) | Cut, crossfade, fade through black, custom GLSL, and a staged fader |
+| Scene changes | Crossfade or fade to black ([FAQ](https://app.synesthesia.live/docs/faq/)) | Cut, crossfade, fade through black, custom GLSL, and a staged fader with five blend modes |
 | An interface crash | The 1.24 interface-only crashes try to relaunch themselves ([changelog](https://www.synesthesia.live/public-release/windows/changelog/1.24.0.142.html)) | A lost GL context or GPU reset is rebuilt; a frozen show restarts without the scene that caused it |
 | A show with no audio input | 1.25.4 has no mute and no "none" device ([T480.md](docs/hardware/T480.md), 2026-12-02) | `--audio synthetic` or `ambient`; with no input the picture carries on without reacting |
 
