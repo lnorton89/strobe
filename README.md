@@ -731,7 +731,7 @@ cargo xtask bench -- --size 1280x720                                # render and
 | `--audio auto\|synthetic\|ambient` | Live capture, a fixed 120 BPM pattern, or a slow swell with no beat |
 | `--spout <name>`, `--ndi <name>`, `--spout-clean <name>` | Share the output; the clean feed beside it |
 | `--ndi-audio` | Send the sound Strobe hears in every NDI stream, for this run |
-| `--osc`, `--osc-port <n>`, `--no-midi` | OSC in on loopback, its port, MIDI off |
+| `--osc`, `--osc-port <n>`, `--no-midi`, `--no-gamepad` | OSC in on loopback, its port, MIDI off, game controllers off |
 | `--listen` | Accept shaders from the "Send to Strobe" userscript |
 | `--screenshot <prefix>` with `--frames`, `--window-size`, `--open-pane` | Render and write PNGs without a window to look at |
 | `--blackout`, `--no-resume` | Start blacked out, or from the top of the playlist |

@@ -139,7 +139,7 @@ The rail, top to bottom, each a main view (D281):
 3. Import: a Shadertoy shader.
 4. Playlist.
 5. Editor: the scene's files.
-6. Mappings: MIDI, OSC and macros.
+6. Mappings: MIDI, game controllers, OSC and macros.
 7. Diagnostics.
 8. Settings (at the bottom).
 
@@ -323,7 +323,7 @@ the label inside on the left and the value on the right.
 - click to type an exact value;
 - middle-click reset;
 - double-click reset;
-- context menu: Reset, React to the music, Pin as a macro, Map to MIDI or OSC;
+- context menu: Reset, React to the music, Pin as a macro, Map to MIDI, gamepad or OSC;
   the Menu key or Shift+F10 opens it on the focused row (D1224);
 - while it reacts, a second line and a lighter fill at the live value, the
   source's name as a button on the row, and its settings in an editor under

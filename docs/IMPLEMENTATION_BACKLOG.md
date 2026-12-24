@@ -919,6 +919,14 @@
 - **Work:** none left.
 - **Acceptance:** met by `a_14_bit_faders_second_controller_is_taken` (`engine`) and `a_14_bit_pair_conflicts_on_its_second_controller` (`mapping`).
 
+### P-31 Game controllers on a real pad, behind another window, and on Linux
+- **Status:** Built, not tried on hardware (2026-12-23, D1320 to D1324). Sticks, triggers and buttons are a third source beside MIDI and OSC: learn, push to move or follow position, a dead zone a mapping, unplug and replug, saved in `show-control.json`. Tested with a scripted pad only. The desktop it was built on has no pad, and Windows refuses its gamepad injector to an ordinary program.
+- **Priority and effort:** P2, S for the hardware check; M for Linux or for reading in the background.
+- **Evidence:** `strobe-io`'s `gamepad`, `pad_worker`, `hub` and `engine` tests; `strobe-app`'s `a_pad_is_learned_saved_unplugged_and_works_again_when_it_is_back`.
+- **Work:** (1) an Xbox, a PlayStation and a Switch pad on Windows, by cable and by Bluetooth: names, layout, the default speed and dead zones, and pulling the pad out mid-show. (2) Windows gives the readings only to the program in front; decide whether a show needs them while another one is (D1320). (3) Linux needs `libudev` in the build, the docs and CI. (4) gilrs unwraps some Windows calls on its own thread, which would end a release build: replug a pad many times and offer the fix upstream.
+- **Acceptance:** each pad learned, used, pulled out and put back on a real show with no restart, no late frame in the log and its mappings intact; the result recorded in `docs/hardware/`; (2) and (3) decided or built.
+- **Dependencies:** the pads.
+
 ## Epic M — Media and transitions
 
 ### M-01 SSF media/cubemap specification audit

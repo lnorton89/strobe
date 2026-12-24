@@ -1,9 +1,9 @@
 # strobe-io
 
-Show control: a MIDI controller, a phone running TouchOSC or a script sending
+Show control: a MIDI controller, a game controller, a phone running TouchOSC or a script sending
 UDP moves controls, recalls presets and runs transport commands. This crate is
-everything about that which is not the UI and not the renderer: two worker
-threads (MIDI and OSC), the typed events they produce, the mapping model with
+everything about that which is not the UI and not the renderer: three worker
+threads (MIDI, game controllers and OSC), the typed events they produce, the mapping model with
 learn and soft takeover, the Performance Macro set, and the file that keeps it
 all. It has no GL, no window and no egui, so every rule in it runs in a unit
 test with no device.
@@ -12,7 +12,8 @@ test with no device.
 
 - **Depends on:** `strobe-scene` (for `ControlBank`, the script API's name
   matching and presets), `rosc` (OSC 1.0), `midir` (behind the `midi` feature,
-  on by default), `serde`, `serde_json`, `thiserror`, `log`.
+  on by default), `gilrs` (behind `gamepad`, on by default; Windows and macOS
+  only, D1320), `serde`, `serde_json`, `thiserror`, `log`.
 - **Depended on by:** `strobe-app`, whose `remote` module owns the workers and
   drains them once per scene frame ([`ARCHITECTURE.md`](../../docs/ARCHITECTURE.md),
   frame step 1b).
@@ -20,7 +21,7 @@ test with no device.
 - **Does not:** draw anything, touch a scene's files (presets are in
   `strobe_scene::preset`), or decide what a command does. A command comes back
   as an id and the app runs it through the same table the keys use.
-- **`midir` builds for Windows without a C compiler** (D170), so the Windows
+- **`midir` and `gilrs` build for Windows without a C compiler** (D170, D1320), so the Windows
   cross-check includes this crate.
 
 ## Main types / entry points
@@ -29,16 +30,17 @@ test with no device.
 |---|---|
 | `message::parse`, `MidiMessage`, `device_key` | Raw MIDI bytes into note on/off, CC, pitch bend, program change; everything else (clock, sysex, aftertouch, channel-mode controllers, malformed) is `None`. `device_key` strips ALSA's `20:0` and WinMM's `2- ` so a device keeps its name across a replug. |
 | `osc::decode`, `osc::nesting_ok`, `osc::builtin_target` | A datagram into messages, bounded (bundle depth 4, 256 messages, 8 arguments); the built-in `/strobe/...` address space and Synesthesia's aliases. |
-| `Hub` | `start(&midi, &osc)`, `set_osc`, `set_midi`, `rescan_midi`, `drain(max, &mut events)`. Two threads, one bounded queue, `try_send` so a driver callback never blocks (D171). |
+| `gamepad`, `pad_worker` | `PadAxis`, `PadButton`, the dead zone and the mode of a stick (D1321, D1322); the worker that owns gilrs behind the `Driver` trait, and keeps a pad's name across a replug (D1323). |
+| `Hub` | `start(&midi, &osc, &pads)`, `start_with` (a pad driver of the caller's, for tests), `set_osc`, `set_midi`, `set_pads`, `rescan_midi`, `drain(max, &mut events)`. Three threads, one bounded queue, `try_send` so a driver callback never blocks (D171). |
 | `Event`, `InputEvent`, `Status`, `DeviceInfo` | What the workers deliver: input, and reports (device found or lost, listener up or failed, messages dropped). |
-| `Source`, `Signal` | Where a message came from (CC, note, pitch bend, program, OSC address; a device or any) and what it said (`Analog(0..1)` or `Button`). |
+| `Source`, `Signal` | Where a message came from (CC, note, pitch bend, program, a pad's stick, trigger or button, OSC address; a device or any) and what it said (`Analog(0..1)`, `Push` from rest, or `Button`). |
 | `Target`, `State`, `target::resolve` | What a mapping acts on, found by name against the playing scene; `Resolved`, `Unavailable`, `Broken`, `Disabled`, `Learning`, `Conflict` (D173). |
 | `Mapping`, `Curve`, `Takeover`, `ButtonMode` | Source to target with range, curve, invert, button mode, pickup, threshold. |
-| `Engine` | `handle(&source, signal, &mut banks, &mut out)`: writes the two `ControlBank`s directly and returns commands, cue jumps, fav and preset recalls as `Output`. `arm_new`, `arm_relearn`, `conflict`, `resolve_conflict` are learn (D174). |
+| `Engine` | `handle(&source, signal, &mut banks, &mut out)`: writes the two `ControlBank`s directly and returns commands, cue jumps, fav and preset recalls as `Output`. `tick(dt)` once a frame moves what a held stick pushes (D1322). `arm_new`, `arm_relearn`, `conflict`, `resolve_conflict` are learn (D174). |
 | `Macro`, `MacroSet` | The curated, ordered, pinned set; a macro is a mapping target and a stable binding (D175). |
 | `feedback::Differ`, `feedback::Sender`, `feedback::target` | OSC feedback (D209): what changed since the last send at most 30 times a second, on the listener's own addresses; a thread with a bounded queue that encodes and sends; the setting checked so it cannot loop into the listener. |
 | `midi_feedback::MidiDiffer`, `midi_feedback::Sender` | MIDI feedback (D257): each MIDI mapping's control as the CC, pitch bend or pad light that shows it, the mapping's range, curve and invert undone; changes only, 30 times a second, to named devices, through a thread that owns the output ports. |
-| `ShowControl` | `show-control.json`: OSC and MIDI settings, mappings, macros, fav slots, hotkeys. Tolerant of hand edits (D179). |
+| `ShowControl` | `show-control.json`: OSC, MIDI and game controller settings, mappings, macros, fav slots, hotkeys. Tolerant of hand edits (D179). |
 
 ## Usage
 
@@ -124,7 +126,9 @@ math, soft takeover, learn and conflicts, resolution, the macro set, the file's
 tolerance, and a real loopback UDP listener (`hub.rs`). The MIDI worker's
 device code cannot be exercised without ALSA's sequencer or a driver, so it is
 checked to start and to report "no MIDI service" where there is none; **a real
-controller is the open check** (D171, backlog P-04).
+controller is the open check** (D171, backlog P-04). Game controllers are
+played by a scripted `Driver`: learn, dead zone, pushing, unplugging and coming
+back, and the file's round trip; a real one is open too (backlog P-31).
 
 ## Design notes
 
@@ -152,6 +156,8 @@ IDs given here; a gap with no ID is by design, with its decision named.
 
 - Built and tested without hardware; **no MIDI controller has been used
   yet** (backlog P-04).
+- **No game controller has been used yet**, they are not read on Linux, and on
+  Windows they work only while Strobe is in front (D1320, backlog P-31).
 - Encoders, 14-bit faders, velocity and pressure (D942) and a MIDI clock as
   a tempo source (D959) are tested from recorded bytes only (backlog P-04).
   MIDI feedback for encoder, velocity and pressure mappings is not built, by
