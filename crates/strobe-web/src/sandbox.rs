@@ -694,9 +694,12 @@ impl Sandbox {
     }
 
     /// Whether the live input is a microphone, which hears a room and not
-    /// only music (D1227). A file is all music.
+    /// only music (D1227). A file is all music. Called as one is opened, so
+    /// what was measured on the last is forgotten.
     pub fn set_microphone(&mut self, microphone: bool) {
         self.audio.analyzer.set_microphone(microphone);
+        self.audio.analyzer.rebase_gain();
+        self.audio.analyzer.input_opened();
     }
 
     /// This frame's audio scalars, in [`SCALARS`] order.

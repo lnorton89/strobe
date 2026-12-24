@@ -120,7 +120,7 @@ fn main() -> Result<()> {
         for value in &frame.scalars {
             row.push_str(&format!(",{value:.5}"));
         }
-        let event = match detector.step(1.0 / fps, frame.energy[0], frame.energy[1], frame.pulse) {
+        let event = match detector.hear(1.0 / fps, frame.heard()) {
             Some(Event::Breakdown) => 1,
             Some(Event::Drop) => 2,
             None => 0,
@@ -129,7 +129,7 @@ fn main() -> Result<()> {
         row.push_str(&format!(",{event},{offset:.3},{confidence:.3}"));
         let [bpm, sure] =
             tempo.map(|i| i.and_then(|i| frame.scalars.get(i)).copied().unwrap_or(0.0));
-        let song = songs.step(1.0 / fps, frame.energy[0], [bpm, sure], frame.pulse);
+        let song = songs.step(1.0 / fps, frame.heard().energy[0], [bpm, sure], frame.pulse);
         row.push_str(&format!(
             ",{:.3},{:.5},{}",
             frame.grid_beats,

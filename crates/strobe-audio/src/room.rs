@@ -32,7 +32,7 @@
 //! it is loud.
 
 use crate::response::RoomNoise;
-use crate::smoothing::blend;
+use crate::smoothing::{blend, decay};
 
 /// Time constant of the average and the deviation, in seconds: a bar's
 /// worth of beats, and an answer in a fraction of one.
@@ -40,8 +40,14 @@ const MOVE_TAU: f32 = 1.0;
 
 /// The tempo confidence that makes a sound music, though it is not loud.
 const SURE_BEAT: f32 = 0.6;
-/// Seconds a beat is remembered: a breakdown has none.
+/// Seconds a beat is remembered once the sound is much quieter than the one
+/// that had it: people talking after the music.
 const BEAT_KEPT: f32 = 30.0;
+/// How slowly that time passes while the sound is about as loud as it was: a
+/// break of 64 bars at 128 BPM has 120 seconds with little beat in them.
+const BREAK_PACE: f32 = 0.25;
+/// The share of the loudness it had that is about as loud (-10 dB).
+const AS_LOUD: f32 = 0.316;
 
 /// Movement, in decibels, that opens the ear: over noise's highest.
 const OPEN_DB: f32 = 1.35;
@@ -79,8 +85,9 @@ pub(crate) struct Room {
     variance: f32,
     /// Seconds heard, up to [`KNOWN_AFTER`].
     heard: f32,
-    /// Seconds since there was a sure beat, up to [`BEAT_KEPT`].
-    since_beat: Option<f32>,
+    /// Seconds since there was a sure beat, up to [`BEAT_KEPT`], and how
+    /// loud it was.
+    since_beat: Option<(f32, f32)>,
     /// Whether something is playing.
     open: bool,
 }
@@ -117,11 +124,21 @@ impl Room {
             RoomNoise::Heard => 0.0,
         };
         self.since_beat = if beat > SURE_BEAT {
-            Some(0.0)
+            // The tempo stays sure for seconds after the music: what comes
+            // then is not how loud the beat was.
+            let was = self.since_beat.map_or(0.0, |(_, was)| was);
+            Some((0.0, loudness.max(was * decay(dt, BEAT_KEPT))))
         } else {
             self.since_beat
-                .map(|since| since + dt)
-                .filter(|since| *since < BEAT_KEPT)
+                .map(|(since, was)| {
+                    let pace = if loudness > AS_LOUD * was {
+                        BREAK_PACE
+                    } else {
+                        1.0
+                    };
+                    (since + dt * pace, was)
+                })
+                .filter(|(since, _)| *since < BEAT_KEPT)
         };
         let anything = noise == RoomNoise::Heard;
         let loud = match noise {
@@ -274,6 +291,79 @@ mod tests {
         }
         let computer = run(false, -54.0);
         assert!(computer > 0.95, "missed: heard for {computer} of it");
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_break_stays_music_and_talk_after_the_music_does_not() -> Result<()> {
+        // Kicks a microphone hears by their beat, then a minute with none.
+        let kicks: Vec<f32> = fixtures::kicks(120.0, 15.0, RATE)
+            .iter()
+            .map(|x| x * 0.1)
+            .collect();
+        let was = (kicks.iter().map(|x| x * x).sum::<f32>() / kicks.len() as f32).sqrt();
+        for (share, stays) in [(0.6, true), (0.1, false)] {
+            let mut sound = kicks.clone();
+            sound.extend(people(was * share, 60.0));
+            let mut analyzer = Analyzer::new(RATE);
+            let mut heard = false;
+            offline::run(&mut analyzer, &sound, FPS, |time, frame| {
+                heard |= time < 15.0 && frame.playing;
+            });
+            assert!(heard, "the kicks are music");
+            assert_eq!(
+                analyzer.frame().playing,
+                stays,
+                "a minute later, at {share} of the loudness"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn another_device_is_not_heard_by_the_music_of_the_last() -> Result<()> {
+        let mut analyzer = Analyzer::new(RATE);
+        analyzer.set_microphone(false);
+        offline::run(
+            &mut analyzer,
+            &fixtures::kicks(120.0, 10.0, RATE),
+            FPS,
+            |_, _| {},
+        );
+        assert!(analyzer.frame().playing, "the computer plays");
+        analyzer.input_opened();
+        analyzer.set_microphone(true);
+        analyzer.rebase_gain();
+        let mut hits = 0.0_f32;
+        // What was already fading is over in a moment.
+        offline::run(&mut analyzer, &room(0.003, 12.0), FPS, |time, frame| {
+            if time > 1.0 {
+                hits = hits.max(frame.scalar("syn_Hits").unwrap_or(f32::MAX));
+            }
+        });
+        assert!(
+            hits < 0.02,
+            "the room behind the new one is no music: {hits}"
+        );
+        assert!(!analyzer.frame().playing, "and nothing plays");
+        Ok(())
+    }
+
+    #[test]
+    fn a_told_tempo_runs_over_talk_and_the_levels_do_not() -> Result<()> {
+        let mut analyzer = Analyzer::new(RATE);
+        analyzer.set_bpm(100.0);
+        offline::run(&mut analyzer, &people(0.006, 12.0), FPS, |_, _| {});
+        let frame = analyzer.frame();
+        assert!(!frame.playing, "talk is no music");
+        assert_eq!(frame.heard().energy, [0.0; 2], "nor is it a breakdown");
+        assert!(frame.scalar("syn_Level") < Some(0.02), "no level");
+        assert!(frame.scalar("syn_BPMConfidence") > Some(0.9), "it was told");
+        assert!(
+            (15.0..=21.0).contains(&frame.grid_beats),
+            "12 s at 100 BPM: {}",
+            frame.grid_beats
+        );
         Ok(())
     }
 

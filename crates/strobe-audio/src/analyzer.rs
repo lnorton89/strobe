@@ -284,6 +284,8 @@ pub struct Analyzer {
     /// Seconds without any sound at all, music or not. The tempo is
     /// listened for until then: a beat is one sign of music (D1227).
     mute_for: f32,
+    /// How many times the input was opened.
+    inputs: u32,
     /// Whether anything above the threshold has ever been heard.
     ever_heard: bool,
     /// Seconds since a hop was last processed.
@@ -415,7 +417,8 @@ impl Analyzer {
             picker: BeatPicker::new(),
             tempo: Tempo::new(1.0 / hop_dt),
             quiet_for: 0.0,
-            mute_for: 0.0,
+            mute_for: SILENCE_HOLD,
+            inputs: 0,
             ever_heard: false,
             starved: 0.0,
             level: [Follower::default(); CHANNELS],
@@ -492,12 +495,25 @@ impl Analyzer {
     /// a source that may be much quieter or louder than the last: the
     /// level and onset normalisers start again from their floors, so the
     /// first beats of the new source read full scale instead of a tenth.
-    /// The clocks, the beat grid and the tempo are untouched (D328).
+    /// Whether anything plays there is heard anew too (D1227): the step from
+    /// one source to the other is no music, and the last one's beat is not
+    /// this one's. The clocks, the beat grid and the tempo are untouched
+    /// (D328).
     pub fn rebase_gain(&mut self) {
+        self.room = Room::default();
+        self.playing = false;
+        self.tempo.set_rate(1.0 / self.hop_dt);
+        self.tempo.silence();
         self.rms_peak = [PeakTracker::new(RMS_FLOOR); CHANNELS];
         self.song_peak = [PeakTracker::new(RMS_FLOOR); CHANNELS];
         self.song = [Follower::default(); CHANNELS];
         self.flux_peak = [PeakTracker::new(FLUX_FLOOR); CHANNELS];
+    }
+
+    /// Says that the input was opened anew, the same device or another: a
+    /// gap in the sound here is the device's and not the music's (D1232).
+    pub fn input_opened(&mut self) {
+        self.inputs = self.inputs.wrapping_add(1);
     }
 
     /// The texture sizes this analyser produces.
@@ -856,6 +872,9 @@ impl Analyzer {
     fn advance_outputs(&mut self, dt: f32) {
         let starving = self.starved > STARVE_AFTER;
         let active = self.ever_heard && self.quiet_for < SILENCE_HOLD;
+        // An operator's tap or an outside clock says there is a beat, and
+        // needs no more than some sound (D1227).
+        let timed = active || (self.tempo.is_manual() && self.mute_for < SILENCE_HOLD);
         let gain = self.reactivity;
 
         for c in 0..CHANNELS {
@@ -879,8 +898,8 @@ impl Analyzer {
         self.curved += f64::from(dt * self.audio_speed * CURVED_TIME_GAIN * whole * whole * whole);
 
         // Tempo and the beat grid.
-        self.gate += (if active { 1.0 } else { 0.0 } - self.gate) * blend(dt, GATE_TAU);
-        if active {
+        self.gate += (if timed { 1.0 } else { 0.0 } - self.gate) * blend(dt, GATE_TAU);
+        if timed {
             self.grid.advance(dt, self.bpm);
             self.clock_grid.advance(dt, self.bpm);
         } else {
@@ -923,7 +942,7 @@ impl Analyzer {
         if active || self.tempo.is_manual() {
             self.bpm += (self.tempo.bpm() - self.bpm) * blend(dt, BPM_TAU);
         }
-        let confidence_target = if active { self.tempo.confidence() } else { 0.0 };
+        let confidence_target = if timed { self.tempo.confidence() } else { 0.0 };
         self.confidence
             .step(confidence_target, dt, CONFIDENCE_TAU, CONFIDENCE_TAU);
 
@@ -1002,6 +1021,7 @@ impl Analyzer {
         let channel = |values: &[f32; CHANNELS], c: usize| values.get(c).copied().unwrap_or(0.0);
 
         self.frame.sample_rate = self.sample_rate;
+        self.frame.inputs = self.inputs;
         self.frame.energy = if self.starved > STARVE_AFTER {
             [0.0; 2]
         } else {

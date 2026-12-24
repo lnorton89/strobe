@@ -39,6 +39,8 @@ pub struct SongWatch {
     asked: bool,
     /// The tempo taps the detector has been told of ([`AudioInput::taps`]).
     taps: u32,
+    /// How many times the input had been opened.
+    inputs: u32,
 }
 
 impl Default for SongWatch {
@@ -56,6 +58,7 @@ impl SongWatch {
             source: None,
             asked: false,
             taps: 0,
+            inputs: 0,
         }
     }
 
@@ -86,11 +89,17 @@ impl SongWatch {
                 let beat = self
                     .reader
                     .read(&frame.scalars, frame.grid_beats, frame.downbeat);
+                let heard = frame.heard();
+                if self.inputs != heard.inputs {
+                    // The gap was the device's, and no pause between songs.
+                    self.inputs = heard.inputs;
+                    self.detector.reset();
+                }
                 self.detector.step(
                     dt,
-                    frame.energy[0],
+                    heard.energy[0],
                     [beat.bpm, beat.confidence],
-                    frame.pulse,
+                    heard.pulse,
                 )
             }
             Source::Synthetic | Source::Silent => false,

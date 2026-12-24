@@ -4,7 +4,7 @@
 //               breakdown (the bass falls away and stays away) and a drop
 //               (the energy comes back after one), for playlist advance.
 //
-// Dependencies: crate::smoothing
+// Dependencies: crate::{frame, pulse, response, smoothing}
 // ============================================================================
 
 //! Breakdowns and drops (backlog P-01, D226).
@@ -39,13 +39,16 @@
 //! - **Silence is not a breakdown.** A level under [`ABSENT`] (a device
 //!   unplugged, a paused player) is no audio: nothing is reported, the
 //!   averages start over when sound returns, and the first [`MIN_GAP`] after
-//!   that reports nothing, so a reconnect cannot pass for a drop.
+//!   that reports nothing. Only music that stops for a few beats and returns
+//!   on the bar carries on, with a drop (D1232); an input that was opened
+//!   again in between does not, so a reconnect cannot pass for one.
 //! - **Frame-rate independent.** Every average steps by `dt`; a stall
 //!   longer than [`MAX_STEP`] is skipped rather than smeared.
 //!
 //! The thresholds are first estimates against synthetic structure; real
 //! sets will tune them (the decision log says how to reopen).
 
+use crate::frame::Heard;
 use crate::pulse::{Pulse, Stop};
 use crate::response::Sensitivity;
 use crate::smoothing::blend;
@@ -168,6 +171,8 @@ pub struct EventDetector {
     stop: Stop,
     /// Seconds left of the quick averages after a stop.
     rush: f32,
+    /// How many times the input had been opened.
+    inputs: u32,
     /// How readily an event is called.
     sensitivity: Sensitivity,
 }
@@ -185,6 +190,7 @@ impl Default for EventDetector {
             loud: 0.0,
             stop: Stop::default(),
             rush: 0.0,
+            inputs: 0,
             sensitivity: Sensitivity::default(),
         }
     }
@@ -202,6 +208,18 @@ impl EventDetector {
     /// Chooses how readily a breakdown and a drop are called (D1230).
     pub fn set_sensitivity(&mut self, sensitivity: Sensitivity) {
         self.sensitivity = sensitivity;
+    }
+
+    /// Listens to one frame, `dt` seconds after the last, and returns the
+    /// event it completes, if any.
+    pub fn hear(&mut self, dt: f32, heard: Heard) -> Option<Event> {
+        if self.inputs != heard.inputs {
+            self.inputs = heard.inputs;
+            // The gap was the device's: nothing carries on across it.
+            self.state = State::Absent;
+        }
+        let [level, bass] = heard.energy;
+        self.step(dt, level, bass, heard.pulse)
     }
 
     /// Takes one frame's raw energies (`AudioFrame::energy`: the whole
@@ -562,7 +580,7 @@ mod tests {
 
     /// Forty seconds at 120 BPM, `silent` seconds of nothing, then the same
     /// music again: every event, with the seconds since the return.
-    fn after_a_stop(silent: f32) -> Vec<(f32, Event)> {
+    fn after_a_stop(silent: f32, reopened: bool) -> Vec<(f32, Event)> {
         let mut detector = EventDetector::default();
         let mut events = Vec::new();
         let dt = 1.0 / 240.0;
@@ -575,7 +593,12 @@ mod tests {
                 (0.2, 0.15)
             };
             let pulse = Pulse::new(120.0, 1.0, f64::from(time) * 2.0, [0.0, 1.0]);
-            if let Some(event) = detector.step(dt, level, bass, pulse) {
+            let heard = Heard {
+                energy: [level, bass],
+                pulse,
+                inputs: u32::from(reopened && time > back - 0.1),
+            };
+            if let Some(event) = detector.hear(dt, heard) {
                 events.push((time - back, event));
             }
         }
@@ -584,7 +607,7 @@ mod tests {
 
     #[test]
     fn a_stop_of_a_bar_ends_in_a_drop_on_its_first_beat() {
-        let events = after_a_stop(2.0);
+        let events = after_a_stop(2.0, false);
         let [(after, Event::Drop)] = events.as_slice() else {
             assert_eq!(events, [(0.0, Event::Drop)], "one drop");
             return;
@@ -594,6 +617,12 @@ mod tests {
             "called {after} s after the return"
         );
         // The next song starts anywhere: 2.3 s is 4.6 beats.
-        assert_eq!(after_a_stop(2.3), [], "a pause between songs");
+        assert_eq!(after_a_stop(2.3, false), [], "a pause between songs");
+    }
+
+    #[test]
+    fn a_device_that_drops_out_for_a_bar_makes_no_drop() {
+        assert_eq!(after_a_stop(2.0, true), [], "the gap was the device's");
+        assert!(!after_a_stop(2.0, false).is_empty(), "and this the music's");
     }
 }

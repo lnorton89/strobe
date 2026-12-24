@@ -128,6 +128,9 @@ pub struct AudioFrame {
     /// own count: a grid carried across a change of source leaves it be.
     /// Not a uniform.
     pub pulse: Option<Pulse>,
+    /// How many times the input was opened: a gap in the sound as this
+    /// changes is the device's (D1232). Not a uniform.
+    pub inputs: u32,
     /// The analyser's sample rate in Hz, or 0 when no analyser made this
     /// frame (the synthetic track). Shadertoy's `iSampleRate` (I-09). Not a
     /// uniform of its own.
@@ -146,6 +149,7 @@ impl Clone for AudioFrame {
             downbeat: self.downbeat,
             playing: self.playing,
             pulse: self.pulse,
+            inputs: self.inputs,
             sample_rate: self.sample_rate,
         }
     }
@@ -162,8 +166,21 @@ impl Clone for AudioFrame {
         self.downbeat = source.downbeat;
         self.playing = source.playing;
         self.pulse = source.pulse;
+        self.inputs = source.inputs;
         self.sample_rate = source.sample_rate;
     }
+}
+
+/// One frame, as the detectors of what happens in the music hear it
+/// ([`AudioFrame::heard`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Heard {
+    /// The raw RMS of the whole signal and of the bass.
+    pub energy: [f32; 2],
+    /// Where the beat is.
+    pub pulse: Option<Pulse>,
+    /// How many times the input was opened.
+    pub inputs: u32,
 }
 
 impl AudioFrame {
@@ -184,6 +201,7 @@ impl AudioFrame {
             downbeat: [0.0; 2],
             playing: false,
             pulse: None,
+            inputs: 0,
             sample_rate: 0.0,
         }
     }
@@ -206,6 +224,17 @@ impl AudioFrame {
         self.playing = false;
         self.pulse = None;
         self.sample_rate = 0.0;
+    }
+
+    /// What the detectors of drops, breakdowns and new songs listen to: the
+    /// sound while something plays, and silence while nothing does, so people
+    /// talking are no breakdown (D1227).
+    pub fn heard(&self) -> Heard {
+        Heard {
+            energy: if self.playing { self.energy } else { [0.0; 2] },
+            pulse: self.pulse,
+            inputs: self.inputs,
+        }
     }
 
     /// The value of the scalar called `name`, if there is one.

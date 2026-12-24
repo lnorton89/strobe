@@ -86,6 +86,9 @@ pub enum Source {
     Live,
 }
 
+/// The status line when capture could not start at all.
+const NO_INPUT: &str = "no input could be opened";
+
 /// The longest the audio can be delayed against the picture, in seconds
 /// (P-22).
 pub const MAX_DELAY: f32 = 0.5;
@@ -531,6 +534,7 @@ impl AudioInput {
         match spawned {
             Ok(_) => self.starting = Some(receiver),
             Err(error) => {
+                self.label = NO_INPUT.to_string();
                 failure::report(
                     Failure::new(Subsystem::Audio, "start")
                         .message(error)
@@ -588,6 +592,7 @@ impl AudioInput {
                 }
                 Ok(Err(error)) => {
                     self.starting = None;
+                    self.label = NO_INPUT.to_string();
                     failure::report(
                         Failure::new(Subsystem::Audio, "start")
                             .message(error)
@@ -595,7 +600,10 @@ impl AudioInput {
                     );
                 }
                 Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => self.starting = None,
+                Err(TryRecvError::Disconnected) => {
+                    self.starting = None;
+                    self.label = NO_INPUT.to_string();
+                }
             }
         }
         if let Some(receiver) = &self.listing {
@@ -726,7 +734,7 @@ impl AudioInput {
     /// music, `dt` seconds after the last call. `new_song` is the song
     /// watch's answer. Called once a frame.
     pub fn listen(&mut self, dt: f32, new_song: bool) {
-        self.ear.hear(dt, self.frame.energy, self.frame.pulse);
+        self.ear.hear(dt, self.frame.heard());
         if new_song {
             self.ear.new_song();
         }
@@ -1086,7 +1094,8 @@ impl AudioInput {
         let bpm = self.bpm();
         let started_at = (bpm - strobe_audio::BPM_DEFAULT).abs() < f32::EPSILON;
         let unsure = self.frame.scalar("syn_BPMConfidence").unwrap_or(0.0) <= 0.0;
-        if self.source != Source::Synthetic && started_at && unsure {
+        let told = self.tempo_source == TempoSource::MidiClock && self.midi_bpm.is_some();
+        if self.source != Source::Synthetic && started_at && unsure && !told {
             0.0
         } else {
             bpm

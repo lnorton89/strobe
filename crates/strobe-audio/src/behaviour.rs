@@ -271,6 +271,7 @@ fn a_rebase_lets_a_much_quieter_source_read_loud_without_moving_the_clocks() -> 
         .collect();
     let best_level = |rebase: bool| -> Result<(f32, f32, f32)> {
         let mut analyzer = Analyzer::new(RATE);
+        analyzer.set_microphone(false);
         offline::run(&mut analyzer, &loud, FPS, |_, _| {});
         let before = get(analyzer.frame(), "syn_BeatTime")?;
         if rebase {

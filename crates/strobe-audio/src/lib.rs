@@ -64,5 +64,5 @@ mod fixtures;
 
 pub use analyzer::{Analyzer, FFT_LEN, HOP};
 pub use bands::{BAND_COUNT, Band, BandLayout};
-pub use frame::{AudioFrame, Layout};
+pub use frame::{AudioFrame, Heard, Layout};
 pub use tempo::{BPM_DEFAULT, BPM_MAX, BPM_MIN, TempoReading};
