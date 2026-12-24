@@ -55,7 +55,11 @@ which backend proved a claim.
   projector goes leaves the operator's screen and returns with it; saves wait for
   a virus scanner or OneDrive; folders with commas open; the Editor keeps what
   another program saved; paths are saved whole. Not checked: a real log-off, a
-  real unplug.
+  real unplug. A second round (D1294 to D1296): copies wait for a clipboard
+  another program holds and say when they fail, a paste too long for its field is
+  refused, windows rebuilt after a lost context come back where they were last
+  up, and a folder Explorer cannot open is said. Not checked: two monitors, or
+  two scales, on a real desk.
 - **A sweep of every setting (D1260 to D1268, 2026-12-23).** The render scale,
   adaptive resolution, the output's monitor, the browser listener and the Remote
   page's fields are kept across a restart; a flag no longer ends up in the saved

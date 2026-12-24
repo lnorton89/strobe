@@ -1449,6 +1449,10 @@ fn banner_in(
                         ui.allocate_exact_size(Vec2::new(width, galley.size().y), Sense::hover());
                     ui.painter()
                         .galley(rect.left_top(), galley, theme::rgb(theme.text));
+                    // Painted, so a screen reader is told what it says.
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Label, true, message)
+                    });
                     response.on_hover_text(message);
                 });
             });
@@ -1786,5 +1790,35 @@ mod tests {
             used.left() >= 300.0 - 0.5 && used.right() <= 300.0 + SURFACE + 0.5,
             "the banner spans {used:?}, outside the surface it was given"
         );
+    }
+
+    #[test]
+    fn a_banners_message_is_there_for_a_screen_reader_at_any_width() {
+        // Beside its buttons the message is painted, not a label, and a
+        // screen reader was given the tone word and Dismiss alone.
+        let message = "Nothing was copied: another program has the clipboard open.";
+        for width in [400.0, 900.0] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let drawn = crate::ui::testing::run(
+                &ctx,
+                crate::ui::testing::input(Vec2::new(width, 200.0), Vec::new()),
+                |ui| {
+                    banner(
+                        ui,
+                        crate::palette::fallback(),
+                        Tone::Warning,
+                        message,
+                        |_| {},
+                    )
+                },
+            );
+            let read = drawn.accesskit.is_some_and(|tree| {
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some(message) || node.value() == Some(message))
+            });
+            assert!(read, "{width} wide");
+        }
     }
 }
