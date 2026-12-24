@@ -54,6 +54,7 @@ use crate::signal::Signal;
 use crate::smoothing::{DcBlocker, Follower, Logistic, PeakTracker, blend, decay};
 use crate::spectrum::Spectra;
 use crate::tempo::{BPM_DEFAULT, BeatGrid, Tempo, TempoReading};
+use crate::window::Window;
 
 /// FFT size: 2048 points is 43 ms at 48 kHz, enough to resolve a kick's
 /// pitch from the bass band's bins (23 Hz apart) yet short enough to catch
@@ -65,8 +66,13 @@ pub const FFT_LEN: usize = 2048;
 pub const HOP: usize = 512;
 
 /// Channels the per-channel families carry: the whole spectrum, then the
-/// four bands.
-const CHANNELS: usize = BAND_COUNT + 1;
+/// four bands, then the operator's frequency window (D1330). The window is
+/// measured and smoothed as a band is, and nothing else reads it: the whole
+/// is summed from the four bands.
+const CHANNELS: usize = BAND_COUNT + 2;
+
+/// The frequency window's channel.
+const WINDOW: usize = BAND_COUNT + 1;
 
 /// Samples of input history kept. A power of two so indexing is a mask.
 /// Large enough that a caller who falls 0.3 s behind (at 48 kHz) still has
@@ -117,6 +123,14 @@ const SONG_FALL: f32 = 45.0;
 
 /// Seconds for the running flux maximum to forget a loud transient.
 const FLUX_PEAK_TAU: f32 = 6.0;
+
+/// Seconds after the frequency window moved in which its channel forgets
+/// quickly, over [`WINDOW_FORGET`]: what was loud where it was says nothing
+/// about where it is, and at the usual pace a window moved from a kick to
+/// the hats would read next to nothing for most of a minute (D1330).
+const WINDOW_SETTLE: f32 = 2.5;
+/// See [`WINDOW_SETTLE`].
+const WINDOW_FORGET: f32 = 0.3;
 
 /// Seconds over which average flux is tracked. Hits are measured above it,
 /// so steady-state flicker does not read as percussion.
@@ -222,6 +236,11 @@ pub struct Analyzer {
     layout: Layout,
     /// Band edges as bin ranges at this sample rate.
     bands: BandLayout,
+    /// The operator's frequency window, the bins it covers at this sample
+    /// rate, and the seconds left of [`WINDOW_SETTLE`].
+    window_set: Window,
+    window_bins: std::ops::Range<usize>,
+    window_settling: f32,
 
     /// Newest input samples, indexed by absolute position masked.
     history: Vec<f32>,
@@ -389,6 +408,9 @@ impl Analyzer {
             hop_dt,
             layout,
             bands: BandLayout::new(sample_rate, FFT_LEN),
+            window_set: Window::default(),
+            window_bins: Window::default().bins(sample_rate),
+            window_settling: 0.0,
             history: vec![0.0; HISTORY_LEN],
             written: 0,
             hop_end: 0,
@@ -479,6 +501,7 @@ impl Analyzer {
         self.sample_rate = sample_rate;
         self.hop_dt = HOP as f32 / sample_rate;
         self.bands = BandLayout::new(sample_rate, FFT_LEN);
+        self.window_bins = self.window_set.bins(sample_rate);
         self.fine_edges = fine_edges(sample_rate);
         self.history.fill(0.0);
         self.written = 0;
@@ -562,6 +585,20 @@ impl Analyzer {
     /// Sets how levels and hits answer what is heard (D1230).
     pub fn set_response(&mut self, response: Response) {
         self.response = response.clamped();
+    }
+
+    /// Sets the frequency window (D1330). The same one again does nothing.
+    pub fn set_window(&mut self, window: Window) {
+        if window == self.window_set {
+            return;
+        }
+        self.window_set = window;
+        let bins = window.bins(self.sample_rate);
+        // A move that stays in the same bins is heard as no move.
+        if bins != self.window_bins {
+            self.window_bins = bins;
+            self.window_settling = WINDOW_SETTLE;
+        }
     }
 
     /// Says whether the input may hear a room. What the computer itself
@@ -759,6 +796,11 @@ impl Analyzer {
             flux[0] += f;
         }
         rms[0] = rms[0].sqrt();
+        (rms[WINDOW], flux[WINDOW]) = BandLayout::measure_range(
+            self.window_bins.clone(),
+            &self.magnitude,
+            &self.previous_magnitude,
+        );
         self.pending.energy = [rms[0], rms.get(1).copied().unwrap_or(0.0)];
 
         // A window still filling is the start of the input, not music.
@@ -782,18 +824,26 @@ impl Analyzer {
         let song_decay = decay(self.hop_dt, SONG_PEAK_TAU);
         let flux_decay = decay(self.hop_dt, FLUX_PEAK_TAU);
         let average_blend = blend(self.hop_dt, FLUX_AVG_TAU);
+        let settling = self.window_settling > 0.0;
+        self.window_settling = (self.window_settling - self.hop_dt).max(0.0);
+        let forget = decay(self.hop_dt, WINDOW_FORGET);
         let mut hit = [0.0; CHANNELS];
         // What the hits would be, playing or not: a beat in a quiet sound is
         // one sign that something plays.
         let mut heard = [0.0; CHANNELS];
         for c in 0..CHANNELS {
+            let (rms_decay, song_decay, flux_decay, song_fall) = if settling && c == WINDOW {
+                (forget, forget, forget, WINDOW_FORGET)
+            } else {
+                (rms_decay, song_decay, flux_decay, SONG_FALL)
+            };
             self.rms_peak[c].update(rms[c], rms_decay);
             self.song_peak[c].update(rms[c], song_decay);
             let song = self.song[c].step(
                 self.song_peak[c].divisor(),
                 self.hop_dt,
                 SONG_RISE,
-                SONG_FALL,
+                song_fall,
             );
             let level = if self.playing {
                 {
@@ -883,7 +933,8 @@ impl Analyzer {
             let smoothed =
                 self.level[c].step(level_target, dt, self.response.rise, self.response.fall);
             self.hit[c] = self.pending.hit[c].max(self.hit[c] * decay(dt, self.response.hit_fade));
-            // The whole spectrum's channel has no gain of its own.
+            // The whole spectrum's channel and the window's have no gain of
+            // their own.
             let band = c
                 .checked_sub(1)
                 .and_then(|band| self.response.bands.get(band));
@@ -1028,6 +1079,7 @@ impl Analyzer {
         } else {
             self.pending.energy
         };
+        self.frame.window = [self.out_level[WINDOW], self.out_hit[WINDOW]];
         self.frame.playing = self.ever_heard && self.quiet_for < SILENCE_HOLD;
         self.frame.grid_beats = self.clock_grid.published();
         // An outside clock that has named its bar is not guessed against: its

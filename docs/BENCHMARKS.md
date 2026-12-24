@@ -67,6 +67,21 @@ GPUs.
 
 ## Results
 
+### 2026-12-24: the analyser with a frequency window to measure, before and after D1330, RX 580 desktop
+
+`cargo run --release -p strobe-audio --example analyze-cost`, the two builds in turn, three runs
+each, 3600 calls a run.
+
+| | Before (818bbafe) | After |
+|---|---|---|
+| mean of a call | 92.8, 92.0 and 94.4 us | 90.3, 95.7 and 90.7 us |
+| 99th percentile | 251.3, 251.1 and 252.2 us | 250.3, 254.2 and 250.6 us |
+| share of one core at 60 calls a second | 0.55 to 0.57 % | 0.54 to 0.57 % |
+
+A sixth channel over the same spectrum costs less than the runs differ by. `strobe-bench` at
+1280x720 draws every scene byte for byte the same; the scenes' mean times add up to 23.8 and
+23.6 ms before, 23.9 and 23.9 ms after.
+
 ### 2026-12-23: a scene's own full-size frame under the render scale, before and after D1240, RX 580
 
 RX 580, `release-fast`, native GL, 59 Hz, synthetic audio, the output shown at 960x540, no

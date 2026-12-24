@@ -1,7 +1,8 @@
 // ============================================================================
 // Module:       strobe_app::ui::audio
 // Description:  Settings' Audio page: the active source, the input device
-//               picker, levels and hits, moments, speed and tap tempo.
+//               picker, the frequency window, levels and hits, moments,
+//               speed and tap tempo.
 //
 // Dependencies: egui; strobe-audio (device types); super::{form, model,
 //               widgets}; crate::audio
@@ -309,6 +310,7 @@ pub fn show(
             },
         );
     });
+    super::band_window::show(ui, theme, audio, actions);
     levels(ui, theme, audio, actions);
     moments(ui, theme, audio, actions);
 }

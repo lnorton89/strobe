@@ -14,6 +14,7 @@
 //! [`Analyzer::analyze`], exactly as a render loop would use them.
 
 use crate::response::Response;
+use crate::window::Window;
 use anyhow::{Result, anyhow};
 use strobe_scene::audio::{SCALARS, silent_value};
 
@@ -890,4 +891,141 @@ fn a_bands_gain_moves_that_band_alone() -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The frame's window reading over the last second of `samples`, the mean
+/// of each, with the window at `low` to `high` Hz.
+fn window_over(samples: &[f32], low: f32, high: f32) -> [f32; 2] {
+    let mut analyzer = Analyzer::new(RATE);
+    analyzer.set_window(Window::new(low, high));
+    let end = samples.len() as f32 / RATE as f32;
+    let mut sum = [0.0; 2];
+    let mut frames = 0.0;
+    offline::run(&mut analyzer, samples, FPS, |time, frame| {
+        if time > end - 1.0 {
+            sum[0] += frame.window[0];
+            sum[1] += frame.window[1];
+            frames += 1.0;
+        }
+    });
+    sum.map(|total| total / frames)
+}
+
+#[test]
+fn the_window_hears_a_tone_inside_it_and_none_outside() {
+    let tone = fixtures::tone(1_000.0, 0.5, 6.0, RATE);
+    let [inside, _] = window_over(&tone, 800.0, 1_250.0);
+    assert!(inside > 0.8, "a tone in the middle fills it: {inside}");
+    for (low, high) in [(100.0, 300.0), (4_000.0, 9_000.0)] {
+        let [outside, _] = window_over(&tone, low, high);
+        assert!(
+            outside < 0.05,
+            "{low} to {high} Hz hears nothing: {outside}"
+        );
+    }
+}
+
+/// A tone that starts anew twice a second and fades.
+fn plucks(freq: f32, seconds: f32) -> Vec<f32> {
+    fixtures::tone(freq, 0.5, seconds, RATE)
+        .into_iter()
+        .enumerate()
+        .map(|(n, x)| {
+            let since = (n as f32 / RATE as f32 * 2.0).fract() / 2.0;
+            // 5 ms up, so the start is no click in every other band.
+            x * (since / 0.005).min(1.0) * (-since / 0.06).exp()
+        })
+        .collect()
+}
+
+/// How many times the window's hits rose past a half in four seconds that
+/// end a fifth of a second before the sound does, so none is cut short.
+fn window_hits(samples: &[f32], low: f32, high: f32) -> usize {
+    let mut analyzer = Analyzer::new(RATE);
+    analyzer.set_window(Window::new(low, high));
+    let end = samples.len() as f32 / RATE as f32;
+    let (mut before, mut hits) = (0.0, 0);
+    offline::run(&mut analyzer, samples, FPS, |time, frame| {
+        let now = frame.window[1];
+        if time > end - 4.2 && time < end - 0.2 && before < 0.5 && now >= 0.5 {
+            hits += 1;
+        }
+        before = now;
+    });
+    hits
+}
+
+#[test]
+fn the_window_counts_the_hits_inside_it_under_louder_ones_outside() {
+    // Kicks at 120 a minute, and a quieter pluck at 3 kHz between them.
+    let mut samples = fixtures::kicks(120.0, 10.0, RATE);
+    let offbeat = (0.45 * RATE as f32) as usize;
+    let mut quiet = vec![0.0; offbeat];
+    quiet.extend(plucks(3_000.0, 9.5).into_iter().map(|x| 0.2 * x));
+    for (slot, x) in samples.iter_mut().zip(quiet) {
+        *slot += x;
+    }
+    assert_eq!(window_hits(&samples, 2_500.0, 3_500.0), 8, "the plucks");
+    assert_eq!(window_hits(&samples, 40.0, 120.0), 8, "the kicks");
+}
+
+#[test]
+fn a_hit_outside_the_window_is_not_one_in_it() {
+    // Swelling and fading over 60 ms each: a sharper start is a click, and
+    // a click is in every band.
+    let bursts: Vec<f32> = fixtures::tone(3_000.0, 0.5, 8.0, RATE)
+        .into_iter()
+        .enumerate()
+        .map(|(n, x)| {
+            let since = (n as f32 / RATE as f32 * 2.0).fract() / 2.0;
+            let inside = (since / 0.12).min(1.0);
+            x * 0.5 * (1.0 - (std::f32::consts::TAU * inside).cos())
+        })
+        .collect();
+    assert_eq!(window_hits(&bursts, 2_500.0, 3_500.0), 8, "inside");
+    assert_eq!(window_hits(&bursts, 40.0, 1_000.0), 0, "below");
+    assert_eq!(window_hits(&bursts, 8_000.0, 15_000.0), 0, "above");
+}
+
+#[test]
+fn a_moved_window_is_measured_by_what_it_hears_now() {
+    // From a loud kick to a pluck 34 dB down: at the usual pace of
+    // forgetting it would read a fiftieth for most of a minute.
+    let mut samples = fixtures::kicks(120.0, 20.0, RATE);
+    for (slot, x) in samples.iter_mut().zip(plucks(3_000.0, 20.0)) {
+        *slot += 0.04 * x;
+    }
+    let mut analyzer = Analyzer::new(RATE);
+    analyzer.set_window(Window::new(40.0, 120.0));
+    let split = 15 * RATE as usize;
+    let (first, second) = samples.split_at(split);
+    offline::run(&mut analyzer, first, FPS, |_, _| {});
+    analyzer.set_window(Window::new(2_500.0, 3_500.0));
+    let mut high = 0.0_f32;
+    offline::run(&mut analyzer, second, FPS, |time, frame| {
+        if time > 3.0 {
+            high = high.max(frame.window[0]);
+        }
+    });
+    assert!(high > 0.5, "three seconds after the move it reads {high}");
+}
+
+#[test]
+fn the_window_changes_no_uniform() {
+    let samples = fixtures::kicks(120.0, 6.0, RATE);
+    let run = |window: Option<Window>| {
+        let mut analyzer = Analyzer::new(RATE);
+        offline::run(&mut analyzer, &samples, FPS, |_, _| {});
+        if let Some(window) = window {
+            analyzer = Analyzer::new(RATE);
+            analyzer.set_window(window);
+            offline::run(&mut analyzer, &samples, FPS, |_, _| {});
+        }
+        analyzer.frame().clone()
+    };
+    let plain = run(None);
+    let mut moved = run(Some(Window::new(5_000.0, 9_000.0)));
+    assert_ne!(moved.window, plain.window, "the window itself did move");
+    moved.window = plain.window;
+    assert_eq!(moved, plain, "and nothing a scene reads did");
 }

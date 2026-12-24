@@ -121,25 +121,35 @@ impl BandLayout {
         self.bin_hz
     }
 
+    /// Reads the bins of one `range`, its RMS amplitude and its positive
+    /// spectral flux, from this hop's magnitudes and the previous hop's. A
+    /// range outside them is silent.
+    pub(crate) fn measure_range(
+        range: Range<usize>,
+        magnitude: &[f32],
+        previous: &[f32],
+    ) -> (f32, f32) {
+        let (Some(now), Some(before)) = (magnitude.get(range.clone()), previous.get(range)) else {
+            return (0.0, 0.0);
+        };
+        let mut power = 0.0_f32;
+        let mut flux = 0.0_f32;
+        for (m, p) in now.iter().zip(before) {
+            power += m * m;
+            flux += (m - p).max(0.0);
+        }
+        ((power / (2.0 * HANN_ENBW)).sqrt(), flux)
+    }
+
     /// Reads every band from this hop's magnitudes and the previous hop's.
     pub fn measure(&self, magnitude: &[f32], previous: &[f32]) -> BandReading {
         let mut reading = BandReading::default();
         for band in Band::ALL {
-            let range = self.range(band);
-            let (Some(now), Some(before)) = (magnitude.get(range.clone()), previous.get(range))
-            else {
-                continue;
-            };
-            let mut power = 0.0_f32;
-            let mut flux = 0.0_f32;
-            for (m, p) in now.iter().zip(before) {
-                power += m * m;
-                flux += (m - p).max(0.0);
-            }
+            let (level, rise) = Self::measure_range(self.range(band), magnitude, previous);
             let slot = band.index();
             if let (Some(rms), Some(f)) = (reading.rms.get_mut(slot), reading.flux.get_mut(slot)) {
-                *rms = (power / (2.0 * HANN_ENBW)).sqrt();
-                *f = flux;
+                *rms = level;
+                *f = rise;
             }
         }
         reading

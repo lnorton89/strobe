@@ -54,6 +54,7 @@
 //! drag ends, because every change reallocates every render target.
 
 use super::audio;
+use super::band_window;
 use super::form::{self, Row};
 use super::icon as icons;
 use super::keys::{self, HotkeyEditor};
@@ -289,7 +290,7 @@ struct Entry {
 
 /// Every row search finds, in page order. The Shortcuts page's rows are
 /// the commands, matched from [`CommandId::ALL`] instead.
-const INDEX: [Entry; 62] = [
+const INDEX: [Entry; 63] = [
     Entry {
         page: SettingsPage::Output,
         title: OUTPUT_WINDOW,
@@ -391,6 +392,11 @@ const INDEX: [Entry; 62] = [
         page: SettingsPage::Audio,
         title: audio::TEMPO_READING,
         words: "octave double half time faster slower 87 174 drum bass",
+    },
+    Entry {
+        page: SettingsPage::Audio,
+        title: band_window::WINDOW,
+        words: "band range hz hertz spectrum edge low high sub kick snare vocal hats filter own react",
     },
     Entry {
         page: SettingsPage::Audio,

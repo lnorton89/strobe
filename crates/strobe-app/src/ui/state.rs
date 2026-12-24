@@ -1443,6 +1443,7 @@ pub(in crate::ui) mod tests {
                 fall: 0.6,
                 hit_fade: 0.4,
                 contrast: 0.25,
+                window: [300.0, 900.0],
                 drops: "high".to_string(),
                 songs: "low".to_string(),
                 devices: std::iter::once((

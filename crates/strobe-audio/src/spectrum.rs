@@ -46,6 +46,19 @@ const JUICED_LOW_HZ: f32 = 30.0;
 /// Highest frequency on the juiced axis (clamped under Nyquist).
 const JUICED_HIGH_HZ: f32 = 16_000.0;
 
+/// The frequencies the log-frequency channels of `syn_Spectrum` (juiced and
+/// smooth) start and end at, in Hz, for audio at `sample_rate`; a drawing of
+/// them in Hz needs it. A frame no analyser made (a rate of 0) is drawn as
+/// one at 48 kHz.
+pub fn log_axis(sample_rate: f32) -> (f32, f32) {
+    let nyquist = if sample_rate > 0.0 {
+        0.5 * sample_rate
+    } else {
+        24_000.0
+    };
+    (JUICED_LOW_HZ, JUICED_HIGH_HZ.min(0.95 * nyquist))
+}
+
 /// Treble tilt in dB per octave above [`TILT_START_HZ`].
 const TILT_DB_PER_OCTAVE: f32 = 3.0;
 
@@ -182,9 +195,9 @@ impl Spectra {
                 })
                 .collect()
         };
-        let top_hz = JUICED_HIGH_HZ.min(0.95 * 0.5 * sample_rate);
-        let ratio = (top_hz / JUICED_LOW_HZ).max(1.01);
-        let edge = |i: usize| JUICED_LOW_HZ * ratio.powf(i as f32 / layout.spectrum_len as f32);
+        let (low_hz, top_hz) = log_axis(sample_rate);
+        let ratio = (top_hz / low_hz).max(1.01);
+        let edge = |i: usize| low_hz * ratio.powf(i as f32 / layout.spectrum_len as f32);
         let mut juiced = Vec::with_capacity(layout.spectrum_len);
         let mut tilt = Vec::with_capacity(layout.spectrum_len);
         for i in 0..layout.spectrum_len {

@@ -100,7 +100,7 @@ pub mod target;
 
 pub use config::{MidiSettings, OscSettings, PadSettings, ShowControl};
 pub use curve::Curve;
-pub use engine::{Armed, Banks, Conflict, Engine, Outcome, Output, Pick};
+pub use engine::{Armed, Banks, Conflict, Engine, Faders, Outcome, Output, Pick};
 pub use event::{Arg, DeviceInfo, Event, InputEvent, OscMessage, Signal, Source, Status};
 pub use gamepad::{AxisMode, PadAxis, PadButton, PadMessage};
 pub use hub::Hub;
@@ -109,4 +109,4 @@ pub use mapping::{ButtonMode, Encoder, Mapping};
 pub use message::MidiMessage;
 pub use midi::list_ports as list_midi_ports;
 pub use takeover::Takeover;
-pub use target::{ActionBank, ControlAction, Resolution, Scope, State, Target, Verb};
+pub use target::{ActionBank, ControlAction, Resolution, Scope, State, Target, Verb, WindowEdge};

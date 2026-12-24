@@ -76,6 +76,10 @@ which backend proved a claim.
   running at once, a failed save and a newer build's keys lose nothing. Four
   tests hold every new setting to being saved and findable. By tests and real
   runs on Windows.
+- **A frequency window of one's own (D1330 to D1332, 2026-12-24).** A sixth band
+  the operator sets over the live spectrum, or with five quick picks, for controls
+  to react to. No uniform changes. Its edges are saved, and can be mapped. Left:
+  real music, and the window in place of a scene's own bands (U-35).
 - **Game controllers (D1320 to D1324, 2026-12-23).** Xbox, PlayStation and
   Switch pads are a control source beside MIDI and OSC, learned the same way. A
   stick pushes a control and leaves it where it is let go, or follows if asked;
