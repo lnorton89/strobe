@@ -218,6 +218,10 @@ pub enum Action {
     RestartCue,
     /// Go to the first cue of the next section.
     SkipSection,
+    /// Record control moves into the cue that is playing, or stop (D1300).
+    RecordMoves,
+    /// Forget the moves recorded into the cue that is playing.
+    ClearMoves,
     /// Go to this timeline cue.
     JumpToCue(usize),
     /// Make this timeline cue the next one, without cutting to it (U-23).
@@ -627,6 +631,8 @@ pub struct CueTransport<'a> {
     pub remaining: Option<f32>,
     /// The cue's clock is frozen.
     pub held: bool,
+    /// Control moves are being recorded into it (D1300).
+    pub recording: bool,
     /// How far the transition into this cue has got, 0 to 1.
     pub transition: Option<f32>,
     /// Seconds until an anchored start, while the show waits for it.
@@ -1256,6 +1262,8 @@ mod kept_tests {
             | Action::CarryOver
             | Action::EditCues { .. }
             | Action::EditCue { .. }
+            | Action::RecordMoves
+            | Action::ClearMoves
             | Action::ImportCueAfter { .. }
             | Action::OpenGenerated
             | Action::SaveGeneratedToScene

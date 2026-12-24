@@ -187,6 +187,15 @@ impl Timeline {
         &self.cues
     }
 
+    /// Gives the cue at timeline `index` these recorded moves, or none. They
+    /// have no bearing on when anything plays, so nothing is laid out again
+    /// (D1300).
+    pub(crate) fn set_moves(&mut self, index: usize, moves: Option<crate::moves::CueMoves>) {
+        if let Some(cue) = self.cues.get_mut(index) {
+            cue.resolved.moves = moves;
+        }
+    }
+
     /// How many enabled cues there are.
     pub fn len(&self) -> usize {
         self.cues.len()

@@ -121,7 +121,8 @@ pub fn clock(seconds: f32) -> String {
 }
 
 /// The cue's time as the strip shows it: `-1:23` left, `+0:41` played,
-/// `HELD`, `FADE 45%` while a transition runs, or the wait for an anchor.
+/// `HELD`, `REC` while control moves are recorded, `FADE 45%` while a
+/// transition runs, or the wait for an anchor.
 fn cue_time(cue: &CueTransport<'_>) -> String {
     if let Some(wait) = cue.waiting {
         return format!("in {}", clock(wait));
@@ -130,8 +131,12 @@ fn cue_time(cue: &CueTransport<'_>) -> String {
         Some(left) => format!("-{}", clock(left)),
         None => format!("+{}", clock(cue.elapsed)),
     };
-    if cue.held {
+    if cue.held && cue.recording {
+        format!("{base} HELD REC")
+    } else if cue.held {
         format!("{base} HELD")
+    } else if cue.recording {
+        format!("{base} REC")
     } else if let Some(progress) = cue.transition {
         format!("{base} FADE {:.0}%", progress * 100.0)
     } else {
@@ -332,7 +337,8 @@ fn transport_row(
                 Some(cue) => (
                     cue_time(&cue),
                     "The current cue: a countdown to its end (-1:23), or time played (+0:41) \
-                     for a cue only you end. HELD means its clock is frozen.",
+                     for a cue only you end. HELD means its clock is frozen; REC, that your control moves are \
+                     being recorded into it.",
                 ),
                 None => (
                     clock(t.scene_time),
@@ -376,7 +382,11 @@ fn transport_row(
                     ui.label(
                         egui::RichText::new(time)
                             .font(clock_font(narrow))
-                            .color(theme::rgb(theme.text)),
+                            .color(theme::rgb(if t.cue.is_some_and(|cue| cue.recording) {
+                                theme.danger
+                            } else {
+                                theme.text
+                            })),
                     )
                     .on_hover_text(tip);
                 });
@@ -531,6 +541,7 @@ mod tests {
             elapsed: 41.0,
             remaining,
             held: false,
+            recording: false,
             transition: None,
             waiting: None,
         }
@@ -544,6 +555,15 @@ mod tests {
 
     #[test]
     fn hold_and_transitions_are_said_in_words() {
+        let recording = CueTransport {
+            recording: true,
+            ..cue(Some(10.0))
+        };
+        assert!(
+            cue_time(&recording).ends_with(" REC"),
+            "recording: {}",
+            cue_time(&recording)
+        );
         let held = CueTransport {
             held: true,
             ..cue(Some(10.0))

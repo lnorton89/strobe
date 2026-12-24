@@ -336,6 +336,8 @@ pub fn run(command: CommandId, model: &mut Model<'_>, actions: &mut Vec<Action>)
         CommandId::SkipSection => actions.push(Action::SkipSection),
         CommandId::TogglePause => actions.push(Action::TogglePause),
         CommandId::StepFrame => actions.push(Action::StepFrame),
+        CommandId::RecordMoves => actions.push(Action::RecordMoves),
+        CommandId::ClearMoves => actions.push(Action::ClearMoves),
         CommandId::ToggleBlackout => {
             actions.push(Action::SetBlackout(!model.transport.blackout));
         }

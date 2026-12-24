@@ -225,6 +225,9 @@ struct Scenario {
     /// The playing scene is a long one, as community scenes are: two dozen
     /// controls, most of them with no `UI_GROUP` (D820).
     long_scene: bool,
+    /// The playlist's second cue has recorded control moves, and more are
+    /// being recorded into its first (D1300).
+    recording: bool,
     /// The loaded playlist has unsaved edits (R-20, U-17).
     playlist_dirty: bool,
     /// Another Strobe controls this one: no window buttons (R-20).
@@ -304,6 +307,7 @@ const BASE: Scenario = Scenario {
     preview_paused: false,
     import_results: false,
     long_scene: false,
+    recording: false,
     playlist_dirty: false,
     controlled: false,
     output_fullscreen: false,
@@ -794,6 +798,7 @@ fn scenarios() -> Vec<Scenario> {
             panes: &[Pane::Playlist],
             ..BASE
         },
+        RECORDING,
         Scenario {
             name: "playlist loaded, narrow strip",
             playlist: true,
@@ -1292,9 +1297,38 @@ fn long_controls() -> Result<ControlBank> {
     Ok(ControlBank::new(SceneDef::parse(json, "long")?.controls)?)
 }
 
+/// A slider's sweep, two presses of a button and the output's brightness.
+fn sample_moves() -> strobe_playlist::CueMoves {
+    use strobe_playlist::{CueMoves, Lane, Move, MovesEnd, TimeBase};
+    let lane = |values: usize, points: &[(f64, f32)]| Lane {
+        values,
+        points: points
+            .iter()
+            .map(|(at, value)| Move {
+                at: *at,
+                value: [*value, 0.0, 0.0],
+            })
+            .collect(),
+    };
+    CueMoves {
+        base: TimeBase::Beats,
+        length: 32.0,
+        end: MovesEnd::Loop,
+        controls: [
+            ("flash".to_string(), lane(0, &[(4.0, 0.0), (12.0, 0.0)])),
+            (
+                "zoom".to_string(),
+                lane(1, &[(0.0, 0.5), (8.0, 1.2), (28.5, 0.5)]),
+            ),
+        ]
+        .into(),
+        output: [("brightness".to_string(), lane(1, &[(16.0, 0.2)]))].into(),
+    }
+}
+
 /// A three-cue show over `library`, never compiled: its second scene is in
 /// the library, its third is not (so one row is drawn as skipped).
-fn sample_show(library: &Library, shader_cue: bool) -> Result<crate::show::Show> {
+fn sample_show(library: &Library, shader_cue: bool, recording: bool) -> Result<crate::show::Show> {
     use strobe_playlist::{Cue, DurationSpec, Playlist, SceneRef, Section};
     let mut playlist = Playlist::new("Example show");
     let mut section = Section::new("Morning");
@@ -1310,10 +1344,17 @@ fn sample_show(library: &Library, shader_cue: bool) -> Result<crate::show::Show>
                 duration: DurationSpec::Seconds(4.0),
             });
         }
+        if recording && name == "02-scene-1" {
+            cue.moves = Some(sample_moves());
+        }
         section.cues.push(cue);
     }
     playlist.sections.push(section);
-    Ok(crate::show::Show::new(None, playlist, library, None, None))
+    let mut show = crate::show::Show::new(None, playlist, library, None, None);
+    if recording {
+        show.pretend_recording();
+    }
+    Ok(show)
 }
 
 /// What an early pass of a longer draw left behind: what a draw that stopped
@@ -1709,7 +1750,7 @@ fn draw_core(
     let presets = vec!["Slow burn".to_string(), "Peak".to_string()];
     let sample_show_state = scenario
         .playlist
-        .then(|| sample_show(&library, scenario.shader_cue))
+        .then(|| sample_show(&library, scenario.shader_cue, scenario.recording))
         .transpose()?;
     let generated = scenario
         .generated
@@ -1921,8 +1962,9 @@ fn draw_core(
                     section: "Morning",
                     elapsed: 41.0,
                     remaining: Some(139.0),
-                    held: true,
-                    transition: Some(0.4),
+                    held: !scenario.recording,
+                    recording: scenario.recording,
+                    transition: (!scenario.recording).then_some(0.4),
                     waiting: None,
                 }),
                 scene_time: 41.0,
@@ -2151,7 +2193,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             mapped: true,
             ..BASE
         },
-        1260,
+        1295,
     ),
     (
         "Settings",
@@ -4865,6 +4907,111 @@ fn results_sample() -> Vec<crate::import::ResultItem> {
             thumbnail: None,
         },
     ]
+}
+
+/// A cue with recorded moves on its card while others are recorded (D1300).
+const RECORDING: Scenario = Scenario {
+    name: "playlist recording control moves",
+    playlist: true,
+    cue_selected: true,
+    recording: true,
+    panes: &[Pane::Playlist],
+    ..BASE
+};
+
+#[test]
+fn recording_shows_in_the_pane_the_strip_and_the_cues_card() -> Result<()> {
+    let size = (1440.0, 1600.0);
+    let drawn = draw(RECORDING, size, 3)?;
+    let lines: Vec<String> = texts(&drawn).into_iter().map(|(_, l, _)| l).collect();
+    let says = |wanted: &str| lines.iter().any(|line| line.contains(wanted));
+    for wanted in [
+        "Stop recording",
+        "Recording into cue 1",
+        " REC",
+        "Recorded moves",
+        "3 controls over 8 bars",
+        "zoom",
+        "3 points, beats 0 to 28.5",
+        "2 presses, beats 4 to 12",
+        "brightness (output)",
+        "1 point, beat 16",
+    ] {
+        assert!(says(wanted), "\"{wanted}\" is on screen: {lines:?}");
+    }
+    let at = text_at(RECORDING, size, "Stop recording")?;
+    let drawn = draw_events(RECORDING, size, click_at(at))?;
+    assert!(
+        drawn.all_actions.contains(&Action::RecordMoves),
+        "the button stops it: {:?}",
+        drawn.all_actions
+    );
+    let idle = Scenario {
+        name: "playlist, nothing recorded",
+        recording: false,
+        ..RECORDING
+    };
+    let lines: Vec<String> = texts(&draw(idle, size, 3)?)
+        .into_iter()
+        .map(|(_, l, _)| l)
+        .collect();
+    assert!(
+        lines.iter().any(|line| line == "Record moves")
+            && !lines.iter().any(|line| line.contains(" REC")),
+        "off, it offers to record and claims nothing: {lines:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_cues_card_clears_one_lane_or_all_and_sets_what_the_end_does() -> Result<()> {
+    use crate::show::edit::{At, CueEdit};
+    let size = (1440.0, 1600.0);
+    let at = At { section: 0, cue: 1 };
+    let first = draw(RECORDING, size, 3)?;
+    let shown = texts(&first);
+    let beside = |title: &str, button: &str| -> Result<egui::Pos2> {
+        let (_, _, row) = shown
+            .iter()
+            .find(|(_, text, _)| text == title)
+            .ok_or_else(|| anyhow::anyhow!("no row {title}"))?;
+        shown
+            .iter()
+            .filter(|(_, text, _)| text == button)
+            .map(|(_, _, rect)| rect.center())
+            .min_by(|a, b| {
+                (a.y - row.center().y)
+                    .abs()
+                    .total_cmp(&(b.y - row.center().y).abs())
+            })
+            .ok_or_else(|| anyhow::anyhow!("no {button} beside {title}"))
+    };
+    let bank = strobe_playlist::Bank::Scene;
+    for (title, button, edit) in [
+        (
+            "zoom",
+            "Clear",
+            CueEdit::ClearLane(bank, "zoom".to_string()),
+        ),
+        ("Recorded moves", "Clear all", CueEdit::ClearMoves),
+        (
+            "Recorded moves",
+            "Hold",
+            CueEdit::SetMovesEnd(strobe_playlist::MovesEnd::Hold),
+        ),
+    ] {
+        let drawn = draw_events(RECORDING, size, click_at(beside(title, button)?))?;
+        let wanted = Action::EditCue {
+            at,
+            edit: edit.clone(),
+        };
+        assert!(
+            drawn.all_actions.contains(&wanted),
+            "{button} beside {title}: {:?}",
+            drawn.all_actions
+        );
+    }
+    Ok(())
 }
 
 /// The cue card with a second cue Ctrl-clicked in (D230, D714).

@@ -418,6 +418,8 @@ fn unavailable(command: CommandId, availability: Availability) -> Option<&'stati
         | CommandId::ExtendCue
         | CommandId::RestartCue
         | CommandId::SkipSection
+        | CommandId::RecordMoves
+        | CommandId::ClearMoves
             if !availability.playlist =>
         {
             Some("needs a playlist")
@@ -436,6 +438,8 @@ fn unavailable(command: CommandId, availability: Availability) -> Option<&'stati
         | CommandId::ExtendCue
         | CommandId::RestartCue
         | CommandId::SkipSection
+        | CommandId::RecordMoves
+        | CommandId::ClearMoves
         | CommandId::NextScene
         | CommandId::PrevScene
         | CommandId::TogglePause
@@ -1299,6 +1303,7 @@ mod tests {
                 transition: strobe_playlist::Origin::Builtin,
                 meta: strobe_playlist::Origin::Builtin,
             },
+            moves: 0,
             preset: None,
             media: None,
         }

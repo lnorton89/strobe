@@ -938,9 +938,9 @@ pub fn segmented(
     for (icon, label, tooltip) in segments {
         let fits = cell >= 96.0;
         let segment = if fits {
-            egui_material3::Segment::new(*label).icon(super::m3::symbol(*icon).1)
+            egui_material3::Segment::new(*label).icon(super::m3::symbol(*icon).0)
         } else {
-            egui_material3::Segment::icon_only(super::m3::symbol(*icon).1, *label)
+            egui_material3::Segment::icon_only(super::m3::symbol(*icon).0, *label)
         };
         group = group.segment(segment.hover_text(*tooltip));
     }

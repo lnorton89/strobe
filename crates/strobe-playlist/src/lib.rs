@@ -51,6 +51,7 @@ pub mod generate;
 pub mod inspect;
 pub mod merge;
 pub mod model;
+pub mod moves;
 pub mod parse;
 pub mod resolve;
 pub mod resume;
@@ -73,6 +74,7 @@ pub use model::{
     AdvanceMode, AudioEventKind, ControlValue, Cue, CueSettings, LoopMode, MetaOverrides, Playlist,
     SceneRef, Section, ShuffleSpec, TransitionKind, TransitionSpec, WallClockAnchor,
 };
+pub use moves::{Bank, CueMoves, Lane, Move, MovesEnd, TimeBase};
 pub use resolve::{
     Origin, ResolvedCue, ResolvedPlaylist, SettingOrigins, distinct_scenes, identity, resolve,
 };

@@ -62,7 +62,7 @@
 //! draining, further events are counted in
 //! [`dropped_events`](PlaylistClock::dropped_events) rather than queued.
 
-use crate::duration::DurationSpec;
+use crate::duration::{DurationSpec, Length};
 use crate::model::{AudioEventKind, LoopMode, SceneRef, TransitionKind};
 use crate::resume::{ResumeError, ResumePoint, SavedLength, duration_key, scene_key};
 use crate::schedule::Placement;
@@ -248,6 +248,17 @@ pub struct PlaylistClock {
     elapsed: f64,
     /// The active cue's computed length, fixed when it started.
     base_len: f64,
+    /// Beats the active cue has run, on the music's grid; may step back a
+    /// little with it.
+    beats_counted: f64,
+    /// The most [`Self::beats`] has been: what is told.
+    beats: f64,
+    /// The music's grid at the last tick.
+    grid: f64,
+    /// Beats counted at the tempo since the grid last moved.
+    beats_ahead: f64,
+    /// [`Self::began_at`].
+    began: [f64; 2],
     /// Seconds added or removed by `extend`.
     extension: f64,
     /// An extension a restore wants the next `begin_cue` to start with
@@ -259,6 +270,8 @@ pub struct PlaylistClock {
     /// The cue and pass that were playing when the playlist ended, so
     /// Previous and Restart can bring it back (D888).
     last_played: Option<(usize, u64)>,
+    /// A cue began in this tick, so its beats are counted already.
+    cue_begun: bool,
     /// Whether the active cue's length is counted in beats.
     beat_locked: bool,
     /// While waiting for a downbeat: the bar the computed end fell in.
@@ -291,10 +304,16 @@ impl PlaylistClock {
             pass: 0,
             elapsed: 0.0,
             base_len: 0.0,
+            beats_counted: 0.0,
+            beats: 0.0,
+            grid: 0.0,
+            beats_ahead: 0.0,
+            began: [0.0; 2],
             extension: 0.0,
             carry_extension: 0.0,
             carry_length: None,
             last_played: None,
+            cue_begun: false,
             beat_locked: false,
             lock_bar: None,
             lock_waited: 0.0,
@@ -342,6 +361,57 @@ impl PlaylistClock {
     /// Seconds the active cue has played, not counting time held.
     pub fn elapsed(&self) -> f64 {
         self.elapsed
+    }
+
+    /// Beats the active cue has played, not counting time held (D1301). It
+    /// follows the music's grid while there is a tempo to trust and runs at
+    /// the last one, or the timeline's own, while there is not; it never goes
+    /// back within a cue. After a restore it is worked out from the seconds.
+    pub fn beats(&self) -> f64 {
+        self.beats
+    }
+
+    /// Whether the active cue is counted in beats and the music has a tempo
+    /// to trust, so that [`Self::beats`] is the music's.
+    pub fn on_the_beat(&self) -> bool {
+        self.beat_locked
+            && self
+                .last_beat
+                .confident_bpm(self.config.confidence_threshold)
+                .is_some()
+    }
+
+    /// Seconds and beats into the active cue at which it was begun: zero,
+    /// unless it was resumed or put on its schedule part way.
+    pub fn began_at(&self) -> [f64; 2] {
+        self.began
+    }
+
+    /// Goes on from `beats`, which another clock had counted `elapsed`
+    /// seconds into this same cue: an edit to the playlist makes a new clock,
+    /// and the music does not start over with it.
+    pub fn carry_beats(&mut self, beats: f64, elapsed: f64) {
+        let since = (self.elapsed - elapsed).max(0.0) * self.bpm_now() / 60.0;
+        self.beats_counted = beats + since;
+        self.beats = self.beats_counted;
+    }
+
+    /// Works the beats out from the seconds, at the tempo the cue's length
+    /// was worked out at, for a position nobody listened up to.
+    fn place_beats(&mut self) {
+        let tempo = match self.timeline.cues().get(self.index).map(|cue| cue.length) {
+            Some(Length::Beats(beats)) if self.base_len > 0.0 => f64::from(beats) / self.base_len,
+            Some(Length::Beats(_) | Length::Seconds(_)) | None => self.bpm_now() / 60.0,
+        };
+        self.beats_counted = self.elapsed * tempo;
+        self.beats = self.beats_counted;
+        self.began = [self.elapsed, self.beats_counted];
+    }
+
+    /// Gives timeline cue `index` these recorded moves, or none, without
+    /// disturbing anything that plays (D1300).
+    pub fn set_moves(&mut self, index: usize, moves: Option<crate::moves::CueMoves>) {
+        self.timeline.set_moves(index, moves);
     }
 
     /// The active cue's total length: its computed length plus extensions.
@@ -474,7 +544,56 @@ impl PlaylistClock {
     /// (carrying leftover time into the next one, so a long frame does not
     /// lose time), starts and finishes transitions and queues events.
     pub fn tick(&mut self, dt: f64, beat: &BeatInfo) {
+        let grid = beat.beats - self.grid;
+        self.grid = beat.beats;
         self.last_beat = *beat;
+        self.cue_begun = false;
+        let before = self.elapsed;
+        self.spend(dt, beat);
+        if self.cue_begun {
+            // The rest of the step, spent on the cue that began in it.
+            let left = (self.elapsed - self.began[0]).max(0.0) * self.bpm_now() / 60.0;
+            self.beats_counted += left;
+            self.beats = self.beats_counted;
+            self.beats_ahead = if grid == 0.0 { left } else { 0.0 };
+        } else {
+            self.count_beats(self.elapsed - before, grid);
+        }
+    }
+
+    /// Counts the beats of `played` seconds of the active cue, during which
+    /// the music's grid moved by `grid`.
+    fn count_beats(&mut self, played: f64, grid: f64) {
+        /// How far the grid's step may be from the tempo's and still be the
+        /// music's: past it the grid was set anew.
+        const JUMP_BEATS: f64 = 0.5;
+        if played <= 0.0 {
+            return;
+        }
+        let even = played * self.bpm_now() / 60.0;
+        let sure = self
+            .last_beat
+            .confident_bpm(self.config.confidence_threshold)
+            .is_some();
+        // A grid that did not move has not been heard from this frame, or the
+        // capture has stalled: the beats run on at the tempo, and what they
+        // ran is taken off the grid's next step, which covers it.
+        let step = grid - self.beats_ahead;
+        if sure && grid == 0.0 {
+            self.beats_ahead += even;
+            self.beats_counted += even;
+        } else {
+            self.beats_ahead = 0.0;
+            self.beats_counted += if sure && (step - even).abs() < JUMP_BEATS {
+                step
+            } else {
+                even
+            };
+        }
+        self.beats = self.beats.max(self.beats_counted);
+    }
+
+    fn spend(&mut self, dt: f64, beat: &BeatInfo) {
         match self.state {
             ClockState::Idle => self.start_first(),
             ClockState::Ended => return,
@@ -1044,6 +1163,7 @@ impl PlaylistClock {
                 self.lock_bar = None;
                 self.lock_waited = 0.0;
                 self.elapsed = offset.min((self.base_len - 0.001).max(0.0));
+                self.place_beats();
                 self.warmed = false;
                 self.check_warmup();
             }
@@ -1185,6 +1305,8 @@ impl PlaylistClock {
             offset
         };
         self.warmed = false;
+        self.place_beats();
+        self.cue_begun = true;
 
         self.emit(ClockEvent::CueStarted { index, pass });
         if let Some(from) = from

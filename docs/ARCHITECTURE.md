@@ -374,7 +374,8 @@ threads only ever hand values *to* it.
           CueStarted        swap the cue's session into Stack::session (the old
                             one becomes `outgoing`); a warmed scene is grown
                             with resize_keeping, a cold one is resized; control
-                            defaults, then the cue's overrides
+                            defaults, then the cue's overrides, then its
+                            recorded moves matched to the controls (D1300)
           WarmUp            take the next scene from the cache, apply its
                             overrides, render it at half each edge
           TransitionStarted pick the Blend (crossfade, fade-through-black or a

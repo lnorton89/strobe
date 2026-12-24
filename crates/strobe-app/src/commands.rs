@@ -240,6 +240,11 @@ pub enum CommandId {
     TogglePause,
     /// Draw one frame of a paused scene.
     StepFrame,
+    /// Record the operator's control moves into the cue that is playing, or
+    /// stop (needs a playlist, D1300).
+    RecordMoves,
+    /// Forget the control moves recorded into the cue that is playing.
+    ClearMoves,
     /// Black out the output, or bring it back.
     ToggleBlackout,
     /// Black out the output; already black stays black.
@@ -288,7 +293,7 @@ pub enum CommandId {
 
 impl CommandId {
     /// Every command, in the order the help text lists them.
-    pub const ALL: [CommandId; 29] = [
+    pub const ALL: [CommandId; 31] = [
         Self::PrevScene,
         Self::NextScene,
         Self::BackToScene,
@@ -300,6 +305,8 @@ impl CommandId {
         Self::SkipSection,
         Self::TogglePause,
         Self::StepFrame,
+        Self::RecordMoves,
+        Self::ClearMoves,
         Self::ToggleBlackout,
         Self::BlackoutOn,
         Self::BlackoutOff,
@@ -335,6 +342,8 @@ impl CommandId {
             Self::SkipSection => "skip_section",
             Self::TogglePause => "toggle_pause",
             Self::StepFrame => "step_frame",
+            Self::RecordMoves => "record_moves",
+            Self::ClearMoves => "clear_moves",
             Self::ToggleBlackout => "toggle_blackout",
             Self::BlackoutOn => "blackout_on",
             Self::BlackoutOff => "blackout_off",
@@ -388,6 +397,8 @@ impl CommandId {
             | Self::ExtendCue
             | Self::RestartCue
             | Self::SkipSection
+            | Self::RecordMoves
+            | Self::ClearMoves
             | Self::ToggleBlackout
             | Self::BlackoutOn
             | Self::BlackoutOff
@@ -416,6 +427,8 @@ impl CommandId {
             Self::SkipSection => "Skip section",
             Self::TogglePause => "Pause / resume",
             Self::StepFrame => "Step one frame",
+            Self::RecordMoves => "Record control moves",
+            Self::ClearMoves => "Clear recorded moves",
             Self::ToggleBlackout => "Blackout",
             Self::BlackoutOn => "Blackout on",
             Self::BlackoutOff => "Blackout off",
@@ -452,6 +465,8 @@ impl CommandId {
             | Self::SkipSection
             | Self::TogglePause
             | Self::StepFrame
+            | Self::RecordMoves
+            | Self::ClearMoves
             | Self::ToggleBlackout
             | Self::BlackoutOn
             | Self::BlackoutOff
@@ -503,6 +518,8 @@ impl CommandId {
             | Self::BlackoutFadeOff
             | Self::NewSong
             | Self::BackToScene
+            | Self::RecordMoves
+            | Self::ClearMoves
             | Self::TakeStaged
             | Self::EjectStaged
             | Self::StageNext
@@ -539,6 +556,8 @@ impl CommandId {
             | Self::ExtendCue
             | Self::RestartCue
             | Self::SkipSection
+            | Self::RecordMoves
+            | Self::ClearMoves
             | Self::BlackoutOn
             | Self::BlackoutOff
             | Self::BlackoutFadeOn
@@ -571,6 +590,8 @@ impl CommandId {
             | Self::RestartCue
             | Self::TogglePause
             | Self::StepFrame
+            | Self::RecordMoves
+            | Self::ClearMoves
             | Self::ToggleBlackout
             | Self::BlackoutOn
             | Self::BlackoutOff
@@ -967,6 +988,8 @@ mod tests {
                 "back_to_scene",
                 "hold_on",
                 "hold_off",
+                "record_moves",
+                "clear_moves",
                 "blackout_on",
                 "blackout_off",
                 "blackout_fade_on",

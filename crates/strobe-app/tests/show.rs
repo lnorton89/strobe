@@ -3599,3 +3599,258 @@ fn both_scenes_of_a_crossfade_react_and_a_plain_cue_after_them_is_still() -> Res
     }
     Ok(())
 }
+
+/// Moves the live scene's `amount`, as the operator's slider does.
+fn slide(rig: &mut Rig<'_>, value: f32) -> Result<()> {
+    let session = rig
+        .active
+        .as_mut()
+        .ok_or_else(|| anyhow!("nothing is playing"))?;
+    let index = session
+        .controls
+        .find("amount")
+        .ok_or_else(|| anyhow!("no amount control"))?;
+    session.controls.set(index, None, &[value]);
+    Ok(())
+}
+
+/// Moves one of the output's controls.
+fn slide_output(rig: &mut Rig<'_>, name: &str, value: f32) -> Result<()> {
+    let session = rig
+        .active
+        .as_mut()
+        .ok_or_else(|| anyhow!("nothing is playing"))?;
+    let index = session
+        .meta
+        .find(name)
+        .ok_or_else(|| anyhow!("no meta `{name}`"))?;
+    session.meta.set(index, None, &[value]);
+    Ok(())
+}
+
+/// Two scenes with an `amount`, a cue of each: four bars, then ten seconds
+/// after a one-second crossfade.
+fn recordable(tag: &str) -> Result<(TempLibrary, Playlist)> {
+    let library = reacting_library(tag)?;
+    let mut playlist = Playlist::new("moves");
+    playlist.loop_mode = strobe_playlist::LoopMode::Loop;
+    let mut section = Section::new("all");
+    let mut first = cue_of("red", 8.0, TransitionSpec::cut());
+    first.settings.duration = Some(DurationSpec::Bars(4));
+    section.cues.push(first);
+    section
+        .cues
+        .push(cue_of("blue", 10.0, TransitionSpec::crossfade(1.0)));
+    playlist.sections.push(section);
+    Ok((library, playlist))
+}
+
+#[test]
+fn moves_recorded_into_a_cue_are_saved_with_it_and_replayed_in_time() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let (library, playlist) = recordable(&format!("moves-{api:?}"))?;
+        let mut rig = Rig::new(&headless)?;
+        let mut show = Show::new(None, playlist, &library.library, None, None);
+        assert!(!show.start_recording(), "{api:?}: no cue plays yet");
+        rig.load(&mut show)?;
+        let compiles = rig.gl.shader_compiles();
+        for _ in 0..60 {
+            rig.frame(&mut show);
+        }
+        assert!(show.start_recording(), "{api:?}: armed on the first cue");
+        // Up over two seconds, and the brightness down at once.
+        slide_output(&mut rig, "brightness", 0.125)?;
+        for step in 1..=120 {
+            slide(&mut rig, step as f32 / 120.0)?;
+            rig.frame(&mut show);
+        }
+        // The cue ends by itself, and the recording with it.
+        let mut recorded = false;
+        for _ in 0..(8 * 60) {
+            recorded |= show.frame(&mut rig.env(), DT, DT).recorded;
+            if show.clock().current() == Some(1) {
+                break;
+            }
+        }
+        assert!(recorded, "{api:?}: the app hears of an edit to save");
+        assert!(!show.moves().is_recording(), "{api:?}: over with the cue");
+        let text = strobe_playlist::write::to_toml(show.playlist());
+        let saved = strobe_playlist::parse::parse(&text).map_err(|e| anyhow!("{e}\n{text}"))?;
+        assert_eq!(&saved, show.playlist(), "{api:?}: it round trips: {text}");
+        let moves = saved.sections[0].cues[0]
+            .moves
+            .clone()
+            .ok_or_else(|| anyhow!("{api:?}: nothing in the cue: {text}"))?;
+        assert_eq!(
+            moves.base,
+            strobe_playlist::TimeBase::Beats,
+            "{api:?}: a cue in bars, with a steady tempo"
+        );
+        let points = moves.controls.get("amount").map_or(0, |l| l.points.len());
+        assert!(
+            (2..=6).contains(&points),
+            "{api:?}: a sweep is a few points: {text}"
+        );
+
+        // The operator turned the brightness down, so it is down on this cue
+        // as well, until they turn it up.
+        let carried = meta(&rig, "brightness")?;
+        assert!((carried - 0.125).abs() < 1e-3, "{api:?}: {carried}");
+        slide_output(&mut rig, "brightness", 0.5)?;
+        rig.frame(&mut show);
+
+        // The first cue again: its lanes play with nobody at the sliders.
+        show.command(Command::JumpTo(0));
+        rig.frame(&mut show);
+        assert!(amount(&rig)? < 0.01, "{api:?}: from the cue's own value");
+        for _ in 0..120 {
+            rig.frame(&mut show);
+        }
+        let half = amount(&rig)?;
+        assert!((half - 0.5).abs() < 0.05, "{api:?}: half way: {half}");
+        let red = live_centre(&rig)?[0];
+        assert!((115..=140).contains(&red), "{api:?}: on the picture: {red}");
+        let dark = meta(&rig, "brightness")?;
+        assert!((dark - 0.125).abs() < 1e-3, "{api:?}: the output's: {dark}");
+
+        // Hold stops it, and it goes on from there.
+        show.command(Command::Hold);
+        for _ in 0..60 {
+            rig.frame(&mut show);
+        }
+        let held = amount(&rig)?;
+        assert!((held - half).abs() < 0.02, "{api:?}: held: {half} {held}");
+        show.command(Command::Unhold);
+        for _ in 0..90 {
+            rig.frame(&mut show);
+        }
+        assert!(amount(&rig)? > 0.95, "{api:?}: to the top");
+
+        // The next cue fades in with its own controls and the brightness the
+        // operator had, not the last cue's.
+        show.command(Command::Next);
+        rig.frame(&mut show);
+        assert_eq!(show.clock().current(), Some(1), "{api:?}: the next cue");
+        assert!(amount(&rig)? < 0.01, "{api:?}: its own amount");
+        let brightness = meta(&rig, "brightness")?;
+        assert!(
+            (brightness - 0.5).abs() < 1e-3,
+            "{api:?}: the recorded brightness stays with its cue: {brightness}"
+        );
+        assert_eq!(
+            rig.gl.shader_compiles(),
+            compiles,
+            "{api:?}: recording and replaying compile nothing"
+        );
+        show.finish();
+    }
+    Ok(())
+}
+
+#[test]
+fn an_edit_while_recording_keeps_the_recording_and_the_live_scene() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let (library, playlist) = recordable("moves-edit")?;
+    let mut rig = Rig::new(&headless)?;
+    let mut show = Show::new(None, playlist, &library.library, None, None);
+    rig.load(&mut show)?;
+    for _ in 0..60 {
+        rig.frame(&mut show);
+    }
+    show.start_recording();
+    slide(&mut rig, 0.75)?;
+    rig.frame(&mut show);
+    let beats = show.clock().beats();
+    // Another cue is put in front of the live one.
+    let mut edited = show.playlist().clone();
+    edited.sections[0]
+        .cues
+        .insert(0, cue_of("blue", 5.0, TransitionSpec::cut()));
+    show.replace_playlist(edited, &library.library);
+    rig.load(&mut show)?;
+    rig.frame(&mut show);
+    assert_eq!(show.clock().current(), Some(1), "still on the same cue");
+    let went_on = show.clock().beats() - beats;
+    assert!((0.0..0.2).contains(&went_on), "its beats too: {went_on}");
+    assert!(show.take_recorded() || !show.moves().is_recording(), "kept");
+    let cues = &show.playlist().sections[0].cues;
+    assert!(cues[0].moves.is_none(), "not in the cue now first");
+    let lanes = cues[1].moves.as_ref().map(strobe_playlist::CueMoves::lanes);
+    assert_eq!(lanes, Some(1), "in the one it was made on");
+    for _ in 0..30 {
+        rig.frame(&mut show);
+    }
+    let now = amount(&rig)?;
+    assert!(
+        (now - 0.75).abs() < 1e-4,
+        "where the operator left it: {now}"
+    );
+    show.finish();
+    Ok(())
+}
+
+#[test]
+fn a_show_resumed_mid_cue_takes_its_recorded_moves_up_where_they_were() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let (library, mut playlist) = recordable("moves-resume")?;
+    let text = "[[sections]]\nname = \"s\"\ncues = [{ scene = \"red\", moves = { \
+                length = 8, controls = { amount = [[0, 0], [8, 1]] }, \
+                output = { brightness = [[0, 0], [8, 1]] } } }]";
+    let written = strobe_playlist::parse::parse(text).map_err(|e| anyhow!("{e}"))?;
+    playlist.sections[0].cues[0]
+        .moves
+        .clone_from(&written.sections[0].cues[0].moves);
+    let mut rig = Rig::new(&headless)?;
+    let mut show = Show::new(None, playlist, &library.library, None, None);
+    rig.load(&mut show)?;
+    for _ in 0..180 {
+        rig.frame(&mut show);
+    }
+    slide_output(&mut rig, "brightness", 0.875)?;
+    rig.frame(&mut show);
+    let targets = rig
+        .active
+        .as_ref()
+        .map(|session| show.operators_targets(session))
+        .ok_or_else(|| anyhow!("nothing is playing"))?;
+    let (source, playlist, point) = show.reload_spec();
+    show.finish();
+    drop(show);
+    rig.active = None;
+
+    let mut again = Show::new(source, playlist, &library.library, point, None);
+    again.carry_on();
+    rig.load(&mut again)?;
+    rig.frame(&mut again);
+    let first = amount(&rig)?;
+    assert!(
+        (first - 0.377).abs() < 0.02,
+        "three seconds into the sweep on the first frame: {first}"
+    );
+    // As the app does it once the cue is up.
+    let session = rig
+        .active
+        .as_mut()
+        .ok_or_else(|| anyhow!("nothing is playing"))?;
+    session.restore_control_targets(&targets);
+    again.targets_restored(session, &targets);
+    for _ in 0..60 {
+        rig.frame(&mut again);
+    }
+    let on = amount(&rig)?;
+    assert!((on - 0.5).abs() < 0.03, "the sweep goes on: {on}");
+    let brightness = meta(&rig, "brightness")?;
+    assert!(
+        (brightness - 0.875).abs() < 1e-4,
+        "what the operator took stays taken: {brightness}"
+    );
+    again.finish();
+    Ok(())
+}

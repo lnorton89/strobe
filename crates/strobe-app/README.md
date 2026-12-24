@@ -81,7 +81,7 @@ and `scenes/` this way.
 | `cli` | The clap `Cli` (flags below). |
 | `app` | The winit application and the frame loop (`redraw_output` is the frame). |
 | `session` | One scene: load, advance (clock, audio, script, controls), render, prime, restart its clock. |
-| `show` | A playlist being played (D150-D158): `run::Show` (precompile, now in the background where the driver compiles in parallel, D859; clock events, warm-up, transitions), `cache`, `resolve`, `start`, `resume`, `watch`, `view`, `generate`, `beat`, and the authoring side, `edit` (one pure function per change to a cue) and `paste` (a Shadertoy URL or id pasted onto the cue list). |
+| `show` | A playlist being played (D150-D158): `run::Show` (precompile, now in the background where the driver compiles in parallel, D859; clock events, warm-up, transitions), `cache`, `resolve`, `start`, `resume`, `watch`, `view`, `generate`, `beat`, `moves` (control moves recorded into a cue and replayed, D1300), and the authoring side, `edit` (one pure function per change to a cue) and `paste` (a Shadertoy URL or id pasted onto the cue list). |
 | `audio` | `AudioInput`: live capture started on a thread, silence when no input is open, and settings (device, levels and hits, moments, speed, tap tempo). |
 | `camera` | Webcams behind `syn_Media` (D528): the registry the player asks for a camera by name over `strobe-capture`, and listing cameras off the frame thread. |
 | `prerender` | The library's scenes loaded and drawn once at launch and after a rescan, parked lean, compiled in the background (D859), and handed out only while their folder is unchanged (D542). |
@@ -285,6 +285,9 @@ IDs given here; a gap with no ID is by design, with its decision named.
 
 - Reactions are set in this window only; the remotes show the operator's value
   and no movement, and a cue brings reactions through its preset (backlog U-35).
+- A cue's recorded control moves are cleared by control or replaced by recording
+  again; no editor moves a point, and the remotes show no recording (backlog
+  P-32).
 - The control window is Synesthesia's layout (D281-D285) with every pane
   rebuilt on one form grammar after a screenshot review (D464-D484,
   [`UI_REVIEW.md`](../../docs/UI_REVIEW.md)): the Playlist workspace with its

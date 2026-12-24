@@ -19,12 +19,17 @@
 //! (an error banner, or the compile progress)
 //! [ Example: lobby                     [Open...] [Save] [Unload] ]
 //! [   12 cues . 42:10 . loops . anchored 09:00                    ]
-//! [+30 s] [Restart] [Skip section]                  [Generate...]
+//! [+30 s] [Restart] [Skip section] [Record moves]   [Generate...]
+//! ( what is being recorded, and into which cue, while something is )
 //! ( the Generate form, when open )
 //! > 1  aurora-gradient            3:00       NOW
 //!      0:00  crossfade 0:04 . Morning        09:00:00
 //!   2  voronoi-glass              3:00       NEXT
 //! ```
+//!
+//! The card of the selected cue ends with its recorded control moves (D1300):
+//! what they do when they run out, and a row per control with its points,
+//! whether the operator has taken it over, and Clear.
 //!
 //! The pane edits nothing itself: loading, jumping, generating and saving
 //! are [`Action`]s the app carries out, because they touch files, scenes
@@ -50,6 +55,7 @@ use crate::show::{Phase, Show};
 use crate::workspace::Pane;
 use egui::{CornerRadius, Rect, Sense, Ui, Vec2};
 use strobe_playlist::inspect::{self, Field, Selection, Shared, Source};
+use strobe_playlist::{Bank, CueMoves, Lane, MovesEnd, TimeBase};
 
 /// How the card names a shader transition it cannot edit: `Shader: wipe.glsl`.
 fn shader_label(path: &std::path::Path) -> String {
@@ -717,6 +723,9 @@ fn cue_card(
         if single && let Some(note) = show.cue_note(row.index) {
             card.row(Row::new("Note").description(note), |_ui| {});
         }
+        if single {
+            moves_rows(card, show, row, theme, &mut edits);
+        }
         let after = match &picked {
             Some(name) => format!("Adds {name}, the scene selected in the library."),
             None => "Select a scene in the library to add it after this cue.".to_string(),
@@ -1058,6 +1067,24 @@ fn command_row(
                 actions.push(Action::SkipSection);
             }
         });
+        let recording = show.moves().is_recording();
+        ui.add_enabled_ui(playing || recording, |ui| {
+            let (label, tip) = if recording {
+                (
+                    "Stop recording",
+                    "Stop, and keep the moves in the cue. The end of the cue stops it too.",
+                )
+            } else {
+                (
+                    "Record moves",
+                    "Record the controls you move from here to the cue's end, however you move \
+                     them. The cue replays them each time it plays.",
+                )
+            };
+            if widgets::tool_button(ui, theme, Icon::Controls, label, recording, tip).clicked() {
+                actions.push(Action::RecordMoves);
+            }
+        });
         let open = model.playlist.ui.generate_open;
         if widgets::tool_button(
             ui,
@@ -1072,7 +1099,149 @@ fn command_row(
             model.playlist.ui.generate_open = !open;
         }
     });
+    if let Some((section, cue, controls)) = show.moves().recording() {
+        let place = show
+            .rows()
+            .iter()
+            .find(|row| row.section == section && row.cue == cue)
+            .map_or(cue, |row| row.index)
+            + 1;
+        let got = match controls {
+            0 => "move a control".to_string(),
+            1 => "1 control so far".to_string(),
+            more => format!("{more} controls so far"),
+        };
+        ui.horizontal(|ui| {
+            icons::show(ui, Icon::Controls, icons::INLINE, theme::rgb(theme.danger));
+            ui.label(
+                egui::RichText::new(format!("Recording into cue {place}: {got}"))
+                    .small()
+                    .color(theme::rgb(theme.danger)),
+            );
+        });
+    }
     ui.add_space(SPACE_XS);
+}
+
+/// `16 bars`, `6 beats`, or `1:04`: how long a recording is.
+fn moves_length(moves: &CueMoves) -> String {
+    const BAR: f64 = 4.0;
+    match moves.base {
+        TimeBase::Seconds => view::clock(moves.length),
+        TimeBase::Beats if moves.length % BAR == 0.0 => match moves.length / BAR {
+            1.0 => "1 bar".to_string(),
+            bars => format!("{bars} bars"),
+        },
+        TimeBase::Beats => format!("{} beats", moves.length),
+    }
+}
+
+/// `12 points, beats 0 to 28`, `2 presses, 0:04 to 1:10`.
+fn lane_line(lane: &Lane, base: TimeBase) -> String {
+    let count = lane.points.len();
+    let what = match (lane.values, count) {
+        (0, 1) => "press",
+        (0, _) => "presses",
+        (_, 1) => "point",
+        (_, _) => "points",
+    };
+    let from = lane.points.first().map_or(0.0, |point| point.at);
+    let to = lane.points.last().map_or(0.0, |point| point.at);
+    match (base, count) {
+        (TimeBase::Beats, 0 | 1) => format!("{count} {what}, beat {from}"),
+        (TimeBase::Beats, _) => format!("{count} {what}, beats {from} to {to}"),
+        (TimeBase::Seconds, 0 | 1) => format!("{count} {what}, {}", view::clock(from)),
+        (TimeBase::Seconds, _) => format!(
+            "{count} {what}, {} to {}",
+            view::clock(from),
+            view::clock(to)
+        ),
+    }
+}
+
+/// The cue's recorded control moves on its card: what they do at their end,
+/// and a row for each control.
+fn moves_rows(
+    card: &mut form::Group<'_>,
+    show: &Show,
+    row: &CueRow,
+    theme: &Palette,
+    edits: &mut Vec<crate::show::edit::CueEdit>,
+) {
+    use crate::show::edit::CueEdit;
+    let moves = show
+        .clock()
+        .timeline()
+        .cues()
+        .get(row.index)
+        .and_then(|cue| cue.resolved.moves.as_ref());
+    let Some(moves) = moves else {
+        card.row(
+            Row::new("Recorded moves").description(
+                "None. Press Record moves while this cue plays, then move its controls.",
+            ),
+            |_ui| {},
+        );
+        return;
+    };
+    let count = moves.lanes();
+    let line = format!(
+        "{count} control{} over {}. At the end they {}.",
+        if count == 1 { "" } else { "s" },
+        moves_length(moves),
+        match moves.end {
+            MovesEnd::Hold => "stay where they are",
+            MovesEnd::Loop => "start over",
+        }
+    );
+    card.row(Row::new("Recorded moves").description(&line), |ui| {
+        if widgets::button(ui, theme, Some(Icon::Reset), "Clear all")
+            .on_hover_text("Forget every move recorded into this cue")
+            .clicked()
+        {
+            edits.push(CueEdit::ClearMoves);
+        }
+        let segments = [
+            (Icon::Pause, "Hold", "Controls stay at their last point"),
+            (Icon::Refresh, "Loop", "The recording starts over"),
+        ];
+        let active = usize::from(moves.end == MovesEnd::Loop);
+        if let Some(chosen) =
+            widgets::segmented(ui, theme, "cue-moves-end", &segments, active, 100.0)
+            && chosen != active
+        {
+            edits.push(CueEdit::SetMovesEnd(if chosen == 0 {
+                MovesEnd::Hold
+            } else {
+                MovesEnd::Loop
+            }));
+        }
+    });
+    let live = show.phase() == Phase::Ready && show.clock().current() == Some(row.index);
+    for bank in [Bank::Scene, Bank::Output] {
+        for (name, lane) in moves.bank(bank) {
+            let title = match bank {
+                Bank::Scene => name.clone(),
+                Bank::Output => format!("{name} (output)"),
+            };
+            let line = lane_line(lane, moves.base);
+            let mut lane_row = Row::new(&title).description(&line);
+            if live && show.moves().is_taken(bank, name) {
+                lane_row =
+                    lane_row.status(Icon::Controls, "Yours until the cue ends", theme.warning);
+            } else if live {
+                lane_row = lane_row.status(Icon::Play, "Replaying", theme.accent);
+            }
+            card.row(lane_row, |ui| {
+                if widgets::button(ui, theme, None, "Clear")
+                    .on_hover_text("Forget this control's moves")
+                    .clicked()
+                {
+                    edits.push(CueEdit::ClearLane(bank, name.clone()));
+                }
+            });
+        }
+    }
 }
 
 /// The Generate form, in the loaded pane above the cue list.
@@ -1585,10 +1754,16 @@ fn cue_row(
 
     let hover = match failure {
         Some(reason) => format!("{}: {reason}", row.scene),
-        None => format!(
-            "Double-click or press Enter to jump here. {} control override(s).",
-            row.overrides
-        ),
+        None => {
+            format!(
+                "Double-click or press Enter to jump here. {} control override(s).",
+                row.overrides
+            ) + &match row.moves {
+                0 => String::new(),
+                1 => " Replays 1 control's recorded moves.".to_string(),
+                more => format!(" Replays {more} controls' recorded moves."),
+            }
+        }
     };
     let response = response.on_hover_text(hover);
     // Right-click: jump here, or queue it to follow the cue now playing
