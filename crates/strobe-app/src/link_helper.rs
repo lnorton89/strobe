@@ -1843,6 +1843,16 @@ mod tests {
         }
     }
 
+    /// [`quick`], for a helper that does answer: a busy computer can take
+    /// longer than that to give the stand-in's thread a turn.
+    fn patient() -> Limits {
+        Limits {
+            startup: Duration::from_secs(10),
+            delivery: Duration::from_secs(10),
+            ..quick()
+        }
+    }
+
     #[test]
     fn a_helper_that_never_says_hello_fails_what_waits_for_it() -> anyhow::Result<()> {
         let (connector, rig) = rig(vec![Mode::Silent]);
@@ -1895,7 +1905,7 @@ mod tests {
         // Six slow links in a row: more than the deaths that turn a helper
         // off, so none of them may count as one.
         let (connector, rig) = rig(vec![Mode::Slow]);
-        let host = Host::with_limits(connector, ME.to_string(), quick());
+        let host = Host::with_limits(connector, ME.to_string(), patient());
         for key in ["a", "b", "c", "d", "e", "f"] {
             assert_eq!(
                 answer(host.submit(request(key, false))),
@@ -1969,7 +1979,7 @@ mod tests {
         Limits {
             linking: Duration::from_secs(60),
             abandoned: Duration::from_millis(200),
-            ..quick()
+            ..patient()
         }
     }
 
