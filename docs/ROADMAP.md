@@ -45,6 +45,12 @@ which backend proved a claim.
 
 ### In flight
 
+- **One set of LLM clients for the forge and the app (D1284 to D1286,
+  2026-12-24).** The forge's Anthropic, OpenAI and Google clients are now
+  `strobe-llm`, with streamed text to a callback, cancel, typed errors,
+  OpenRouter, Ollama and custom-server presets and model lists. The forge
+  behaves as before. Tested on Linux against loopback mock servers. Left: real
+  servers (I-07, I-17) and the app's chat panel that will use it.
 - **Any control reacts (D1219 to D1224, 2026-12-23).** Right-click a control and
   it moves with a band, an event (beat, downbeat, drop, breakdown, new song) or an LFO, with
   attack, release and amount, round the value the operator set, which nothing

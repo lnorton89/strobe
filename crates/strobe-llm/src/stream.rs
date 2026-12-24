@@ -1,15 +1,15 @@
 // ============================================================================
-// Module:       strobe_forge::stream
+// Module:       strobe_llm::stream
 // Description:  Server-sent events for the three providers' streaming
 //               answers: a reader thread, an idle deadline plus an overall
 //               cap, byte caps on one event and on the whole stream, an SSE
-//               parser that survives any chunking, and a throttled progress
-//               line.
+//               parser that survives any chunking, retries, cancellation and the
+//               updates a turn reports.
 //
-// Dependencies: anyhow, serde_json, ureq; crate::http
+// Dependencies: serde_json, ureq; crate::{author, cancel, error, http}
 // ============================================================================
 
-//! The streaming transport under every [`crate::author::Author`] (D864).
+//! The streaming transport under every [`crate::Author`] (D864, D1285).
 //!
 //! A long answer (a reasoning model writing a whole scene) used to be one
 //! blocking request with one 20-minute timeout, so a stalled connection was
@@ -27,6 +27,9 @@
 //!   between two chunks.
 //! - The accumulators are in each provider's module and are pure: the tests
 //!   drive them with canned streams through a channel, no socket needed.
+//! - A [`CancelToken`] stops a turn wherever it is waiting: for the response
+//!   head, between chunks and between retries. The request's own thread is
+//!   left behind and ends at its next byte or its own timeout.
 //!
 //! A stalled thread is left to end on its own: the request's body timeout is
 //! the same overall cap, so it cannot outlive the cap by more than a read.
@@ -37,7 +40,9 @@
 //! [`IN_FLIGHT`] chunks are queued: a body with no newline in it, or one that
 //! never ends, is refused by size long before the clock would end it.
 
-use anyhow::{Result, anyhow};
+use crate::author::{Update, Usage};
+use crate::cancel::{CancelToken, POLL};
+use crate::error::Error;
 use serde_json::Value;
 use std::io::Read;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -213,57 +218,64 @@ impl SseParser {
 }
 
 /// The error for a stream that outran its overall cap.
-fn over_cap(who: &str, limits: Limits) -> anyhow::Error {
-    anyhow!(
+fn over_cap(who: &str, limits: Limits) -> Error {
+    Error::Truncated(format!(
         "the {who} answer ran past its overall cap of {} s and was abandoned; {MAYBE_BILLED}",
         limits.total.as_secs()
-    )
+    ))
 }
 
 /// The error for a stream that sent more bytes than any answer may.
-fn too_many_bytes(who: &str, what: &str, got: u64, most: u64) -> anyhow::Error {
-    anyhow!(
+fn too_many_bytes(who: &str, what: &str, got: u64, most: u64) -> Error {
+    Error::Other(format!(
         "the {who} stream sent {what} of more than {most} bytes ({got} so far), which no \
          answer is, so it was abandoned; {MAYBE_BILLED}"
-    )
+    ))
 }
 
 /// Reads `rx` until an accumulator says [`Flow::Done`] or the body ends,
-/// giving each event to `on_event`. An idle stall, the overall cap, an event
-/// or a stream past its byte cap, a failed read and a reader that vanished
-/// are errors naming `who`.
+/// giving each event to `on_event`. A cancel, an idle stall, the overall cap,
+/// an event or a stream past its byte cap, a failed read and a reader that
+/// vanished are errors naming `who`.
 pub(crate) fn run(
     rx: &Receiver<Msg>,
     who: &str,
     limits: Limits,
-    mut on_event: impl FnMut(&Event) -> Result<Flow>,
-) -> Result<()> {
+    cancel: &CancelToken,
+    mut on_event: impl FnMut(&Event) -> Result<Flow, Error>,
+) -> Result<(), Error> {
     let started = Instant::now();
+    let mut heard = started;
     let mut parser = SseParser::new(limits.event_bytes);
     let mut received: u64 = 0;
     loop {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let left = limits.total.saturating_sub(started.elapsed());
         if left.is_zero() {
             return Err(over_cap(who, limits));
         }
-        let wait = limits.idle.min(left);
-        let msg = match rx.recv_timeout(wait) {
+        let quiet = limits.idle.saturating_sub(heard.elapsed());
+        let msg = match rx.recv_timeout(quiet.min(left).min(POLL)) {
             Ok(msg) => msg,
             Err(RecvTimeoutError::Timeout) => {
-                return Err(if wait < limits.idle {
-                    over_cap(who, limits)
-                } else {
-                    anyhow!(
+                if heard.elapsed() >= limits.idle {
+                    return Err(Error::Network(format!(
                         "the {who} stream went quiet: nothing for {} s (idle timeout), so the \
                          answer was abandoned; {MAYBE_BILLED}",
                         limits.idle.as_secs_f32()
-                    )
-                });
+                    )));
+                }
+                continue;
             }
             Err(RecvTimeoutError::Disconnected) => {
-                return Err(anyhow!("the {who} stream reader stopped without an end"));
+                return Err(Error::Network(format!(
+                    "the {who} stream reader stopped without an end"
+                )));
             }
         };
+        heard = Instant::now();
         match msg {
             Msg::Data(bytes) => {
                 received = received.saturating_add(bytes.len() as u64);
@@ -274,6 +286,11 @@ pub(crate) fn run(
                     too_many_bytes(who, "one event", held as u64, limits.event_bytes as u64)
                 })?;
                 for event in events {
+                    // One chunk can hold many events; a cancel from the
+                    // caller's update must not let the rest through.
+                    if cancel.is_cancelled() {
+                        return Err(Error::Cancelled);
+                    }
                     if on_event(&event)? == Flow::Done {
                         return Ok(());
                     }
@@ -286,7 +303,9 @@ pub(crate) fn run(
                 return Ok(());
             }
             Msg::Failed(why) => {
-                return Err(anyhow!("the {who} stream broke: {why}; {MAYBE_BILLED}"));
+                return Err(Error::Network(format!(
+                    "the {who} stream broke: {why}; {MAYBE_BILLED}"
+                )));
             }
         }
     }
@@ -357,105 +376,203 @@ fn wait_for(policy: Retry, retry: u32, asked: Option<u64>) -> Duration {
     wait.min(policy.most)
 }
 
-/// Posts `body` to `url` and starts reading the event stream, retrying
-/// as [`RETRY`] says. A non-200 status that is not retried (or the last
-/// try) is read whole and given to `http_error`; the key stays in
-/// `headers`, never in an error.
-pub(crate) fn open(
-    who: &str,
-    url: &str,
-    headers: &[(&str, &str)],
-    body: &Value,
-    http_error: fn(u16, &str) -> anyhow::Error,
-) -> Result<Receiver<Msg>> {
-    open_with(RETRY, who, url, headers, body, http_error)
+/// One turn's line to its caller: the updates it gets, the flag it can raise,
+/// and what the answer was billed.
+pub(crate) struct Sink<'a> {
+    /// The caller's flag.
+    pub(crate) cancel: CancelToken,
+    /// Set by the provider's reader when the stream ends (I-16).
+    pub(crate) usage: Usage,
+    who: &'a str,
+    on_update: &'a mut dyn FnMut(Update<'_>),
 }
 
-/// [`open`] with its retry policy given, so a test need not wait seconds.
-pub(crate) fn open_with(
-    policy: Retry,
-    who: &str,
-    url: &str,
-    headers: &[(&str, &str)],
-    body: &Value,
-    http_error: fn(u16, &str) -> anyhow::Error,
-) -> Result<Receiver<Msg>> {
-    open_within(LIMITS, policy, who, url, headers, body, http_error)
+impl<'a> Sink<'a> {
+    /// A sink for `who`'s answer.
+    pub(crate) fn new(
+        who: &'a str,
+        cancel: &CancelToken,
+        on_update: &'a mut dyn FnMut(Update<'_>),
+    ) -> Self {
+        Self {
+            cancel: cancel.clone(),
+            usage: Usage::default(),
+            who,
+            on_update,
+        }
+    }
+
+    /// Reports an event: the text it added, if any, and that the stream is
+    /// alive with `chars` of answer so far.
+    pub(crate) fn event(&mut self, added: &str, chars: usize) {
+        if !added.is_empty() {
+            (self.on_update)(Update::Text(added));
+        }
+        (self.on_update)(Update::Progress {
+            who: self.who,
+            chars,
+        });
+    }
 }
 
-/// [`open_with`] with its waits given too.
-fn open_within(
+/// A provider's request: who it is to, where, its headers (the key among
+/// them), its body, and how it reads an answer that is not 200.
+pub(crate) struct Request<'a> {
+    pub(crate) url: &'a str,
+    pub(crate) headers: &'a [(&'a str, &'a str)],
+    pub(crate) body: &'a Value,
+    pub(crate) http_error: fn(u16, &str) -> Error,
+}
+
+/// What the request's own thread came back with.
+enum Answer {
+    /// 200: the body, still to be read.
+    Stream(Box<dyn Read + Send>),
+    /// Any other status, its body read whole.
+    Status {
+        status: u16,
+        retry_after: Option<u64>,
+        text: Result<String, String>,
+    },
+}
+
+/// Runs `work` on its own thread and waits for it, or until `cancel`, when
+/// the thread is left to end by its own timeouts.
+pub(crate) fn off_thread<T: Send + 'static>(
+    cancel: &CancelToken,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Error> {
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("llm-request".to_owned())
+        .spawn(move || drop(tx.send(work())))
+        .map_err(|e| Error::Other(format!("could not start the request thread: {e}")))?;
+    loop {
+        match rx.recv_timeout(POLL) {
+            Ok(done) => return Ok(done),
+            Err(RecvTimeoutError::Timeout) if cancel.is_cancelled() => {
+                return Err(Error::Cancelled);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(Error::Other("the request thread stopped".to_owned()));
+            }
+        }
+    }
+}
+
+/// Posts the request and starts reading the event stream, retrying as
+/// [`RETRY`] says. A non-200 status that is not retried (or the last try) is
+/// given to the request's `http_error`; the key stays in the headers, never
+/// in an error.
+pub(crate) fn open(request: &Request<'_>, sink: &mut Sink<'_>) -> Result<Receiver<Msg>, Error> {
+    open_within(LIMITS, RETRY, request, sink)
+}
+
+/// [`open`] with its waits given, so a test need not wait seconds.
+pub(crate) fn open_within(
     limits: Limits,
     policy: Retry,
-    who: &str,
-    url: &str,
-    headers: &[(&str, &str)],
-    body: &Value,
-    http_error: fn(u16, &str) -> anyhow::Error,
-) -> Result<Receiver<Msg>> {
+    request: &Request<'_>,
+    sink: &mut Sink<'_>,
+) -> Result<Receiver<Msg>, Error> {
+    let who = sink.who;
     let agent = crate::http::agent(limits);
+    let body = request.body.to_string();
     let mut retry = 0;
-    let response = loop {
-        let mut request = agent
-            .post(url)
+    let reader = loop {
+        let mut post = agent
+            .post(request.url)
             .header("content-type", "application/json")
             .header("accept", "text/event-stream");
-        for (name, value) in headers {
-            request = request.header(*name, *value);
+        for (name, value) in request.headers {
+            post = post.header(*name, *value);
         }
-        let (why, asked) = match request.send(body.to_string()) {
-            Ok(mut response) => {
+        let payload = body.clone();
+        let sent = off_thread(&sink.cancel, move || {
+            post.send(payload).map(|mut response| {
                 let status = response.status().as_u16();
                 if status == 200 {
-                    break response;
+                    return Answer::Stream(Box::new(response.into_body().into_reader()));
                 }
-                let asked = response
+                let retry_after = response
                     .headers()
                     .get("retry-after")
                     .and_then(|value| value.to_str().ok())
                     .and_then(|value| value.trim().parse::<u64>().ok());
-                let text = response.body_mut().read_to_string().map_err(|e| {
-                    anyhow!(
+                let text = response
+                    .body_mut()
+                    .read_to_string()
+                    .map_err(|e| e.to_string());
+                Answer::Status {
+                    status,
+                    retry_after,
+                    text,
+                }
+            })
+        })?;
+        let (why, asked) = match sent {
+            Ok(Answer::Stream(reader)) => break reader,
+            Ok(Answer::Status {
+                status,
+                retry_after,
+                text,
+            }) => {
+                let text = text.map_err(|e| {
+                    Error::Network(format!(
                         "the {who} API answered {status}, and reading its error body failed: {e}"
-                    )
+                    ))
                 })?;
                 if !turned_away(status) || retry >= policy.retries {
-                    let error = http_error(status, &text);
+                    let error = (request.http_error)(status, &text);
                     return Err(if status == 500 || status == 502 {
-                        anyhow!("{error:#}; {MAYBE_BILLED}")
+                        error.with_note(MAYBE_BILLED)
                     } else {
                         error
                     });
                 }
-                (format!("answered {status}"), asked)
+                (format!("answered {status}"), retry_after)
             }
             Err(error) => {
                 if !never_sent(&error) {
-                    return Err(anyhow!(
+                    return Err(Error::Network(format!(
                         "no answer from the {who} API: {error}; {MAYBE_BILLED}"
-                    ));
+                    )));
                 }
                 if retry >= policy.retries {
-                    return Err(anyhow!("could not reach the {who} API: {error}"));
+                    return Err(Error::Network(format!(
+                        "could not reach the {who} API: {error}"
+                    )));
                 }
                 (format!("could not be reached ({error})"), None)
             }
         };
         let wait = wait_for(policy, retry, asked);
         retry += 1;
-        eprintln!(
-            "  {who}: {why}; trying again in {} s (retry {retry} of {})",
-            wait.as_secs_f32(),
-            policy.retries
-        );
-        std::thread::sleep(wait);
+        (sink.on_update)(Update::Retry {
+            who,
+            why: &why,
+            wait,
+            retry,
+            of: policy.retries,
+        });
+        if !sink.cancel.sleep(wait) {
+            return Err(Error::Cancelled);
+        }
     };
-    let mut reader = response.into_body().into_reader();
+    read_into_channel(who, reader)
+}
+
+/// Starts the thread that reads the body and forwards it.
+fn read_into_channel(who: &str, mut reader: Box<dyn Read + Send>) -> Result<Receiver<Msg>, Error> {
     // Bounded, so a body that arrives faster than it is read waits in the
     // socket and not in memory.
     let (tx, rx) = mpsc::sync_channel(IN_FLIGHT);
     std::thread::Builder::new()
-        .name("forge-stream".to_owned())
+        .name("llm-stream".to_owned())
         .spawn(move || {
             let mut buf = [0u8; 8192];
             loop {
@@ -470,76 +587,53 @@ fn open_within(
                 }
             }
         })
-        .map_err(|e| anyhow!("could not start the {who} stream reader: {e}"))?;
+        .map_err(|e| Error::Other(format!("could not start the {who} stream reader: {e}")))?;
     Ok(rx)
 }
 
-/// Prints how much has arrived, at most every few seconds, so a long answer
-/// shows life on the terminal (stderr, beside the loop's other notes).
-pub(crate) struct Progress {
-    /// What the answer was billed, set by the provider's reader when the
-    /// stream ends (I-16).
-    pub(crate) usage: crate::author::Usage,
-    who: String,
-    started: Instant,
-    last: Option<Instant>,
-}
-
-impl Progress {
-    /// A meter for `who`'s answer, started now.
-    pub(crate) fn new(who: &str) -> Self {
-        Self {
-            usage: crate::author::Usage::default(),
-            who: who.to_owned(),
-            started: Instant::now(),
-            last: None,
-        }
-    }
-
-    /// Notes that `chars` of answer text have arrived.
-    pub(crate) fn update(&mut self, chars: usize) {
-        const EVERY: Duration = Duration::from_secs(5);
-        let now = Instant::now();
-        if self
-            .last
-            .is_some_and(|last| now.duration_since(last) < EVERY)
-        {
-            return;
-        }
-        self.last = Some(now);
-        eprintln!(
-            "  {}: writing... {chars} chars so far ({} s)",
-            self.who,
-            self.started.elapsed().as_secs()
-        );
-    }
-}
-
 /// A provider's mid-stream `error` object as one sentence.
-pub(crate) fn stream_error(who: &str, value: &Value, kind: &str, message: &str) -> anyhow::Error {
+pub(crate) fn stream_error(who: &str, value: &Value, kind: &str, message: &str) -> Error {
     let kind = value
         .pointer(kind)
         .and_then(Value::as_str)
         .unwrap_or("error");
     let message = value
         .pointer(message)
+        .or_else(|| value.get("error"))
         .and_then(Value::as_str)
         .unwrap_or("no message");
-    anyhow!(
+    let text = format!(
         "the {who} stream failed part-way through the answer ({}): {}",
         crate::http::bounded(kind),
         crate::http::bounded(message)
-    )
+    );
+    match kind {
+        "rate_limit_error" | "overloaded_error" | "RESOURCE_EXHAUSTED" => Error::RateLimited(text),
+        "authentication_error" | "permission_error" | "UNAUTHENTICATED" | "PERMISSION_DENIED" => {
+            Error::Auth(text)
+        }
+        _ => Error::Other(text),
+    }
 }
 
 /// Parses an event's data as JSON, or says which event was malformed.
-pub(crate) fn json_data(who: &str, event: &Event) -> Result<Value> {
+pub(crate) fn json_data(who: &str, event: &Event) -> Result<Value, Error> {
     serde_json::from_str(&event.data).map_err(|e| {
-        anyhow!(
+        Error::Other(format!(
             "the {who} stream sent an event that is not JSON ({e}): {}",
             crate::http::bounded(&event.data)
-        )
+        ))
     })
+}
+
+/// Test helper: runs `read` with a sink that ignores its updates, and
+/// returns what it made and what the sink was billed.
+#[cfg(test)]
+pub(crate) fn quietly<T>(read: impl FnOnce(&mut Sink<'_>) -> T) -> (T, Usage) {
+    let mut ignore = |_: Update<'_>| {};
+    let mut sink = Sink::new("Test", &CancelToken::new(), &mut ignore);
+    let made = read(&mut sink);
+    (made, sink.usage)
 }
 
 /// Test helper: a channel holding `body` cut into `size`-byte chunks, with
@@ -562,11 +656,52 @@ pub(crate) fn canned(body: &str, size: usize, eof: bool) -> (mpsc::Sender<Msg>, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyhow::ensure;
+    use anyhow::{Result, anyhow, ensure};
     use std::io::Write;
     use std::net::{Shutdown, TcpListener};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// [`run`] with nobody cancelling.
+    fn run(
+        rx: &Receiver<Msg>,
+        who: &str,
+        limits: Limits,
+        on_event: impl FnMut(&Event) -> Result<Flow, Error>,
+    ) -> Result<(), Error> {
+        super::run(rx, who, limits, &CancelToken::new(), on_event)
+    }
+
+    fn open_within(
+        limits: Limits,
+        policy: Retry,
+        url: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<Receiver<Msg>, Error> {
+        let body = serde_json::json!({});
+        let request = Request {
+            url,
+            headers,
+            body: &body,
+            http_error: no_mapping,
+        };
+        let cancel = CancelToken::new();
+        let mut ignore = |_: Update<'_>| {};
+        super::open_within(
+            limits,
+            policy,
+            &request,
+            &mut Sink::new("Test", &cancel, &mut ignore),
+        )
+    }
+
+    fn open(url: &str, headers: &[(&str, &str)]) -> Result<Receiver<Msg>, Error> {
+        open_within(LIMITS, RETRY, url, headers)
+    }
+
+    fn open_with(policy: Retry, url: &str) -> Result<Receiver<Msg>, Error> {
+        open_within(LIMITS, policy, url, &[])
+    }
 
     fn collect(body: &str, size: usize) -> Result<Vec<Event>> {
         let (_tx, rx) = canned(body, size, true);
@@ -758,8 +893,8 @@ mod tests {
         Ok(url)
     }
 
-    fn no_mapping(status: u16, text: &str) -> anyhow::Error {
-        anyhow!("mapped {status}: {text}")
+    fn no_mapping(status: u16, text: &str) -> Error {
+        Error::Other(format!("mapped {status}: {text}"))
     }
 
     #[test]
@@ -769,13 +904,7 @@ mod tests {
             vec!["data: on", "e\n\nda", "ta: two\n\n"],
             Duration::ZERO,
         )?;
-        let rx = open(
-            "Test",
-            &url,
-            &[("x-key", "not-a-real-key")],
-            &serde_json::json!({}),
-            no_mapping,
-        )?;
+        let rx = open(&url, &[("x-key", "not-a-real-key")])?;
         let mut got = Vec::new();
         run(&rx, "Test", LIMITS, |event| {
             got.push(event.data.clone());
@@ -788,7 +917,7 @@ mod tests {
     #[test]
     fn open_maps_a_non_200_answer_through_the_providers_error() -> Result<()> {
         let url = serve("400 Bad Request", vec!["no such model"], Duration::ZERO)?;
-        let got = open("Test", &url, &[], &serde_json::json!({}), no_mapping);
+        let got = open(&url, &[]);
         ensure!(
             got.as_ref()
                 .err()
@@ -802,7 +931,7 @@ mod tests {
     #[test]
     fn a_loopback_server_that_goes_quiet_hits_the_idle_deadline() -> Result<()> {
         let url = serve("200 OK", vec!["data: one\n\n"], Duration::from_secs(3))?;
-        let rx = open("Test", &url, &[], &serde_json::json!({}), no_mapping)?;
+        let rx = open(&url, &[])?;
         let limits = Limits {
             idle: Duration::from_millis(300),
             total: Duration::from_secs(30),
@@ -864,7 +993,7 @@ mod tests {
     #[test]
     fn a_line_that_never_ends_is_refused_by_its_size_not_by_the_clock() -> Result<()> {
         let (url, _) = serve_without_end(b"data: no newline, ever ")?;
-        let rx = open("Test", &url, &[], &serde_json::json!({}), no_mapping)?;
+        let rx = open(&url, &[])?;
         let started = Instant::now();
         let got = run(&rx, "Test", PATIENT, |_| Ok(Flow::Continue));
         let error = got.err().map(|e| e.to_string()).unwrap_or_default();
@@ -884,7 +1013,7 @@ mod tests {
     fn a_stream_that_never_ends_is_refused_by_its_size_not_by_the_clock() -> Result<()> {
         // Whole events and keep-alives, so no single event is ever large.
         let (url, _) = serve_without_end(b": ping\n\ndata: {}\n\n")?;
-        let rx = open("Test", &url, &[], &serde_json::json!({}), no_mapping)?;
+        let rx = open(&url, &[])?;
         let started = Instant::now();
         let mut events = 0_u64;
         let got = run(&rx, "Test", PATIENT, |_| {
@@ -936,7 +1065,7 @@ mod tests {
     fn a_body_nobody_reads_waits_in_the_socket_not_in_memory() -> Result<()> {
         let (url, written) = serve_without_end(b": ping\n\n")?;
         // The receiver is held and never read.
-        let _rx = open("Test", &url, &[], &serde_json::json!({}), no_mapping)?;
+        let _rx = open(&url, &[])?;
         std::thread::sleep(Duration::from_millis(1_500));
         let sent = written.load(Ordering::SeqCst);
         ensure!(
@@ -1004,7 +1133,7 @@ mod tests {
             ),
             ("200 OK", "data: one\n\n"),
         ])?;
-        let rx = open_with(QUICK, "Test", &url, &[], &serde_json::json!({}), no_mapping)?;
+        let rx = open_with(QUICK, &url)?;
         let mut got = Vec::new();
         run(&rx, "Test", LIMITS, |event| {
             got.push(event.data.clone());
@@ -1070,15 +1199,7 @@ mod tests {
         };
         for (what, then) in cases {
             let (url, count) = count_requests(then)?;
-            let got = open_within(
-                limits,
-                QUICK,
-                "Test",
-                &url,
-                &[],
-                &serde_json::json!({}),
-                no_mapping,
-            );
+            let got = open_within(limits, QUICK, &url, &[]);
             let error = got.err().map(|e| e.to_string()).unwrap_or_default();
             // Any second try would have come by now.
             std::thread::sleep(Duration::from_millis(200));
@@ -1094,7 +1215,7 @@ mod tests {
         // A port nobody listens on: refused, so nothing was sent.
         let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
         let url = format!("http://127.0.0.1:{port}/v1/stream");
-        let got = open_with(QUICK, "Test", &url, &[], &serde_json::json!({}), no_mapping);
+        let got = open_with(QUICK, &url);
         let error = got.err().map(|e| e.to_string()).unwrap_or_default();
         ensure!(
             error.contains("could not reach") && !error.contains(MAYBE_BILLED),
@@ -1149,14 +1270,7 @@ mod tests {
             drop(socket.shutdown(Shutdown::Write));
             while matches!(socket.read(&mut buf), Ok(n) if n > 0) {}
         });
-        let got = open_with(
-            QUICK,
-            "Test",
-            &url,
-            &[("x-api-key", "not-a-real-key")],
-            &serde_json::json!({}),
-            no_mapping,
-        );
+        let got = open_within(LIMITS, QUICK, &url, &[("x-api-key", "not-a-real-key")]);
         let followed = seen_rx.recv_timeout(Duration::from_millis(500)).ok();
         ensure!(
             followed.is_none(),
@@ -1176,7 +1290,7 @@ mod tests {
     fn retries_stop_after_three_and_name_the_last_answer() -> Result<()> {
         let busy = ("503 Service Unavailable", "busy");
         let url = serve_in_order(vec![busy, busy, busy, busy])?;
-        let got = open_with(QUICK, "Test", &url, &[], &serde_json::json!({}), no_mapping);
+        let got = open_with(QUICK, &url);
         ensure!(
             got.as_ref()
                 .err()
@@ -1192,7 +1306,7 @@ mod tests {
         // One answer only: a second try would find nobody listening and
         // say so, not "mapped 401".
         let url = serve_in_order(vec![("401 Unauthorized", "bad key")])?;
-        let got = open_with(QUICK, "Test", &url, &[], &serde_json::json!({}), no_mapping);
+        let got = open_with(QUICK, &url);
         ensure!(
             got.as_ref()
                 .err()
@@ -1200,6 +1314,56 @@ mod tests {
             "{:?}",
             got.as_ref().err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_cancel_during_a_retry_wait_ends_it_at_once() -> Result<()> {
+        let (url, _) = count_requests(|socket| {
+            drop(socket.write_all(
+                b"HTTP/1.1 503 Busy\r\ncontent-length: 4\r\nconnection: close\r\n\r\nbusy",
+            ));
+            drop(socket.shutdown(Shutdown::Write));
+        })?;
+        let slow = Retry {
+            retries: 3,
+            base: Duration::from_secs(60),
+            most: Duration::from_secs(60),
+        };
+        let body = serde_json::json!({});
+        let request = Request {
+            url: &url,
+            headers: &[],
+            body: &body,
+            http_error: no_mapping,
+        };
+        let cancel = CancelToken::new();
+        let stop = cancel.clone();
+        let mut retries = Vec::new();
+        let mut note = |update: Update<'_>| {
+            if let Update::Retry { retry, of, .. } = update {
+                retries.push((retry, of));
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(100));
+                    stop.cancel();
+                });
+            }
+        };
+        let started = Instant::now();
+        let got = super::open_within(
+            LIMITS,
+            slow,
+            &request,
+            &mut Sink::new("Test", &cancel, &mut note),
+        );
+        ensure!(
+            matches!(got, Err(Error::Cancelled)),
+            "cancelled: {:?}",
+            got.err()
+        );
+        ensure!(retries == [(1, 3)], "one retry was announced: {retries:?}");
+        ensure!(started.elapsed() < Duration::from_secs(10), "no long wait");
         Ok(())
     }
 

@@ -1,20 +1,19 @@
 // ============================================================================
-// Module:       strobe_forge::http
-// Description:  What the three providers share around the stream: the
-//               HTTP client, error bodies as one sentence, bounded text.
+// Module:       strobe_llm::http
+// Description:  What the providers share around the stream: the HTTP client,
+//               error bodies as one sentence, bounded text.
 //
-// Dependencies: anyhow, serde_json, ureq
+// Dependencies: serde_json, ureq; crate::{error, stream}
 // ============================================================================
 
-//! The shared pieces under every [`crate::author::Author`] (D600, D864).
+//! The shared pieces under every client (D600, D864).
 //!
 //! A provider builds its request as a [`serde_json::Value`] and reads the
 //! streamed answer with a pure accumulator, so the wire format is tested
-//! without a network ([`crate::stream`] moves the bytes). Nothing here sees a
-//! URL with a key in it (every provider sends its key as a header) and an
-//! error names the provider, not the request.
+//! without a network ([`crate::stream`] moves the bytes). Every provider sends
+//! its key as a header, and an error names the provider, not the request.
 
-use anyhow::{Result, anyhow};
+use crate::error::Error;
 use serde_json::Value;
 
 /// A client that treats a 4xx or 5xx answer as an answer (the provider's
@@ -35,45 +34,62 @@ pub(crate) fn agent(limits: crate::stream::Limits) -> ureq::Agent {
         .timeout_connect(Some(std::time::Duration::from_secs(30)))
         .timeout_recv_response(Some(limits.idle))
         .timeout_recv_body(Some(limits.total))
-        .user_agent(concat!("strobe-forge/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("strobe-llm/", env!("CARGO_PKG_VERSION")))
         .build();
     ureq::Agent::new_with_config(config)
 }
 
 /// The error for a non-200 answer: the provider's own error body as one
 /// sentence, or what came back instead of JSON.
-pub(crate) fn error_from_body(status: u16, text: &str, kind: &str, message: &str) -> anyhow::Error {
+pub(crate) fn error_from_body(status: u16, text: &str, kind: &str, message: &str) -> Error {
     match parse_json(status, text) {
         Ok(value) => api_error(status, &value, kind, message),
         Err(error) => error,
     }
 }
 
+/// The variant an HTTP status means.
+fn by_status(status: u16, text: String) -> Error {
+    match status {
+        401 | 403 => Error::Auth(text),
+        429 | 529 => Error::RateLimited(text),
+        _ => Error::Other(text),
+    }
+}
+
 /// Parses a response body, or says what came back instead of JSON.
-pub(crate) fn parse_json(status: u16, text: &str) -> Result<Value> {
+pub(crate) fn parse_json(status: u16, text: &str) -> Result<Value, Error> {
     serde_json::from_str(text).map_err(|e| {
-        anyhow!(
-            "the API answered {status} with something that is not JSON ({e}): {}",
-            bounded(text.trim())
+        by_status(
+            status,
+            format!(
+                "the API answered {status} with something that is not JSON ({e}): {}",
+                bounded(text.trim())
+            ),
         )
     })
 }
 
 /// A provider's error body as one sentence: the strings at the two JSON
-/// pointers, with fallbacks when the body does not have them.
-pub(crate) fn api_error(status: u16, value: &Value, kind: &str, message: &str) -> anyhow::Error {
+/// pointers, with fallbacks when the body does not have them. Some
+/// compatible servers send `error` as a bare string.
+pub(crate) fn api_error(status: u16, value: &Value, kind: &str, message: &str) -> Error {
     let kind = value
         .pointer(kind)
         .and_then(Value::as_str)
         .unwrap_or("error");
     let message = value
         .pointer(message)
+        .or_else(|| value.get("error"))
         .and_then(Value::as_str)
         .unwrap_or("no message");
-    anyhow!(
-        "the API refused the request ({status} {}): {}",
-        bounded(kind),
-        bounded(message)
+    by_status(
+        status,
+        format!(
+            "the API refused the request ({status} {}): {}",
+            bounded(kind),
+            bounded(message)
+        ),
     )
 }
 
@@ -110,6 +126,25 @@ mod tests {
             "/error/message",
         );
         ensure!(short.to_string().ends_with("bad key"), "{short}");
+        ensure!(matches!(short, Error::Auth(_)), "401 is auth: {short:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_status_names_the_kind_of_failure_and_a_string_error_is_read() -> Result<()> {
+        let body = json!({ "error": "model not found" });
+        let got = api_error(404, &body, "/error/type", "/error/message");
+        ensure!(
+            matches!(got, Error::Other(_)) && got.to_string().ends_with("model not found"),
+            "{got:?}"
+        );
+        for (status, limited) in [(429, true), (529, true), (503, false)] {
+            let got = api_error(status, &body, "/t", "/m");
+            ensure!(
+                matches!(got, Error::RateLimited(_)) == limited,
+                "{status}: {got:?}"
+            );
+        }
         Ok(())
     }
 

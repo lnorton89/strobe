@@ -1,20 +1,27 @@
 // ============================================================================
-// Module:       strobe_forge::openai
-// Description:  OpenAI's Chat Completions API as an `Author`: the key from
-//               the environment, the skill as the system message, the
-//               picture as a data URL.
+// Module:       strobe_llm::openai
+// Description:  OpenAI's Chat Completions API as an `Author`, and the
+//               servers that speak it: OpenRouter, Ollama and custom ones.
 //
-// Dependencies: anyhow, serde_json; crate::{author, http}
+// Dependencies: serde_json; crate::{author, cancel, error, http, key,
+//               provider, stream}
 // ============================================================================
 
-//! GPT through `POST /v1/chat/completions` (D600).
+//! GPT through `POST /v1/chat/completions` (D600), and the same request to
+//! any compatible server (D1286).
 //!
-//! - **Key**: `OPENAI_API_KEY`, read once, sent only as the `Authorization`
-//!   header, never logged, never written, never in an error (BYOK). Unset
-//!   refuses before anything runs.
-//! - **Request**: the model, the skill as the `system` message, every turn so
-//!   far, and `max_completion_tokens`. A picture is an `image_url` part
+//! - **Key**: the caller's, sent only as the `Authorization` header, never
+//!   logged, never written, never in an error (BYOK). Ollama and a custom
+//!   server may have none, and then no header is sent.
+//! - **Request**: the model, the system prompt as the `system` message, every
+//!   turn so far, and a token budget. A picture is an `image_url` part
 //!   holding a `data:` URL, so nothing is uploaded or hosted.
+//! - **Fields each server takes** ([`Flavour`]): OpenAI and OpenRouter the
+//!   budget as `max_completion_tokens`, Ollama and custom servers as
+//!   `max_tokens`, which every version of them reads. OpenAI and Ollama are
+//!   asked for usage with `stream_options`; OpenRouter always sends it and
+//!   ignores the field, and a custom server is not sent a field it may
+//!   refuse, so its usage may read zero.
 //! - **History is append-only**: the reply's text is replayed as the
 //!   assistant's turn.
 //! - **Reply**: streamed (`"stream": true`, D864): the `delta.content` pieces
@@ -23,44 +30,100 @@
 //!   that ends with neither `[DONE]` nor a `finish_reason` is an error
 //!   naming it.
 //!
-//! **Not run against the real API** (backlog I-07): the shapes follow
-//! OpenAI's documentation and are unit-tested with canned streams only.
+//! **Not run against the real API** (backlog I-07, I-17): the shapes follow
+//! each service's documentation and are tested with canned and loopback
+//! streams only.
 
-use crate::author::{Author, Part, Usage};
+use crate::author::{Author, Part, Update, Usage};
+use crate::cancel::CancelToken;
+use crate::error::Error;
 use crate::http;
-use crate::stream::{self, Event, Flow, Progress};
-use anyhow::{Result, anyhow};
+use crate::key::ApiKey;
+use crate::provider::{self, Provider};
+use crate::stream::{self, Event, Flow, Sink};
 use serde_json::{Value, json};
 use std::sync::mpsc::Receiver;
 
-/// The endpoint.
-const URL: &str = "https://api.openai.com/v1/chat/completions";
-/// The variable the key is read from.
-const KEY_VAR: &str = "OPENAI_API_KEY";
+/// The endpoint, after the base URL.
+const PATH: &str = "/chat/completions";
 /// Room for reasoning and a whole scene.
 const MAX_TOKENS: u32 = 32_000;
 
-/// A conversation with one OpenAI model.
-pub(crate) struct OpenAi {
-    key: String,
+/// What differs between the servers that speak Chat Completions.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Flavour {
+    /// Who answers, for messages.
+    who: &'static str,
+    /// The name of the answer's token budget.
+    budget: &'static str,
+    /// Whether usage is asked for with `stream_options`.
+    usage_option: bool,
+}
+
+/// OpenAI itself: newer models take only `max_completion_tokens`.
+const OPENAI: Flavour = Flavour {
+    who: "OpenAI",
+    budget: "max_completion_tokens",
+    usage_option: true,
+};
+
+/// How `provider` is spoken to. Anthropic and Google have their own clients,
+/// so they are the strictest choice here should one reach it.
+const fn flavour(provider: Provider) -> Flavour {
+    match provider {
+        Provider::OpenAi => OPENAI,
+        Provider::OpenRouter => Flavour {
+            who: "OpenRouter",
+            budget: "max_completion_tokens",
+            usage_option: false,
+        },
+        Provider::Ollama => Flavour {
+            who: "Ollama",
+            budget: "max_tokens",
+            usage_option: true,
+        },
+        Provider::Custom | Provider::Anthropic | Provider::Google => Flavour {
+            who: "custom server",
+            budget: "max_tokens",
+            usage_option: false,
+        },
+    }
+}
+
+/// A conversation with one model of an OpenAI-compatible server.
+pub struct OpenAi {
+    flavour: Flavour,
+    key: Option<ApiKey>,
     model: String,
+    url: String,
     messages: Vec<Value>,
     usage: Usage,
 }
 
 impl OpenAi {
-    /// For `model`, with the key from `OPENAI_API_KEY`.
-    pub(crate) fn from_env(model: &str) -> Result<Self> {
-        let key = std::env::var(KEY_VAR).unwrap_or_default();
-        if key.trim().is_empty() {
-            return Err(anyhow!(
-                "{KEY_VAR} is not set: `make` sends the picture to OpenAI with your own key \
-                 (bring your own key); set it in the environment and run again"
-            ));
+    /// For `model` at `provider` (`OpenAi`, `OpenRouter`, `Ollama` or
+    /// `Custom`), at `base_url` or the provider's own.
+    pub fn new(
+        provider: Provider,
+        key: Option<ApiKey>,
+        model: &str,
+        base_url: Option<&str>,
+    ) -> Result<Self, Error> {
+        if matches!(provider, Provider::Anthropic | Provider::Google) {
+            return Err(Error::Other(format!(
+                "{} does not speak Chat Completions",
+                provider.label()
+            )));
         }
+        if key.is_none() && provider.needs_key() {
+            return Err(provider::no_key(provider));
+        }
+        let base = provider::base_url(provider, base_url)?;
         Ok(Self {
-            key: key.trim().to_owned(),
-            model: model.to_owned(),
+            flavour: flavour(provider),
+            key,
+            model: provider::model_name(model)?.to_owned(),
+            url: format!("{base}{PATH}"),
             messages: Vec::new(),
             usage: Usage::default(),
         })
@@ -68,7 +131,7 @@ impl OpenAi {
 }
 
 /// One turn's parts as Chat Completions content parts.
-pub(crate) fn content(turn: &[Part]) -> Vec<Value> {
+fn content(turn: &[Part]) -> Vec<Value> {
     turn.iter()
         .map(|part| match part {
             Part::Text(text) => json!({ "type": "text", "text": text }),
@@ -81,80 +144,110 @@ pub(crate) fn content(turn: &[Part]) -> Vec<Value> {
 }
 
 /// The request body.
-pub(crate) fn body(model: &str, messages: &[Value]) -> Value {
-    json!({
+fn body(flavour: Flavour, model: &str, messages: &[Value]) -> Value {
+    let mut body = json!({
         "model": model,
-        "max_completion_tokens": MAX_TOKENS,
         "messages": messages,
         "stream": true,
-        "stream_options": { "include_usage": true },
-    })
+    });
+    if let Some(object) = body.as_object_mut() {
+        object.insert(flavour.budget.to_owned(), json!(MAX_TOKENS));
+        if flavour.usage_option {
+            object.insert(
+                "stream_options".to_owned(),
+                json!({ "include_usage": true }),
+            );
+        }
+    }
+    body
 }
 
 /// Judges a whole answer, built by hand from a stream: the reply's text, or
 /// an error saying why there is no usable answer.
-pub(crate) fn read_answer(text: &str, refusal: &str, finish: Option<&str>) -> Result<String> {
+fn read_answer(
+    flavour: Flavour,
+    text: &str,
+    refusal: &str,
+    finish: Option<&str>,
+) -> Result<String, Error> {
     if !refusal.is_empty() {
-        return Err(anyhow!(
+        return Err(Error::Refused(format!(
             "the model declined (refusal): {}",
             http::bounded(refusal)
-        ));
+        )));
     }
     match finish {
         Some("length") => {
-            return Err(anyhow!(
-                "the answer was cut off at max_completion_tokens ({MAX_TOKENS})"
-            ));
+            return Err(Error::Truncated(format!(
+                "the answer was cut off at {} ({MAX_TOKENS})",
+                flavour.budget
+            )));
         }
         Some("content_filter") => {
-            return Err(anyhow!(
-                "the answer was withheld by OpenAI's content filter"
-            ));
+            return Err(Error::Refused(format!(
+                "the answer was withheld by {}'s content filter",
+                flavour.who
+            )));
         }
         Some("stop") | None => {}
         Some(other) => {
-            return Err(anyhow!(
+            return Err(Error::Other(format!(
                 "the model stopped for a reason this client does not accept (finish_reason {other})"
-            ));
+            )));
         }
     }
     if text.trim().is_empty() {
         // Kept, the empty turn would be replayed as the assistant's answer.
-        return Err(anyhow!(
+        return Err(Error::Other(format!(
             "the model answered with no text (finish_reason {})",
             finish.unwrap_or("unstated")
-        ));
+        )));
     }
     Ok(text.to_owned())
 }
 
 /// A non-200 answer as one sentence.
-fn http_error(status: u16, text: &str) -> anyhow::Error {
+fn http_error(status: u16, text: &str) -> Error {
     http::error_from_body(status, text, "/error/type", "/error/message")
 }
 
 /// An answer being assembled from `chat.completion.chunk` events.
-#[derive(Default)]
 struct Assembly {
+    flavour: Flavour,
     text: String,
     refusal: String,
     finish: Option<String>,
     done: bool,
     chars: usize,
+    /// Answer text the last event added.
+    fresh: String,
     usage: Usage,
 }
 
 impl Assembly {
+    fn new(flavour: Flavour) -> Self {
+        Self {
+            flavour,
+            text: String::new(),
+            refusal: String::new(),
+            finish: None,
+            done: false,
+            chars: 0,
+            fresh: String::new(),
+            usage: Usage::default(),
+        }
+    }
+
     /// Takes one event: a chunk, an error, or the `[DONE]` sentinel.
-    fn event(&mut self, event: &Event) -> Result<Flow> {
+    fn event(&mut self, event: &Event) -> Result<Flow, Error> {
         if event.data.trim() == "[DONE]" {
             self.done = true;
             return Ok(Flow::Done);
         }
-        let value = stream::json_data("OpenAI", event)?;
+        let value = stream::json_data(self.flavour.who, event)?;
         if value.get("error").is_some_and(|error| !error.is_null()) {
             return Err(stream::stream_error(
-                "OpenAI",
+                self.flavour.who,
                 &value,
                 "/error/type",
                 "/error/message",
@@ -174,6 +267,7 @@ impl Assembly {
         if let Some(piece) = choice.pointer("/delta/content").and_then(Value::as_str) {
             self.chars += piece.chars().count();
             self.text.push_str(piece);
+            self.fresh.push_str(piece);
         }
         if let Some(piece) = choice.pointer("/delta/refusal").and_then(Value::as_str) {
             self.refusal.push_str(piece);
@@ -185,40 +279,47 @@ impl Assembly {
     }
 
     /// The stream is over: the text, or why it is not usable.
-    fn finish(self) -> Result<String> {
+    fn finish(self) -> Result<String, Error> {
         // `[DONE]` is the end marker; a server that closes right after the
         // chunk with a `finish_reason` has also said it was whole.
         if !self.done && self.finish.is_none() {
-            return Err(anyhow!(
-                "the OpenAI stream ended before its finish_reason, so the answer is cut short \
+            return Err(Error::Truncated(format!(
+                "the {} stream ended before its finish_reason, so the answer is cut short \
                  ({} chars of text had arrived)",
-                self.chars
-            ));
+                self.flavour.who, self.chars
+            )));
         }
-        read_answer(&self.text, &self.refusal, self.finish.as_deref())
+        read_answer(
+            self.flavour,
+            &self.text,
+            &self.refusal,
+            self.finish.as_deref(),
+        )
     }
 }
 
 /// Reads a whole stream: the reply's text.
-pub(crate) fn read_stream(
+fn read_stream(
+    flavour: Flavour,
     rx: &Receiver<stream::Msg>,
     limits: stream::Limits,
-    progress: &mut Progress,
-) -> Result<String> {
-    let mut assembly = Assembly::default();
-    let ran = stream::run(rx, "OpenAI", limits, |event| {
+    sink: &mut Sink<'_>,
+) -> Result<String, Error> {
+    let mut assembly = Assembly::new(flavour);
+    let cancel = sink.cancel.clone();
+    let ran = stream::run(rx, flavour.who, limits, &cancel, |event| {
         let flow = assembly.event(event)?;
-        progress.update(assembly.chars);
+        sink.event(&std::mem::take(&mut assembly.fresh), assembly.chars);
         Ok(flow)
     });
-    progress.usage = assembly.usage;
+    sink.usage = assembly.usage;
     ran?;
     assembly.finish()
 }
 
 impl Author for OpenAi {
     fn describe(&self) -> String {
-        format!("OpenAI {}", self.model)
+        format!("{} {}", self.flavour.who, self.model)
     }
 
     fn usage(&self) -> Usage {
@@ -229,21 +330,34 @@ impl Author for OpenAi {
         self.messages = vec![json!({ "role": "system", "content": system })];
     }
 
-    fn send(&mut self, turn: Vec<Part>) -> Result<String> {
+    fn send(
+        &mut self,
+        turn: Vec<Part>,
+        cancel: &CancelToken,
+        on_update: &mut dyn FnMut(Update<'_>),
+    ) -> Result<String, Error> {
         self.messages
             .push(json!({ "role": "user", "content": content(&turn) }));
-        let body = body(&self.model, &self.messages);
-        let bearer = format!("Bearer {}", self.key);
-        let mut progress = Progress::new("OpenAI");
-        let outcome = stream::open(
-            "OpenAI",
-            URL,
-            &[("authorization", bearer.as_str())],
-            &body,
+        let body = body(self.flavour, &self.model, &self.messages);
+        let bearer = self
+            .key
+            .as_ref()
+            .map(|key| format!("Bearer {}", key.expose()));
+        let headers: Vec<(&str, &str)> = bearer
+            .iter()
+            .map(|bearer| ("authorization", bearer.as_str()))
+            .collect();
+        let request = stream::Request {
+            url: &self.url,
+            headers: &headers,
+            body: &body,
             http_error,
-        )
-        .and_then(|rx| read_stream(&rx, stream::LIMITS, &mut progress));
-        self.usage = self.usage.plus(progress.usage);
+        };
+        let flavour = self.flavour;
+        let mut sink = Sink::new(flavour.who, cancel, on_update);
+        let outcome = stream::open(&request, &mut sink)
+            .and_then(|rx| read_stream(flavour, &rx, stream::LIMITS, &mut sink));
+        self.usage = self.usage.plus(sink.usage);
         match outcome {
             Ok(text) => {
                 self.messages
@@ -254,7 +368,7 @@ impl Author for OpenAi {
                 // The turn got no answer: take it back, so a retry does not
                 // send two user turns in a row.
                 self.messages.pop();
-                Err(error)
+                Err(error.redacted(self.key.as_ref()))
             }
         }
     }
@@ -263,7 +377,7 @@ impl Author for OpenAi {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyhow::ensure;
+    use anyhow::{Result, ensure};
 
     #[test]
     fn the_picture_is_a_data_url_and_the_system_prompt_leads() -> Result<()> {
@@ -278,7 +392,7 @@ mod tests {
             json!({ "role": "system", "content": "the skill" }),
             json!({ "role": "user", "content": content(&turn) }),
         ];
-        let body = body("gpt-5", &messages);
+        let body = body(OPENAI, "gpt-5", &messages);
         ensure!(
             body["messages"][0]["role"] == "system",
             "system first: {body}"
@@ -294,6 +408,32 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn each_server_is_sent_only_the_fields_it_takes() -> Result<()> {
+        for (provider, budget, usage) in [
+            (Provider::OpenAi, "max_completion_tokens", true),
+            (Provider::OpenRouter, "max_completion_tokens", false),
+            (Provider::Ollama, "max_tokens", true),
+            (Provider::Custom, "max_tokens", false),
+        ] {
+            let body = body(flavour(provider), "m", &[]);
+            let other = if budget == "max_tokens" {
+                "max_completion_tokens"
+            } else {
+                "max_tokens"
+            };
+            ensure!(
+                body[budget] == MAX_TOKENS && body.get(other).is_none(),
+                "{provider:?}: {body}"
+            );
+            ensure!(
+                body.get("stream_options").is_some() == usage,
+                "{provider:?}: {body}"
+            );
+        }
+        Ok(())
+    }
+
     fn chunk(delta: &str, finish: &str) -> String {
         format!(
             "data: {{\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{{\"index\":0,\"delta\":{delta},\"finish_reason\":{finish}}}]}}\n\n"
@@ -302,7 +442,7 @@ mod tests {
 
     fn read(body: &str, size: usize) -> Result<String> {
         let (_tx, rx) = stream::canned(body, size, true);
-        read_stream(&rx, stream::LIMITS, &mut Progress::new("Test"))
+        Ok(stream::quietly(|sink| read_stream(OPENAI, &rx, stream::LIMITS, sink)).0?)
     }
 
     fn normal() -> String {
@@ -412,7 +552,7 @@ mod tests {
             total: std::time::Duration::from_secs(30),
             ..stream::LIMITS
         };
-        let got = read_stream(&rx, limits, &mut Progress::new("Test"));
+        let got = stream::quietly(|sink| read_stream(OPENAI, &rx, limits, sink)).0;
         ensure!(
             got.as_ref()
                 .err()
@@ -439,7 +579,7 @@ mod tests {
 
     #[test]
     fn the_request_asks_for_a_stream() -> Result<()> {
-        let body = body("gpt-5", &[]);
+        let body = body(OPENAI, "gpt-5", &[]);
         ensure!(body["stream"] == true, "stream: {body}");
         Ok(())
     }
@@ -464,16 +604,16 @@ mod tests {
         ) + "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":900,\"completion_tokens\":40}}\n\n"
             + "data: [DONE]\n\n";
         let (_tx, rx) = stream::canned(&body, 50, true);
-        let mut progress = Progress::new("Test");
-        read_stream(&rx, stream::LIMITS, &mut progress)?;
+        let (read, usage) = stream::quietly(|sink| read_stream(OPENAI, &rx, stream::LIMITS, sink));
+        read?;
         ensure!(
-            progress.usage
+            usage
                 == Usage {
                     input: 900,
                     output: 40
                 },
             "{:?}",
-            progress.usage
+            usage
         );
         Ok(())
     }

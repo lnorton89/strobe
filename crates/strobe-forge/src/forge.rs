@@ -27,7 +27,7 @@
 //! is tested with a fake one, and the author is one so it is tested with
 //! canned replies: no GL and no network in those tests.
 
-use crate::author::{Author, Part, Usage};
+use crate::author::{self, Author, CancelToken, Part, Usage};
 use crate::prompt::{self, Skill};
 use crate::reply::{self, Candidate};
 use anyhow::{Context as _, Result, bail};
@@ -174,7 +174,7 @@ fn attempt(
             ));
             break;
         }
-        let answer = author.send(turn)?;
+        let answer = author.send(turn, &CancelToken::new(), &mut author::printer())?;
         let candidate = match reply::parse(&answer) {
             Ok(candidate) => candidate,
             Err(problem) => {
@@ -434,6 +434,7 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::author::Update;
     use crate::fixture;
     use anyhow::{anyhow, ensure};
     use std::collections::VecDeque;
@@ -495,12 +496,17 @@ mod tests {
         fn usage(&self) -> Usage {
             self.billed
         }
-        fn send(&mut self, turn: Vec<Part>) -> Result<String> {
+        fn send(
+            &mut self,
+            turn: Vec<Part>,
+            _cancel: &CancelToken,
+            _on_update: &mut dyn FnMut(Update<'_>),
+        ) -> Result<String, strobe_llm::Error> {
             self.turns.push(turn);
             self.billed = self.billed.plus(self.bill);
             self.replies
                 .pop_front()
-                .ok_or_else(|| anyhow!("the fake ran out of replies"))
+                .ok_or_else(|| strobe_llm::Error::Other("the fake ran out of replies".to_owned()))
         }
     }
 

@@ -12,25 +12,25 @@ name = "strobe-forge"
 path = "src/main.rs"
 
 [features]
-# The HTTP client for `make` (ureq + rustls). Like strobe-shadertoy's `net`,
-# it is the only part that needs a C compiler (aws-lc-rs, D867), so the Windows
-# cross-check from Linux builds this crate without it; `check` and the loop
-# itself are plain Rust either way.
+# The provider clients for `make` (strobe-llm's `net`: ureq + rustls). Like
+# strobe-shadertoy's `net`, it is the only part that needs a C compiler
+# (aws-lc-rs, D867), so the Windows cross-check from Linux builds this crate
+# without it; `check` and the loop itself are plain Rust either way.
 default = ["llm"]
-llm = ["dep:ureq"]
+llm = ["strobe-llm/net"]
 
 [dependencies]
 strobe-scene.workspace = true
 strobe-gfx = { workspace = true, features = ["native"] }
 strobe-autocontrol.workspace = true
 strobe-diag.workspace = true
+strobe-llm.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
-ureq = { workspace = true, optional = true }
 
 [lints]
 workspace = true

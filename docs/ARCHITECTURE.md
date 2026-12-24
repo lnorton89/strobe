@@ -38,6 +38,7 @@ A Cargo workspace of twenty crates. The rules that matter:
 | [`strobe-projector`](../crates/strobe-projector/README.md) | Projector power for the show PC: PJLink with a Panasonic NTCONTROL fallback, never a command mid-transition, a token-protected web page for a phone, Settings > Projectors in the app, and `pj` as the CLI and headless service. |
 | [`strobe-capture`](../crates/strobe-capture/README.md) | Webcams behind `syn_Media` (Windows, Media Foundation): listing, a capture thread with a watchdog and reconnect by name, and conversion to RGBA. Never touches GL. |
 | [`strobe-output`](../crates/strobe-output/README.md) | Sharing the finished picture with other programs by Spout and NDI, and receiving their senders for `syn_Media`. |
+| [`strobe-llm`](../crates/strobe-llm/README.md) | Streaming clients for LLM providers (Anthropic, Google, OpenAI and compatible servers) with cancellation and typed errors, shared by the forge and the app (D1284). |
 | [`strobe-forge`](../crates/strobe-forge/README.md) | The scene forge (D562): `check` renders a scene and judges it against its reference photo, gates and controls; `make` runs the scene-from-image loop with a model. |
 | [`strobe-web`](../crates/strobe-web/README.md) | The website's `/play` sandbox engine: the scene player on a browser's WebGL2 canvas and the audio DSP, compiled to wasm. |
 | [`strobe-bench`](../crates/strobe-bench/README.md) | Renders every scene in `scenes/`, times it, and writes frames, a contact sheet and `results.md`. |
@@ -108,6 +109,7 @@ crates/
 ├── strobe-audio        FFT, bands, onsets, BPM → the syn_* values; cpal capture thread
 ├── strobe-script       QuickJS host for the Synesthesia JavaScript API
 ├── strobe-bench        Benchmark + visual regression frames (headless or hidden-window context)
+├── strobe-llm          LLM provider clients: streaming turns, cancel, typed errors, model lists (D1284)
 ├── strobe-forge        Scene forge: checks a scene (frames, sheet, gates, timing, controls) and runs the picture-to-scene LLM loop, streaming each provider's answer (D562, D864)
 ├── strobe-conventions  The house rules as tests (headers, unsafe boundary, GL owners, driver queries, crate layers, toolchain pin, docs links, README gaps)
 ├── strobe-diag         Logger, session context, panic hook, native crash capture
@@ -147,14 +149,14 @@ flowchart TD
     script & audio & io & gfx --> scene
     scene --> ssf
     bench[strobe-bench] --> gfx & scene & diag
-    forge[strobe-forge] --> gfx & scene & autocontrol & diag
+    forge[strobe-forge] --> gfx & scene & autocontrol & diag & llm[strobe-llm]
     web[strobe-web] --> gfx & audio & scene & autocontrol
 ```
 
 Arrows point at what a crate depends on; this is `cargo metadata`'s
 workspace graph. `strobe-playlist`, `strobe-net`, `strobe-capture`,
-`strobe-output` and
-`strobe-diag` depend on no Strobe crate, and `strobe-remote` only on
+`strobe-output`,
+`strobe-llm` and `strobe-diag` depend on no Strobe crate, and `strobe-remote` only on
 `strobe-net`; `strobe-io` brings in `midir` and `rosc`, and
 `strobe-remote` `serde`, `serde_json`, `sha1`, `sha2`, `hmac` and `getrandom`. The app runs
 `strobe-autocontrol` in a worker process (D202); the browser build runs it on
