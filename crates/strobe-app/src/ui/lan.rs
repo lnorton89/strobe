@@ -54,6 +54,12 @@ pub const REVOKE_ALL: &str = "Revoke all";
 pub const HOST: &str = "Connect by address";
 /// The venue-mode switch.
 pub const USE_TRUST: &str = "Use a trust file (venue mode)";
+/// The label of the trust file's path.
+pub const TRUST_FILE: &str = "Trust file";
+/// The label of the address the listener takes.
+pub const ADDRESS: &str = "Address";
+/// The label of the port the listener takes.
+pub const PORT: &str = "Port";
 
 /// The width of the address and path fields.
 const FIELD: f32 = 220.0;
@@ -72,7 +78,7 @@ pub fn show(ui: &mut Ui, theme: &Palette, panel: &mut LanPanel<'_>, actions: &mu
         let url = view.url.as_deref().unwrap_or_default();
         let description = if !view.running {
             "Lets phones and other Strobes on this network run the show. You approve each one. \
-             Plain HTTP: use it only on a network you trust."
+             Plain HTTP: use it only on a network you trust. Off again each time Strobe starts."
                 .to_string()
         } else if view.advertising {
             format!(
@@ -533,7 +539,7 @@ pub fn control(
         );
         if panel.controller.use_trust {
             group.wide_row(
-                Row::new("Trust file").description(
+                Row::new(TRUST_FILE).description(
                     "The host must have been started with the same file (strobe --remote \
                      --allow-desktop-control --remote-trust FILE). Only the file's path is \
                      remembered, never its contents.",
@@ -546,7 +552,7 @@ pub fn control(
                     form::field(
                         ui,
                         theme,
-                        "Trust file",
+                        TRUST_FILE,
                         &mut panel.controller.trust_path,
                         "Trust file, e.g. C:\\Users\\you\\venue.trust",
                         width,
@@ -562,7 +568,7 @@ pub fn control(
 pub fn network(ui: &mut Ui, theme: &Palette, panel: &mut LanPanel<'_>) {
     let running = panel.view.running;
     form::group(ui, theme, "Network", |group| {
-        let mut row = Row::new("Address").enabled(!running).description(
+        let mut row = Row::new(ADDRESS).enabled(!running).description(
             "An IP address of this computer. Empty uses its LAN address; 0.0.0.0 listens on \
              every interface. A public address is refused.",
         );
@@ -573,10 +579,10 @@ pub fn network(ui: &mut Ui, theme: &Palette, panel: &mut LanPanel<'_>) {
             );
         }
         group.row(row, |ui| {
-            form::field(ui, theme, "Address", panel.address, "LAN address", FIELD);
+            form::field(ui, theme, ADDRESS, panel.address, "LAN address", FIELD);
         });
-        group.row(Row::new("Port").enabled(!running), |ui| {
-            form::field(ui, theme, "Port", panel.port, "47812", FIELD);
+        group.row(Row::new(PORT).enabled(!running), |ui| {
+            form::field(ui, theme, PORT, panel.port, "47812", FIELD);
         });
     });
 }

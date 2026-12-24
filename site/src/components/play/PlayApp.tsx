@@ -719,6 +719,7 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
         }
         live.current = opened;
         made.setSampleRate(opened.sampleRate);
+        made.setMicrophone(mode === "mic");
         made.setAudioSource("live");
       } else {
         made.setAudioSource(mode);

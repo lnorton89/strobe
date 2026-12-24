@@ -63,8 +63,8 @@ impl GlArg {
 /// Where audio comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum AudioArg {
-    /// Capture from an input device; fall back to synthetic audio when
-    /// there is none.
+    /// Capture from an input device. With none, nothing reacts until one
+    /// opens (D1227).
     Auto,
     /// Always synthetic audio: a fixed 120 BPM pattern, reproducible.
     Synthetic,
@@ -116,9 +116,10 @@ pub struct Cli {
     /// GL backend.
     #[arg(long, value_enum, default_value_t = GlArg::Auto)]
     pub gl: GlArg,
-    /// Render resolution as a fraction of the output window, 0.25 to 1.0.
-    #[arg(long, default_value_t = 1.0)]
-    pub render_scale: f32,
+    /// Render resolution as a fraction of the output window, 0.25 to 1.0,
+    /// for this run instead of the saved one.
+    #[arg(long, value_name = "SCALE")]
+    pub render_scale: Option<f32>,
     /// Render `--frames` frames, write `<PATH>-control.png` and
     /// `<PATH>-output.png`, and exit.
     #[arg(long, value_name = "PATH")]
@@ -126,8 +127,8 @@ pub struct Cli {
     /// Frames to render before the screenshot.
     #[arg(long, default_value_t = 60, requires = "screenshot")]
     pub frames: u32,
-    /// Start with adaptive resolution off, so the render scale stays where
-    /// `--render-scale` (or the slider) puts it.
+    /// Start with adaptive resolution off for this run, so the render scale
+    /// stays where `--render-scale` (or the slider) puts it.
     #[arg(long)]
     pub no_adaptive: bool,
     /// Audio source. `synthetic` makes frames reproducible, which is what
@@ -208,16 +209,18 @@ pub struct Cli {
     )]
     pub vr_lift: Option<f32>,
     /// Put the output fullscreen at launch: on `--output-monitor` if given,
-    /// else on the monitor the output window opens on. For a venue
-    /// autostart, where nobody is there to press F11.
+    /// else on the monitor chosen in Settings (D1261), else on the one the
+    /// output window opens on. For a venue autostart, where nobody is there
+    /// to press F11.
     #[arg(long)]
     pub fullscreen: bool,
     /// Show the output at launch on this monitor, numbered from 1 as the
-    /// monitor picker numbers them.
+    /// monitor picker numbers them, for this run instead of the saved one.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub output_monitor: Option<u32>,
     /// Accept shaders from the "Send to Strobe" browser userscript on
-    /// 127.0.0.1 (off by default; the Import panel can switch it on too).
+    /// 127.0.0.1 for this run (off by default; the Import panel's switch
+    /// turns it on for good).
     #[arg(long)]
     pub listen: bool,
     /// The port the listener uses (127.0.0.1 only).
@@ -383,13 +386,14 @@ pub struct Cli {
     #[arg(long)]
     pub remote: bool,
     /// The address the LAN remote listens on, for this run. Without it,
-    /// this computer's LAN address. A public address is refused; `0.0.0.0`
+    /// the one typed in Settings, else this computer's LAN address. A public address is refused; `0.0.0.0`
     /// (every interface) is allowed with a warning.
     #[arg(long, value_name = "IP")]
     pub remote_bind: Option<std::net::IpAddr>,
-    /// The port the LAN remote listens on.
-    #[arg(long, value_name = "PORT", default_value_t = strobe_remote::server::DEFAULT_PORT)]
-    pub remote_port: u16,
+    /// The port the LAN remote listens on, for this run (47812 unless one
+    /// was typed in Settings).
+    #[arg(long, value_name = "PORT")]
+    pub remote_port: Option<u16>,
     /// The public name of your own HTTPS reverse proxy on this computer,
     /// such as `strobe.example.com` or `strobe.example.com:8443` (D258).
     /// The remote then also answers that name, from this computer only,
@@ -881,7 +885,7 @@ mod tests {
         let cli = Cli::try_parse_from(["strobe"])?;
         assert!(!cli.remote, "no socket by default");
         assert_eq!(cli.remote_bind, None, "the LAN address unless named");
-        assert_eq!(cli.remote_port, 47812, "the default port");
+        assert_eq!(cli.remote_port, None, "the saved or the default port");
         let cli = Cli::try_parse_from([
             "strobe",
             "--remote",
@@ -896,7 +900,7 @@ mod tests {
             Some("192.168.1.20"),
             "address"
         );
-        assert_eq!(cli.remote_port, 50000, "port");
+        assert_eq!(cli.remote_port, Some(50000), "port");
         let proxied = Cli::try_parse_from(["strobe", "--remote-proxy", "Strobe.Example.com:8443"])?;
         assert_eq!(
             proxied.remote_proxy.as_deref(),

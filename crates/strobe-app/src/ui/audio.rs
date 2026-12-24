@@ -1,7 +1,7 @@
 // ============================================================================
 // Module:       strobe_app::ui::audio
 // Description:  Settings' Audio page: the active source, the input device
-//               picker, reactivity and speed, and tap tempo.
+//               picker, levels and hits, moments, speed and tap tempo.
 //
 // Dependencies: egui; strobe-audio (device types); super::{form, model,
 //               widgets}; crate::audio
@@ -12,9 +12,9 @@
 //! It shows what the title bar's audio readout also shows (the active
 //! source), because on stage the first question about a dead-looking show is
 //! "is it hearing anything?". Missing audio is a state, not an error: the
-//! visuals keep running on the fixed synthetic track, and this section says
-//! so in the input row's status and note, and offers the two things that
-//! fix it: the rescan button and choosing a device.
+//! picture stands still to it (never on a made-up beat, D1227), and this
+//! section says so in the input row's status and note, and offers the two
+//! things that fix it: the rescan button and choosing a device.
 //!
 //! The widgets only edit the model's values and push actions; the app owns
 //! the settings, so they survive a scene change.
@@ -28,6 +28,7 @@ use crate::icon::Icon;
 use crate::palette::Palette;
 use strobe_audio::TempoReading;
 use strobe_audio::capture::{ChannelPick, DeviceChoice, DeviceInfo, DeviceKind};
+use strobe_audio::response::{Response, RoomNoise, Sensitivity};
 
 /// The widest the device picker gets, in points.
 const PICKER_WIDTH: f32 = 240.0;
@@ -49,6 +50,33 @@ pub const TEMPO_SOURCE: &str = "Tempo source";
 /// The tempo reading row's title (P-25).
 pub const TEMPO_READING: &str = "Tempo reading";
 
+/// The room-noise row's title (D1227).
+pub const ROOM: &str = "Room noise";
+/// The band rows: title and what each band holds, bass first.
+const BANDS: [(&str, &str); 4] = [
+    ("Bass", "Kick drums and bass lines, 20 to 150 Hz."),
+    (
+        "Mid",
+        "Voices, snares and most instruments, 150 Hz to 2 kHz.",
+    ),
+    ("Mid-high", "The bite of snares and synths, 2 to 6 kHz."),
+    ("High", "Hats and cymbals, 6 to 16 kHz."),
+];
+/// The first band row's title, for Settings' search.
+pub const BASS: &str = BANDS[0].0;
+/// The rise row's title.
+pub const RISE: &str = "Level rise";
+/// The fall row's title.
+pub const FALL: &str = "Level fall";
+/// The hit-fade row's title.
+pub const HIT_FADE: &str = "Hit fade";
+/// The contrast row's title (D1228).
+pub const CONTRAST: &str = "Quiet parts stay quiet";
+/// The drop-sensitivity row's title.
+pub const DROPS: &str = "Drops and breakdowns";
+/// The new-song row's title.
+pub const SONGS: &str = "New songs";
+
 /// How many channels the picker offers: eight covers the interfaces a
 /// laptop show meets.
 const CHANNEL_CHOICES: u8 = 8;
@@ -66,8 +94,10 @@ pub fn show(
         actions.push(Action::RefreshAudioDevices);
     }
     form::group(ui, theme, "Input", |group| {
-        let (icon, word, colour) = if audio.live {
-            (Icon::Check, "Listening", theme.success)
+        let (icon, word, colour) = if audio.live && audio.playing {
+            (Icon::Check, "Hearing music", theme.success)
+        } else if audio.live {
+            (Icon::Info, "Listening, no music", theme.text_muted)
         } else if audio.can_capture {
             (Icon::Warning, "No input", theme.warning)
         } else {
@@ -78,8 +108,23 @@ pub fn show(
             .description(audio.source);
         if audio.can_capture && !audio.live {
             row = row.note(
-                "The visuals keep running on the built-in 120 BPM track until audio arrives.",
+                "Nothing in the picture reacts until an input opens.",
                 theme.warning,
+            );
+        }
+        // The default input is a microphone on most computers, and music
+        // played on the same computer does not reach it.
+        let own_sound = audio.live
+            && !audio.playing
+            && !loopback_chosen(audio)
+            && audio
+                .devices
+                .iter()
+                .any(|device| device.kind == DeviceKind::Loopback);
+        if own_sound {
+            row = row.note(
+                "Playing music on this computer? Choose \u{201c}What this computer plays\u{201d}.",
+                theme.text,
             );
         }
         group.row(row, |ui| {
@@ -234,7 +279,11 @@ pub fn show(
                 }
             },
         );
-        let tempo = format!("{:.1} BPM", audio.bpm);
+        let tempo = if audio.bpm > 0.0 {
+            format!("{:.1} BPM", audio.bpm)
+        } else {
+            "No tempo yet".to_string()
+        };
         group.row(
             Row::new(TEMPO)
                 .status(Icon::Audio, &tempo, theme.text_muted)
@@ -249,6 +298,119 @@ pub fn show(
                     .inner;
                 if tap.clicked() {
                     actions.push(Action::TapTempo);
+                }
+            },
+        );
+    });
+    levels(ui, theme, audio, actions);
+    moments(ui, theme, audio, actions);
+}
+
+/// The group that shapes levels and hits (D1230).
+fn levels(
+    ui: &mut egui::Ui,
+    theme: &Palette,
+    audio: &mut AudioPanel<'_>,
+    actions: &mut Vec<Action>,
+) {
+    let before = *audio.response;
+    let plain = Response::default();
+    let response = &mut *audio.response;
+    form::group(ui, theme, "Levels and hits", |group| {
+        group.row(
+            Row::new(ROOM).description(
+                "What a microphone hears when no music plays: hiss, and people talking \
+                 across the room. Ignored, only loud sound or a steady beat counts as \
+                 music. Ignore more is for a noisy crowd; React to it is for music with no beat.",
+            ),
+            |ui| {
+                let options = RoomNoise::ALL.map(|room| (room, room.label()));
+                let width = ui.available_width().min(PICKER_WIDTH);
+                widgets::select(ui, "room-noise", ROOM, &mut response.room, &options, width);
+            },
+        );
+        for ((name, about), gain) in BANDS.into_iter().zip(&mut response.bands) {
+            group.row(Row::new(name).description(about), |ui| {
+                form::slider(ui, theme, name, gain, Response::GAIN, 1.0, ("", 2));
+            });
+        }
+        for (name, about, value, range, default) in [
+            (
+                RISE,
+                "How long a level takes to come up. Longer is smoother and later.",
+                &mut response.rise,
+                Response::RISE,
+                plain.rise,
+            ),
+            (
+                FALL,
+                "How long a level takes to come down after a beat.",
+                &mut response.fall,
+                Response::FALL,
+                plain.fall,
+            ),
+            (
+                HIT_FADE,
+                "How long a flash on a hit lasts.",
+                &mut response.hit_fade,
+                Response::HIT_FADE,
+                plain.hit_fade,
+            ),
+        ] {
+            group.row(Row::new(name).description(about), |ui| {
+                form::slider(ui, theme, name, value, range, default, (" s", 2));
+            });
+        }
+        group.row(
+            Row::new(CONTRAST).description(
+                "How much calmer a breakdown looks than the drop after it. At 0 every part \
+                 of a song is brought up to the same level.",
+            ),
+            |ui| {
+                form::slider(
+                    ui,
+                    theme,
+                    CONTRAST,
+                    &mut response.contrast,
+                    0.0..=1.0,
+                    plain.contrast,
+                    ("", 2),
+                );
+            },
+        );
+    });
+    if *response != before {
+        actions.push(Action::SetAudioResponse(*response));
+    }
+}
+
+/// The group that says how readily a moment in the music is called.
+fn moments(ui: &mut egui::Ui, theme: &Palette, audio: &AudioPanel<'_>, actions: &mut Vec<Action>) {
+    let options = Sensitivity::ALL.map(|level| (level, level.label()));
+    form::group(ui, theme, "Moments in the music", |group| {
+        group.row(
+            Row::new(DROPS).description(
+                "A breakdown is the bass falling away, a drop is its return. Controls and \
+                 playlist cues can react to both.",
+            ),
+            |ui| {
+                let mut chosen = audio.drops;
+                let width = ui.available_width().min(PICKER_WIDTH);
+                if widgets::select(ui, "drops", DROPS, &mut chosen, &options, width).changed() {
+                    actions.push(Action::SetDropSensitivity(chosen));
+                }
+            },
+        );
+        group.row(
+            Row::new(SONGS).description(
+                "A new song is a gap in the sound or a new tempo. Only big ones listens for \
+                 gaps alone. A mix that keeps one tempo with no gap is not heard.",
+            ),
+            |ui| {
+                let mut chosen = audio.songs;
+                let width = ui.available_width().min(PICKER_WIDTH);
+                if widgets::select(ui, "songs", SONGS, &mut chosen, &options, width).changed() {
+                    actions.push(Action::SetSongSensitivity(chosen));
                 }
             },
         );
@@ -287,7 +449,7 @@ fn input_choices(audio: &AudioPanel<'_>) -> Vec<(DeviceChoice, String)> {
     {
         entries.push((
             DeviceChoice::DefaultLoopback,
-            "Default output (loopback)".to_string(),
+            "What this computer plays".to_string(),
         ));
     }
     for device in audio.devices {
@@ -303,11 +465,23 @@ fn input_choices(audio: &AudioPanel<'_>) -> Vec<(DeviceChoice, String)> {
     entries
 }
 
+/// Whether the chosen device is one of the computer's own outputs.
+fn loopback_chosen(audio: &AudioPanel<'_>) -> bool {
+    match audio.choice {
+        DeviceChoice::DefaultInput => false,
+        DeviceChoice::DefaultLoopback => true,
+        DeviceChoice::ById(id) => audio
+            .devices
+            .iter()
+            .any(|device| device.id == *id && device.kind == DeviceKind::Loopback),
+    }
+}
+
 /// The picker's closed text: what is chosen, by name where known.
 fn choice_label(choice: &DeviceChoice, devices: &[DeviceInfo]) -> String {
     match choice {
         DeviceChoice::DefaultInput => "Default input".to_string(),
-        DeviceChoice::DefaultLoopback => "Default output (loopback)".to_string(),
+        DeviceChoice::DefaultLoopback => "What this computer plays".to_string(),
         DeviceChoice::ById(id) => devices
             .iter()
             .find(|device| device.id == *id)

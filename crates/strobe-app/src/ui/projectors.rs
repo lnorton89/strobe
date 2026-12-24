@@ -45,6 +45,8 @@ pub const WEB: &str = "Web page";
 pub const ADD: &str = "Add a projector";
 /// Where the page listens.
 pub const LISTEN: &str = "Listen on";
+/// The row that saves the Connections form.
+pub const SAVE: &str = "Save";
 /// The page's password (D516).
 pub const PASSWORD: &str = "Page password";
 /// The row that switches every projector.
@@ -383,7 +385,7 @@ fn connections(
         } else {
             path
         };
-        group.row(Row::new("Save").enabled(dirty).description(saved), |ui| {
+        group.row(Row::new(SAVE).enabled(dirty).description(saved), |ui| {
             ui.add_enabled_ui(dirty, |ui| {
                 if widgets::primary_button(ui, theme, "Save").clicked() {
                     actions.push(Action::SaveProjectors);

@@ -301,15 +301,28 @@ Scenes react to sound through the default **recording** device.
 
 - **Settings > Audio** chooses the device, and the choice is kept for the
   next start. A chosen device that is not plugged in is waited for; pick
-  another, or the default, to stop waiting. If none can be opened, Strobe
-  uses a built-in 120 BPM pattern so scenes still move, and the title bar
-  says *Synthetic audio*.
+  another, or the default, to stop waiting. With no input
+  open, scenes keep playing and nothing reacts; the title bar says
+  *No audio input*. It says *Listening, no music* when an input is open and
+  hears only the room.
 - **Windows privacy:** if the live device never appears, check
   *Settings > Privacy & security > Microphone*. *Microphone access* and
   *Let desktop apps access your microphone* must both be on.
-- To react to what the computer plays rather than a microphone, enable
-  *Stereo Mix* (Sound control panel > Recording, show disabled devices)
-  or use a loopback device, and choose it in Settings > Audio.
+- To react to what the computer plays rather than a microphone, choose
+  *What this computer plays* in Settings > Audio.
+- **Settings > Audio > Levels and hits** shapes the reaction. *Room noise*
+  is ignored: through a microphone, only a steady beat or loud sound
+  counts as music, so people talking do not move the picture, and quiet
+  music is picked up a few seconds in. *Ignore more* is for a noisy crowd,
+  and *React to it* for music with no beat. What the computer plays always
+  counts. Then
+  a gain for each band, how fast levels rise and fall, how long a hit
+  lasts, and *Quiet parts stay quiet*: turned down to 0, a breakdown is
+  brought up to the level of the rest.
+- **Settings > Audio > Moments in the music** says how readily drops and
+  breakdowns are called, and new songs. Raise it if they are missed; lower
+  it if they come when nothing happened. A mix that holds one tempo with no
+  gap between songs is not heard as a new song: use the New song command.
 - **Settings > Audio > Tempo reading** says which octave of the tempo to
   prefer when music can be felt at two speeds, such as drum and bass at 87
   or 174 BPM. *Automatic* picks the one a person would tap; *Prefer the
@@ -349,7 +362,8 @@ Scenes react to sound through the default **recording** device.
   placed it by hand meanwhile.
 - **Settings > Output** holds the render scale and adaptive
   resolution, which lowers the render size by itself when the GPU falls
-  behind; `--no-adaptive` turns it off for a run.
+  behind; `--no-adaptive` turns it off for a run. Both, and the monitor you
+  chose, are there again the next time Strobe starts.
 - The output's look (brightness, hue, mirror, colour limits and the like)
   is under *Output (meta)* in Controls (the page or the panel's tab). It
   carries over from scene to scene. The controls work as Synesthesia's do:
@@ -495,7 +509,7 @@ uses; each applies to this run only and none changes your saved settings.
 
 | Flag | What it does |
 |---|---|
-| `--render-scale <0.25 to 1.0>` | Render at a fraction of the output's size (default 1.0). Adaptive resolution may still move it; add `--no-adaptive` to keep it where you put it. |
+| `--render-scale <0.25 to 1.0>` | Render at a fraction of the output's size (default: the one in Settings). Adaptive resolution may still move it; add `--no-adaptive` to keep it where you put it. |
 | `--no-midi` | Do not open MIDI input devices. |
 | `--blackout` | Start with the output blacked out. |
 | `--listen` | Accept shaders from the "Send to Strobe" browser userscript, on this computer only (127.0.0.1). |
@@ -846,7 +860,7 @@ to connect with the host's approval.
 Or, from the running laptop, open **Settings > Remote**, and under *Control
 another Strobe* type the address in **Connect by address**, tick **Use a
 trust file (venue mode)**, type or paste the file's path and press
-**Connect**. Strobe remembers the path (never the
+**Connect**. Strobe remembers the address, the path (never the
 file's contents) and the choice for next time.
 
 **If the connection drops, the laptop reconnects by itself.** After a host
@@ -1067,7 +1081,7 @@ Everything Strobe writes lives in `%LOCALAPPDATA%\strobe`:
 |---|---|
 | `logs\` | A log per session, newest last. |
 | `crashes\` | A report (`.txt`) and a minidump (`.dmp`) per crash. |
-| `ui.toml` | Window and pane layout, theme, density, favourites, and what Settings keeps: scene folders, fades, senders, audio, VR. |
+| `ui.toml` | Window and pane layout, theme, density, favourites, and what Settings keeps: the output's scale and monitor, scene folders, fades, senders, audio, VR. |
 | `show-control.json` | MIDI and OSC settings, mappings, macros, keys. |
 | `remote-clients.json` | Phones paired with the remote (no usable keys: only their fingerprints). Deleting it un-pairs every phone. |
 | `projectors.json` | Settings > Projectors: the projectors and the projector page. |

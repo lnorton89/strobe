@@ -45,6 +45,11 @@ which backend proved a claim.
 
 ### In flight
 
+- **Audio that follows the music and nothing else (D1227 to D1233, 2026-12-23).** No
+  made-up beat with no input or in a quiet room; quiet parts stay quieter than the drop;
+  beats 17 ms sooner; the bar line learned from where sections begin; a stop before the
+  drop told from a new song; and settings for all of it, saved. Measured on one real track
+  and cuts of it besides the 24 generated ones. Left: more real music (P-01, P-02, M-05).
 - **The operating-system sweep (D1290 to D1293, 2026-12-23).** A shutdown or a
   log-off of Windows saves and closes like any exit; a fullscreen output whose
   projector goes leaves the operator's screen and returns with it; saves wait for
@@ -55,6 +60,13 @@ which backend proved a claim.
   refused, windows rebuilt after a lost context come back where they were last
   up, and a folder Explorer cannot open is said. Not checked: two monitors, or
   two scales, on a real desk.
+- **A sweep of every setting (D1260 to D1268, 2026-12-23).** The render scale,
+  adaptive resolution, the output's monitor, the browser listener and the Remote
+  page's fields are kept across a restart; a flag no longer ends up in the saved
+  settings; the interface size survives a lost graphics context; two copies
+  running at once, a failed save and a newer build's keys lose nothing. Four
+  tests hold every new setting to being saved and findable. By tests and real
+  runs on Windows.
 - **Any control reacts (D1219 to D1224, 2026-12-23).** Right-click a control and
   it moves with a band, an event (beat, downbeat, drop, breakdown, new song) or an LFO, with
   attack, release and amount, round the value the operator set, which nothing

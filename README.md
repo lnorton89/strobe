@@ -412,8 +412,8 @@ device as loopback) through `cpal` into a lock-free queue. `strobe-audio` runs a
 their levels, hits and presence, a tempo estimate between 50 and 220 BPM, beat and
 bar timing, breakdown and drop events, and the `syn_Spectrum` and `syn_LevelTrail`
 textures. It does no I/O and has no clock, so tests feed it synthetic signals. With
-no device it serves silence and retries every two seconds, or falls back to a
-built-in 120 BPM pattern, and the title bar says so.
+no device it serves silence and retries every two seconds, and the title bar says
+so.
 
 **One thread owns the GPU.** Audio, MIDI, OSC, OSC feedback, the import listener,
 the remote and its discovery, webcams, file dialogs, file saving and the crash
@@ -482,7 +482,7 @@ a decision with its reasons, and most have a test behind them.
   Release builds use `panic = "abort"`, so a panic ends the process rather than half
   running it.
 - **Audio can fail without ending the show.** A device that goes away serves
-  silence and retries; the show carries on with synthetic audio if none opens.
+  silence and retries; with none open the picture carries on and nothing reacts.
 - **It does not run a scene that already killed it.** A scene that killed the process
   or the GPU is not reopened on the next launch.
 - **Stays up for a long time:** a 30-minute run on the T480 held 60.0 fps in every
@@ -673,7 +673,7 @@ the authority.
 | Playlists | Scene and preset pairs, with a countdown per entry ([1.16 changelog](https://www.synesthesia.live/public-release/changelog/1.16.3.3.html)) | Inherited settings, a tag generator, bar-length cues and a time-of-day anchor |
 | Scene changes | Crossfade or fade to black ([FAQ](https://app.synesthesia.live/docs/faq/)) | Cut, crossfade, fade through black, custom GLSL, and a staged fader |
 | An interface crash | The 1.24 interface-only crashes try to relaunch themselves ([changelog](https://www.synesthesia.live/public-release/windows/changelog/1.24.0.142.html)) | A lost GL context or GPU reset is rebuilt; a frozen show restarts without the scene that caused it |
-| A show with no audio input | 1.25.4 has no mute and no "none" device ([T480.md](docs/hardware/T480.md), 2026-12-02) | `--audio synthetic` or `ambient`, and an automatic synthetic fallback |
+| A show with no audio input | 1.25.4 has no mute and no "none" device ([T480.md](docs/hardware/T480.md), 2026-12-02) | `--audio synthetic` or `ambient`; with no input the picture carries on without reacting |
 
 **Also in Strobe.** Things Strobe does that we have no comparison for, so there is no
 Synesthesia column:

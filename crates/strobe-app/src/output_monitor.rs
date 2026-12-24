@@ -38,10 +38,13 @@
 //! [`Fullscreen`] notices both from the same refresh and says what to do:
 //! leave fullscreen, and go back.
 
-/// What identifies a monitor across refreshes of the list.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What identifies a monitor across refreshes of the list, and from one run
+/// to the next (D1261).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Identity {
     /// The name the system reports (`\\.\DISPLAY2` on Windows), if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// The top-left corner on the desktop, in physical pixels.
     pub position: [i32; 2],
@@ -78,6 +81,20 @@ pub struct Chosen {
 }
 
 impl Chosen {
+    /// The monitor chosen in an earlier run, looked for in the first list
+    /// read ([`Self::follow`]).
+    pub fn remembered(identity: Option<Identity>) -> Self {
+        Self {
+            identity,
+            index: None,
+        }
+    }
+
+    /// What was chosen, there or gone.
+    pub fn identity(&self) -> Option<&Identity> {
+        self.identity.as_ref()
+    }
+
     /// The chosen monitor's place in the current list, if it is in it.
     pub fn index(&self) -> Option<usize> {
         self.index
