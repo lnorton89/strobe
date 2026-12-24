@@ -311,8 +311,11 @@ Scenes react to sound through the default **recording** device.
 - To react to what the computer plays rather than a microphone, choose
   *What this computer plays* in Settings > Audio.
 - **Settings > Audio > Levels and hits** shapes the reaction. *Room noise*
-  is ignored, so a quiet room does not move the picture; *Ignore more* is
-  for a loud venue, and *React to it* for ambient sound with no beat. Then
+  is ignored: through a microphone, only a steady beat or loud sound
+  counts as music, so people talking do not move the picture, and quiet
+  music is picked up a few seconds in. *Ignore more* is for a noisy crowd,
+  and *React to it* for music with no beat. What the computer plays always
+  counts. Then
   a gain for each band, how fast levels rise and fall, how long a hit
   lasts, and *Quiet parts stay quiet*: turned down to 0, a breakdown is
   brought up to the level of the rest.

@@ -21,10 +21,11 @@
 //! of the window's statistics, 0.7 to 1.05 dB here. Music moves it by 3 to
 //! 16 dB, and still by 1.6 dB when it is only 5 dB over the noise.
 //!
-//! A room is not always empty: people talk and move, at -55 to -45 dBFS in a
-//! microphone across the room, and that moves the spectrum by 2.5 to 3.3 dB.
-//! So a quiet sound must move more than that, or keep a beat. A computer's
-//! own output has no room in it, and everything in it is meant to be heard.
+//! A room is not always empty: people talk and move, at -55 to -35 dBFS in a
+//! microphone, and that moves the spectrum by 2.5 to 3.3 dB, as a quiet kick
+//! drum does. What talk has not is a beat. So a sound that is not loud must
+//! have had one lately. A computer's own output has no room in it, and
+//! everything in it is meant to be heard.
 //!
 //! Music may also stand still: a held chord moves less than noise does. A
 //! steady tone counts when it is louder than a hum, and anything counts when
@@ -37,15 +38,10 @@ use crate::smoothing::blend;
 /// worth of beats, and an answer in a fraction of one.
 const MOVE_TAU: f32 = 1.0;
 
-/// The average RMS under which a sound may be people in the room and not
-/// music (-45 dBFS).
-const QUIET_RMS: f32 = 5.6e-3;
-/// How much more a sound that quiet must move: 5.4 dB.
-const QUIET_STRICTER: f32 = 4.0;
-/// The tempo confidence that makes a quiet sound music all the same, and
-/// the one it may fall to.
+/// The tempo confidence that makes a sound music, though it is not loud.
 const SURE_BEAT: f32 = 0.6;
-const STILL_A_BEAT: f32 = 0.4;
+/// Seconds a beat is remembered: a breakdown has none.
+const BEAT_KEPT: f32 = 30.0;
 
 /// Movement, in decibels, that opens the ear: over noise's highest.
 const OPEN_DB: f32 = 1.35;
@@ -63,6 +59,8 @@ const STRICTER: f32 = 2.0;
 /// RMS from which anything is a sound (about -30 dBFS): a noise riser on a
 /// line input, and no microphone's idle hiss.
 const LOUD_RMS: f32 = 3.0e-2;
+/// The same when the room is ignored more (about -20 dBFS): a crowd.
+const LOUDER_RMS: f32 = 0.1;
 
 /// Seconds after which the deviation says something: it starts at nothing,
 /// which is also what a tone reads.
@@ -81,6 +79,8 @@ pub(crate) struct Room {
     variance: f32,
     /// Seconds heard, up to [`KNOWN_AFTER`].
     heard: f32,
+    /// Seconds since there was a sure beat, up to [`BEAT_KEPT`].
+    since_beat: Option<f32>,
     /// Whether something is playing.
     open: bool,
 }
@@ -116,15 +116,22 @@ impl Room {
             RoomNoise::IgnoredMore => STRICTER,
             RoomNoise::Heard => 0.0,
         };
-        let sure = beat > if self.open { STILL_A_BEAT } else { SURE_BEAT };
-        let stricter = if loudness < QUIET_RMS && !sure {
-            stricter * QUIET_STRICTER
+        self.since_beat = if beat > SURE_BEAT {
+            Some(0.0)
         } else {
-            stricter
+            self.since_beat
+                .map(|since| since + dt)
+                .filter(|since| *since < BEAT_KEPT)
         };
-        self.open = moved > stricter * if self.open { CLOSE_DB } else { OPEN_DB }
+        let anything = noise == RoomNoise::Heard;
+        let loud = match noise {
+            RoomNoise::IgnoredMore => LOUDER_RMS,
+            RoomNoise::Ignored | RoomNoise::Heard => LOUD_RMS,
+        };
+        self.open = (moved > stricter * if self.open { CLOSE_DB } else { OPEN_DB }
+            && (anything || self.since_beat.is_some()))
             || (known && moved < TONE_DB && loudness > TONE_RMS)
-            || loudness > LOUD_RMS;
+            || loudness > loud;
         self.open
     }
 }
@@ -202,9 +209,9 @@ mod tests {
     }
 
     #[test]
-    fn music_over_the_room_is_heard_soon_and_very_quiet_music_by_its_beat() -> Result<()> {
-        // About -38 dBFS in a microphone, and -50 from the computer itself.
-        for (gain, microphone, within) in [(0.12, true, 1.5), (0.03, false, 0.5)] {
+    fn loud_music_is_heard_soon_and_quiet_music_by_its_beat() -> Result<()> {
+        // About -22 dBFS in a microphone, and -50 from the computer itself.
+        for (gain, microphone, within) in [(0.7, true, 1.5), (0.03, false, 0.5)] {
             let (at, beats) = kicks_over_a_room(gain, microphone)?;
             assert!(at < within, "a kick is a hit from {at} s");
             assert!(
@@ -212,7 +219,7 @@ mod tests {
                 "20 kicks are about 20 beats: {beats}"
             );
         }
-        // At -50 dBFS a microphone's kicks move as much as talk does. Only
+        // Quieter, a microphone's kicks move as much as talk does. Only
         // the beat tells them apart, once there is one.
         let (at, beats) = kicks_over_a_room(0.03, true)?;
         assert!(at < 5.0, "heard as soon as the beat is sure: {at}");
@@ -250,8 +257,8 @@ mod tests {
 
     #[test]
     fn people_across_the_room_are_not_music_and_the_computers_own_sound_is() -> Result<()> {
-        let sound = people(10.0_f32.powf(-54.0 / 20.0), 20.0);
-        let run = |microphone: bool| {
+        let run = |microphone: bool, db: f32| {
+            let sound = people(10.0_f32.powf(db / 20.0), 20.0);
             let mut analyzer = Analyzer::new(RATE);
             analyzer.set_microphone(microphone);
             let (mut open, mut frames) = (0.0, 0.0);
@@ -261,8 +268,11 @@ mod tests {
             });
             open / frames
         };
-        let (microphone, computer) = (run(true), run(false));
-        assert!(microphone < 0.05, "heard as music for {microphone} of it");
+        for db in [-54.0, -44.0, -38.0] {
+            let share = run(true, db);
+            assert!(share < 0.05, "{db} dBFS: heard as music for {share} of it");
+        }
+        let computer = run(false, -54.0);
         assert!(computer > 0.95, "missed: heard for {computer} of it");
         Ok(())
     }

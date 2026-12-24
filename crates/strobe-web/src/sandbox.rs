@@ -693,6 +693,12 @@ impl Sandbox {
         self.audio.analyzer.set_sample_rate(sample_rate);
     }
 
+    /// Whether the live input is a microphone, which hears a room and not
+    /// only music (D1227). A file is all music.
+    pub fn set_microphone(&mut self, microphone: bool) {
+        self.audio.analyzer.set_microphone(microphone);
+    }
+
     /// This frame's audio scalars, in [`SCALARS`] order.
     pub fn audio_scalars(&self) -> &[f32] {
         &self.audio.scalars

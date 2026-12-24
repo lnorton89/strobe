@@ -316,8 +316,8 @@ fn levels(
         group.row(
             Row::new(ROOM).description(
                 "What a microphone hears when no music plays: hiss, and people talking \
-                 across the room. Ignored, it moves nothing. Ignore more helps in a noisy \
-                 room, and can miss quiet music.",
+                 across the room. Ignored, only loud sound or a steady beat counts as \
+                 music. Ignore more is for a noisy crowd; React to it is for music with no beat.",
             ),
             |ui| {
                 let options = RoomNoise::ALL.map(|room| (room, room.label()));
