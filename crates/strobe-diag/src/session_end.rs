@@ -19,7 +19,7 @@
 //! [`watch`] makes a window nobody sees, on a thread of its own. When the
 //! session ends it sets [`requested`], which the event loop reads each turn
 //! to exit as it does for a close, and does not answer Windows until the
-//! process is gone or [`LONGEST`] has passed. Windows gives a window five
+//! process is gone or 4.5 seconds have passed. Windows gives a window five
 //! seconds before it calls it hung.
 //!
 //! The same messages come from an installer that needs Strobe's files
