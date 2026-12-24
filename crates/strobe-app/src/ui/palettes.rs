@@ -393,10 +393,14 @@ fn draft(ui: &mut Ui, theme: &Palette, panel: &mut Panel<'_>) {
 /// A change by hand is tried on the output from then on.
 fn colours(ui: &mut Ui, theme: &Palette, draft: &mut Draft) {
     const SWATCH: Vec2 = Vec2::new(32.0, 22.0);
+    const ROW: f32 = 32.0;
     let count = draft.colours.len();
     let mut gone = None;
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
+        // As tall as the crosses from the start, or the first swatch sits
+        // higher than the rest.
+        ui.set_min_height(ROW);
         for (index, one) in draft.colours.iter_mut().enumerate() {
             let before = one.map(|c| f32::from(c) / 255.0);
             let mut rgb = before;
