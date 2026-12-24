@@ -80,6 +80,14 @@ which backend proved a claim.
   microseconds a frame on the RX 580 desktop and none costs nothing. Verified there with
   synthetic audio through the real window, and in both GL dialects on Mesa.
   Left: a listen with real music, the remotes, a reaction per cue (U-35).
+- **A cue replays recorded control moves (D1300 to D1308, 2026-12-23).** *Record
+  moves* on the Playlist page, or its command on a key, a pad or OSC, records
+  what the operator does with the controls into the cue that is playing; the cue
+  makes the same moves each time, in beats when it counts them. A touched
+  control is the operator's until the cue ends, a reaction pushes round the
+  replayed value, and a crash resumes in the middle of a sweep. By tests, on
+  headless GL too, and over OSC in the real window on the RX 580 desktop. Left:
+  a run with a real controller and music, and a timeline editor (P-32).
 - **Small open items (D1179 to D1181, 2026-12-22).** An anchored show that plays
   once starts again every day (P-28); an NDI sender goes black on its next frame
   and a slow one is no longer two of its own frames late (M-13); a scene's script

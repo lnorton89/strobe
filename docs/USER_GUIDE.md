@@ -82,8 +82,8 @@ and the one that saves last wins.
 
 To go back, start the old version again. It keeps the settings it does not
 know for the newer one. Three things do not survive the trip back to
-v0.6.0: a playlist with a cue note does not open there (take the `note`
-out of the file), a show does not resume where it was, and phones may
+v0.6.0: a playlist with a cue note or recorded moves does not open there
+(take the `note` and `moves` out of the file), a show does not resume where it was, and phones may
 have to pair again.
 
 ## First run
@@ -552,6 +552,20 @@ repository) shows the format.
   `["timer", "audio-song"]` for whichever comes first. They need live
   audio. A DJ mix that keeps one tempo with no gap gives no song change;
   **New song** tells Strobe instead.
+- **Record moves** records what you do with the controls into the cue that is
+  playing: press it, move sliders, pads, colours and buttons with the mouse,
+  a controller or a phone, and press **Stop recording**, or let the cue end.
+  The strip at the bottom shows REC meanwhile. From then on the cue makes the
+  same moves each time it plays. A cue counted in bars or beats counts them in
+  beats while the tempo is sure, so they follow the music's speed.
+  - Touch a control while the cue replays it and it is yours until the cue
+    ends. Next time the cue replays it again.
+  - The cue's card lists the recorded controls, each with **Clear**, and
+    **Clear all**. Recording a control again replaces its moves and no other's.
+    *Hold* keeps the last values when the recording runs out, *Loop* starts it
+    over.
+  - Both have a command (*Record control moves*, *Clear recorded moves*) for a
+    key in Settings, a MIDI pad or OSC. The master is never recorded.
 - **Save** writes the file. Comments you wrote in it are kept. Until then
   the page and the cue card are marked *Unsaved*.
 - A playlist resumes where it was if Strobe is closed mid-show;

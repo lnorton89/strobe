@@ -32,6 +32,7 @@ loop ticks.
 | `resolve()`, `ResolvedCue`, `identity()`, `distinct_scenes()` | Flatten cue, section, playlist and built-in defaults (180 s, timer, 2 s crossfade) into cues with nothing optional; `distinct_scenes` is the list to precompile (enabled cues, first-use order). |
 | `inspect::summarize`, `set`, `reset`, `Field`, `Source`, `Shared` | The authoring view (D714): each field a cue card edits is overridden or inherited from a named level, a selection's fields are shared or mixed, and one field is set or reset on many cues at once, all or nothing. |
 | `parse::parse`, `write::to_toml`, `file::load` / `save` | The TOML format. Errors carry line, column and the offending text, and unknown keys are errors. Saving over an existing file keeps its comments and layout where the content still matches (`merge::keep_layout`, D231). |
+| `CueMoves`, `Lane`, `moves::Thinner` | The control moves recorded into a cue (D1300): a lane of timed points per control, in seconds or beats, its value at a time, and the thinning of a hand's samples to a few points as they arrive. |
 | `generate()`, `GenerateSpec`, `LibrarySnapshot` | A section from a scene library, pure in its seed (`rng::SplitMix64`). `PoolFilter::why` says which rule put a scene in the pool or kept it out (`Why`), and `Generated::pool` lists each pooled scene with its reason. |
 | `Timeline`, `TimelineConfig` | `from_playlist`, `total_runtime`, `has_open_ended`, `wall_time`, plus `schedule::Placement` for wall-clock placement. |
 | `PlaylistClock` | The state machine: `tick(dt, &BeatInfo)`, `apply(Command)` (`Next`, `Previous`, `Hold`, `Extend`, `JumpTo`, `SkipSection`, `ToggleBlackout`, ...), `drain_events()`, `transition()`, `mark_scene_failed(..)`, `resume_point()`. |
@@ -74,6 +75,21 @@ that exist in `scenes/`, round-trips and plays. The module docs in
 `src/lib.rs` and the "Playlists" section of
 [`ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) show how the app is meant to
 drive it.
+
+### Recorded moves
+
+A cue the operator recorded has its control moves on its line (D1300 to D1308):
+
+```toml
+{ scene = "02-plasma-pulse", duration = "32 bars", moves = { in = "beats", length = 32, end = "loop", controls = { flash = [[4], [6.5]], zoom = [[0, 0.5], [8, 1.2]] }, output = { brightness = [[16, 0.2]] } } }
+```
+
+`controls` are the scene's and `output` the output's. A point is a time since
+the cue started and the control's numbers in its own units; a button's has only
+the time. Values run straight between points; toggles and dropdowns step. `in`
+is `"seconds"` when left out, `end` is `"hold"`, and `length` is the last
+point's time. Points lie within 0.5 % of the control's range of what was
+recorded (D1302).
 
 ## Testing
 
@@ -144,4 +160,6 @@ IDs given here; a gap with no ID is by design, with its decision named.
   grid that steps back is waited out, never counted twice.
 - `[shuffle]` supplies the seed for `rand(a, b)` durations and generator
   defaults; it does not reorder authored cues at run time (D73).
+- Recorded moves are made by the app and edited as text; there is no timeline
+  editor (backlog P-32).
 - The time a sleep takes is counted on Windows only (D1165, backlog P-29).
