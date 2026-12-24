@@ -366,7 +366,7 @@ pub enum ServerMessage {
         held: bool,
         /// Whether output is blacked out.
         blackout: bool,
-        /// Whether the scene is paused on a frame (D1330). Absent from the
+        /// Whether the scene is paused on a frame (D1342). Absent from the
         /// message while it runs, as `next_note` is, so protocol version
         /// 1's bytes are unchanged.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

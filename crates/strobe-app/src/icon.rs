@@ -142,7 +142,7 @@ pub enum Icon {
     /// A keyboard: a case with a row of keys and a space bar.
     Keyboard,
     /// Hold the cue: a padlock with a clock hand, apart from Pause's bars
-    /// (D1330).
+    /// (D1342).
     Hold,
 }
 

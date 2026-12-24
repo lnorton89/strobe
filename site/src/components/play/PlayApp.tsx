@@ -9,7 +9,8 @@
  * - script.js runs in a Web Worker (lib/play/script-worker.ts), one frame
  *   behind the picture; a frame that does not come back within a second
  *   stops the script, as the native host's deadline does.
- * - Audio is the synthetic 120 BPM track, the microphone, a file, or silence.
+ * - Audio is the synthetic 120 BPM track, the microphone, another tab's sound,
+ *   a file, or silence.
  * - Nothing is stored on a server: the scene autosaves in this browser,
  *   shares as a link with the files in the URL's fragment, and exports as a
  *   .synScene zip the app opens.
@@ -27,12 +28,19 @@
  */
 
 import Link from "next/link";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import CodeEditor, { type LineError } from "@/components/play/CodeEditor";
 import Disclosure from "@/components/Disclosure";
 import ControlsPanel from "@/components/play/ControlsPanel";
 import GeneratePanel, { type GenerateState } from "@/components/play/GeneratePanel";
-import { type LiveAudio, openFile, openMicrophone } from "@/lib/play/audio";
+import {
+  type LiveAudio,
+  TabAudioError,
+  canShareTabAudio,
+  openFile,
+  openMicrophone,
+  openTabAudio,
+} from "@/lib/play/audio";
 import { cardFromCanvas } from "@/lib/play/card";
 import { makeGovernor } from "@/lib/play/governor";
 import { type ControlJson, type Engine, controlDims, hasHardwareGl, loadEngine } from "@/lib/play/engine";
@@ -88,7 +96,31 @@ const FromImagePanel = lazy(() => import("@/components/play/FromImagePanel"));
 
 export type LibraryScene = { slug: string; title: string };
 
-type AudioMode = "synthetic" | "mic" | "file" | "silent";
+type AudioMode = "synthetic" | "mic" | "tab" | "file" | "silent";
+
+/** What the tab-sharing strip says above its button; a failure brings its own words. */
+type TabShare = { state: "ask" | "opening" | "cancelled" | "no-audio" | "ended" } | { state: "failed"; why: string };
+
+const TAB_HOW = "Pick the tab that is playing, tick \u201cShare tab audio\u201d, then press Share.";
+
+function tabShareText(share: TabShare): string {
+  switch (share.state) {
+    case "ask":
+    case "opening":
+      return `${TAB_HOW} Only the sound is used, and it stays in this page.`;
+    case "cancelled":
+      return `Nothing was shared, so the sound source is as it was. ${TAB_HOW}`;
+    case "no-audio":
+      return `What you shared came without its sound. ${TAB_HOW}`;
+    case "ended":
+      return "Sharing stopped, so the scene hears nothing now. Share a tab again, or choose another audio source.";
+    case "failed":
+      return `The browser could not share a tab: ${share.why}`;
+  }
+}
+
+/** Whether a tab's sound can be shared never changes while the page is open. */
+const neverChanges = () => () => undefined;
 
 const STORAGE_KEY = "strobe.play.scene";
 /** Set in session storage while a scene is compiling: still set on load means the last compile never came back (W-07). */
@@ -232,6 +264,10 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
   const [playing, setPlaying] = useState(true);
   const [autoCompile, setAutoCompile] = useState(true);
   const [audioMode, setAudioMode] = useState<AudioMode>("synthetic");
+  /** Sharing a tab's sound: how to, then what came of it (D1280). */
+  const [tabShare, setTabShare] = useState<TabShare | null>(null);
+  /** Unknown (null) in the built HTML, before the browser has been asked. */
+  const tabAudio = useSyncExternalStore<boolean | null>(neverChanges, canShareTabAudio, () => null);
   /** Somebody came by a shared link: the page says what they are looking at. */
   const [visitor, setVisitor] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -701,10 +737,11 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
 
   /* ---- audio ------------------------------------------------------------ */
 
-  const chooseAudio = useCallback(async (mode: AudioMode, file?: File) => {
+  const chooseAudio = useCallback(async (mode: Exclude<AudioMode, "tab">, file?: File) => {
     const made = engine.current;
     if (!made) return;
     const mine = audioChoices.current.begin();
+    setTabShare(null);
     live.current?.stop();
     live.current = null;
     try {
@@ -730,6 +767,48 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
       made.setAudioSource("synthetic");
       setAudioMode("synthetic");
       setNotice(`Audio: ${String(caught)}`);
+    }
+  }, []);
+
+  /**
+   * Another tab's sound. What was playing goes on until the tab is shared, so
+   * closing the picker changes nothing.
+   */
+  const shareTab = useCallback(async () => {
+    const made = engine.current;
+    if (!made) return;
+    const mine = audioChoices.current.begin();
+    setTabShare({ state: "opening" });
+    try {
+      const opened = await openTabAudio(() => {
+        if (live.current !== opened) return;
+        live.current = null;
+        engine.current?.setAudioSource("silent");
+        setAudioMode("silent");
+        setTabShare({ state: "ended" });
+      });
+      if (!audioChoices.current.isCurrent(mine)) {
+        opened.stop();
+        return;
+      }
+      live.current?.stop();
+      live.current = opened;
+      made.setSampleRate(opened.sampleRate);
+      // A tab has no room in it, however quiet it plays (D1227).
+      made.setMicrophone(false);
+      made.setAudioSource("live");
+      setAudioMode("tab");
+      setTabShare(null);
+    } catch (caught) {
+      if (!audioChoices.current.isCurrent(mine)) return;
+      if (!live.current && audioRef.current !== "silent") {
+        // A microphone or file still opening was given up for this.
+        made.setAudioSource("synthetic");
+        setAudioMode("synthetic");
+      }
+      setTabShare(
+        caught instanceof TabAudioError ? { state: caught.reason } : { state: "failed", why: String(caught) },
+      );
     }
   }, []);
 
@@ -1230,6 +1309,11 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
           <button type="button" className={BUTTON} onClick={() => void chooseAudio("mic")}>
             Use my microphone
           </button>
+          {tabAudio ? (
+            <button type="button" className={BUTTON} onClick={() => setTabShare({ state: "ask" })}>
+              Use another tab
+            </button>
+          ) : null}
           <Link
             href="/"
             prefetch={false}
@@ -1293,13 +1377,18 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
             onChange={(event) => {
               const mode = event.target.value as AudioMode;
               if (mode === "file") document.getElementById("play-audio-file")?.click();
+              else if (mode === "tab") setTabShare({ state: "ask" });
               else void chooseAudio(mode);
             }}
           >
             <option value="synthetic">Audio: 120 BPM test</option>
             <option value="mic">Audio: microphone</option>
+            {tabAudio ? <option value="tab">Audio: another tab…</option> : null}
             <option value="file">Audio: a file…</option>
             <option value="silent">Audio: silent</option>
+            {tabAudio === false ? (
+              <option disabled>Another tab: desktop Chrome or Edge</option>
+            ) : null}
           </select>
           <input
             id="play-audio-file"
@@ -1323,6 +1412,32 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
             {fps} fps
           </span>
         </div>
+        {tabShare ? (
+          <div
+            data-testid="play-tab-audio"
+            className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-accent bg-panel-raised px-3 py-2.5 text-[13px] leading-snug"
+          >
+            <p className="min-w-0 flex-1 basis-64 text-bright" role="status">
+              {tabShareText(tabShare)}
+            </p>
+            <button
+              type="button"
+              className={BUTTON}
+              disabled={tabShare.state === "opening"}
+              onClick={() => void shareTab()}
+            >
+              {tabShare.state === "ask" || tabShare.state === "opening" ? "Choose a tab" : "Try again"}
+            </button>
+            <button
+              type="button"
+              aria-label="Close tab audio"
+              onClick={() => setTabShare(null)}
+              className="px-1 text-label hover:text-text"
+            >
+              ×
+            </button>
+          </div>
+        ) : null}
         <div className="relative aspect-video w-full bg-black lg:aspect-auto lg:min-h-0 lg:flex-3">
           <canvas
             ref={canvas}

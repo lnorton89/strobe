@@ -307,7 +307,7 @@ fn status_strip(
     });
 }
 
-/// Pause, or Resume and Step while paused (D1330). None with a playlist
+/// Pause, or Resume and Step while paused (D1342). None with a playlist
 /// loaded, whose control is Hold, or with no scene playing.
 fn pause_buttons(ui: &mut Ui, model: &Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
     let paused = model.transport.paused;

@@ -396,7 +396,7 @@ threads only ever hand values *to* it.
    the show path takes them from its `Env`).
 4. Session::advance, skipped altogether while the scene is paused, when the
    frame already drawn is presented again; a step runs it once at 1/60 s
-   (app::pause, D1330):
+   (app::pause, D1342):
      a. scene clock += dt
      b. audio frame at that time: live snapshot (one atomic load + copy) or
         the synthetic track                                       (app::audio)
@@ -417,7 +417,8 @@ threads only ever hand values *to* it.
         pixel-pack buffers, a fence behind it, and the oldest buffer mapped
         only if its fence has already signalled        (strobe-gfx::readback)
 4c. Output post stage (App::apply_post, strobe-gfx::post, D180): the live
-    session's meta bank is read into a Copy `MetaValues`. If every value is
+    session's meta bank is read into a Copy `MetaValues`, with the palette its
+    `Choice` names, looked up once (D1270). If every value is
     neutral, NOTHING runs and the frame stays as step 4/3b left it. Otherwise
     one full-screen pass reads the final frame (the compositor's mix while a
     transition runs, else the scene's output) into Post's own RGBA8 target.

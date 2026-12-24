@@ -784,6 +784,10 @@ fn a_preset_captures_the_controls_and_brings_them_back() -> Result<()> {
         "an old preset's brightness is converted and applied (D578): {meta}"
     );
     assert!(
+        !meta.to_string().contains("palette_amount"),
+        "the player has no palettes, so it offers no amount of one (D1270): {meta}"
+    );
+    assert!(
         sandbox.capture_preset("../escape").is_err(),
         "a name that is no file name is refused"
     );

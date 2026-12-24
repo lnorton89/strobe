@@ -767,6 +767,8 @@ pub struct Extras<'a> {
     /// The mappings that drive each control, by the control's index in the
     /// bank. Shorter than the bank, or empty, where nothing is mapped.
     pub marks: &'a [Vec<Mark>],
+    /// The palette picker, on the output's controls.
+    pub palettes: Option<super::palettes::Panel<'a>>,
 }
 
 /// The marks of the control at `index`, borrowed for the extras' lifetime
@@ -2566,6 +2568,7 @@ mod tests {
                 react: None,
                 editing: None,
                 marks,
+                palettes: None,
             };
             let mut extras = Some(&mut extras);
             rect = control(ui, &theme, bank, 0, &mut extras, Scale::Touch).unwrap_or(Rect::NOTHING);

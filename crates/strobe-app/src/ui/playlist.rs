@@ -365,9 +365,16 @@ fn cue_card(
         Field::Transition,
         Field::Preset,
         Field::Media,
+        Field::Palette,
     ]
     .map(differs);
-    let [length_mixed, transition_mixed, preset_mixed, media_mixed] = mixed;
+    let [
+        length_mixed,
+        transition_mixed,
+        preset_mixed,
+        media_mixed,
+        palette_mixed,
+    ] = mixed;
     let blank_mixed = || {
         format!(
             "The {} selected cues differ here: type a value to set on all of them, or use \
@@ -431,6 +438,14 @@ fn cue_card(
             .flatten()
             .map(|path| path.display().to_string())
             .unwrap_or_default();
+        // It inherits, so the box holds the cue's own and not the section's.
+        draft.palette = if palette_mixed {
+            String::new()
+        } else {
+            authored
+                .and_then(|c| c.settings.palette.clone())
+                .unwrap_or_default()
+        };
     }
     let mut edits: Vec<CueEdit> = Vec::new();
     let mut problem: Option<String> = None;
@@ -483,6 +498,21 @@ fn cue_card(
             Some(path) => path.display().to_string(),
             None => "the scene's own".to_string(),
         }),
+    );
+    let palette_line = field_line(
+        &selection,
+        Field::Palette,
+        selection
+            .palette
+            .value
+            .same()
+            .map(|palette| match palette.as_deref() {
+                Some(name) if name.eq_ignore_ascii_case(strobe_scene::palette::NONE) => {
+                    "no palette".to_string()
+                }
+                Some(name) => name.to_string(),
+                None => "the one in force".to_string(),
+            }),
     );
     let chips = Field::ALL.map(|field| source_chip(&selection, field, theme));
     let reset_tip = if single {
@@ -553,7 +583,13 @@ fn cue_card(
                 });
             });
         });
-        let [length_chip, transition_chip, preset_chip, media_chip] = chips;
+        let [
+            length_chip,
+            transition_chip,
+            preset_chip,
+            media_chip,
+            palette_chip,
+        ] = chips;
         let length_row = Row::new("Length").description(&length_line).status(
             length_chip.0,
             length_chip.1,
@@ -718,6 +754,37 @@ fn cue_card(
             let placeholder = hint(Field::Media, "the scene's own");
             form::field(ui, theme, "Media", &mut draft.media, placeholder, 160.0);
         });
+        let palette_row = Row::new("Palette")
+            .description(&palette_line)
+            .status(palette_chip.0, palette_chip.1, palette_chip.2)
+            .note(
+                "One of the output controls' palettes, by name; \"none\" turns it off.",
+                theme.text_faint,
+            );
+        card.row(palette_row, |ui| {
+            if selection.any_overridden(Field::Palette)
+                && widgets::button(ui, theme, Some(Icon::Reset), "Inherit")
+                    .on_hover_text("Use the section's or the playlist's palette again")
+                    .clicked()
+            {
+                edits.push(CueEdit::SetPalette(None));
+            }
+            if widgets::button(ui, theme, None, "Set").clicked() {
+                let typed = draft.palette.trim();
+                if typed.is_empty() && palette_mixed {
+                    problem = Some(blank_mixed());
+                } else if typed.is_empty()
+                    || typed.eq_ignore_ascii_case(strobe_scene::palette::NONE)
+                    || model.palettes.library().find(typed).is_some()
+                {
+                    edits.push(CueEdit::SetPalette(Some(draft.palette.clone())));
+                } else {
+                    problem = Some(format!("There is no palette called \"{typed}\"."));
+                }
+            }
+            let placeholder = hint(Field::Palette, "the one in force");
+            form::field(ui, theme, "Palette", &mut draft.palette, placeholder, 160.0);
+        });
         // The cue's note, as the playlist file wrote it (P-15). It belongs
         // to this cue only, so a multi-selection shows none.
         if single && let Some(note) = show.cue_note(row.index) {
@@ -788,6 +855,7 @@ fn cue_card(
                 | CueEdit::SetTransition(_)
                 | CueEdit::SetPreset(_)
                 | CueEdit::SetMedia(_)
+                | CueEdit::SetPalette(_)
                 | CueEdit::SetEnabled(_)
         );
         if shared && !also.is_empty() {

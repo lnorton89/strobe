@@ -664,7 +664,7 @@ fn health(
     }
 
     // A paused scene shows in every view too: the projector is on one
-    // frame (D1330).
+    // frame (D1342).
     if model.transport.paused {
         widgets::status_chip_over(ui, Icon::Pause, "Paused", theme.warning, Some(theme.app))
             .on_hover_text("PAUSED: the output is on one frame. Press P to resume.");

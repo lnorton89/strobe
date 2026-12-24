@@ -236,7 +236,7 @@ pub enum CommandId {
     RestartCue,
     /// Go to the first cue of the next section (needs a playlist).
     SkipSection,
-    /// Stop the free-running scene on its frame, or let it run (D1330).
+    /// Stop the free-running scene on its frame, or let it run (D1342).
     TogglePause,
     /// Draw one frame of a paused scene.
     StepFrame,
@@ -289,11 +289,14 @@ pub enum CommandId {
     EjectStaged,
     /// Stage the library's next scene (U-32).
     StageNext,
+    /// Put the output into the next palette, and into none after the last
+    /// (D1270).
+    NextPalette,
 }
 
 impl CommandId {
     /// Every command, in the order the help text lists them.
-    pub const ALL: [CommandId; 31] = [
+    pub const ALL: [CommandId; 32] = [
         Self::PrevScene,
         Self::NextScene,
         Self::BackToScene,
@@ -325,6 +328,7 @@ impl CommandId {
         Self::StageNext,
         Self::TakeStaged,
         Self::EjectStaged,
+        Self::NextPalette,
     ];
 
     /// The command's stable id, the name mappings, OSC addresses
@@ -363,6 +367,7 @@ impl CommandId {
             Self::TakeStaged => "take_staged",
             Self::EjectStaged => "eject_staged",
             Self::StageNext => "stage_next",
+            Self::NextPalette => "next_palette",
         }
     }
 
@@ -386,7 +391,7 @@ impl CommandId {
             | Self::GenerateControls
             | Self::UndoControls
             | Self::ToggleControlsView => false,
-            // A pad must not freeze the projector mid-show (D1330).
+            // A pad must not freeze the projector mid-show (D1342).
             Self::TogglePause | Self::StepFrame => false,
             Self::NextScene
             | Self::PrevScene
@@ -410,7 +415,8 @@ impl CommandId {
             | Self::ToggleTestCard
             | Self::TakeStaged
             | Self::EjectStaged
-            | Self::StageNext => true,
+            | Self::StageNext
+            | Self::NextPalette => true,
         }
     }
 
@@ -448,6 +454,7 @@ impl CommandId {
             Self::TakeStaged => "Take the staged scene",
             Self::EjectStaged => "Eject the staged scene",
             Self::StageNext => "Stage the next scene",
+            Self::NextPalette => "Next colour palette",
         }
     }
 
@@ -481,7 +488,7 @@ impl CommandId {
             | Self::OpenPalette
             | Self::ToggleControlsView => Category::Navigation,
             Self::ToggleFullscreen => Category::Window,
-            Self::GenerateControls | Self::UndoControls => Category::Scene,
+            Self::GenerateControls | Self::UndoControls | Self::NextPalette => Category::Scene,
         }
     }
 
@@ -523,6 +530,7 @@ impl CommandId {
             | Self::TakeStaged
             | Self::EjectStaged
             | Self::StageNext
+            | Self::NextPalette
             | Self::GenerateControls => {
                 return None;
             }
@@ -574,7 +582,8 @@ impl CommandId {
             | Self::ToggleTestCard
             | Self::TakeStaged
             | Self::EjectStaged
-            | Self::StageNext => None,
+            | Self::StageNext
+            | Self::NextPalette => None,
         }
     }
 
@@ -609,7 +618,8 @@ impl CommandId {
             | Self::ToggleTestCard
             | Self::TakeStaged
             | Self::EjectStaged
-            | Self::StageNext => false,
+            | Self::StageNext
+            | Self::NextPalette => false,
         }
     }
 }
@@ -998,7 +1008,8 @@ mod tests {
                 "generate_controls",
                 "stage_next",
                 "take_staged",
-                "eject_staged"
+                "eject_staged",
+                "next_palette"
             ],
             "which"
         );

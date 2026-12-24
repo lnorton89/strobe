@@ -512,7 +512,7 @@ impl ControlBank {
 
     /// Takes on the whole state of every control that `from` also has,
     /// defined the same: targets, outputs, speed integrals and reactions.
-    /// For a paused scene reloaded at the moment it stopped (D1331); a
+    /// For a paused scene reloaded at the moment it stopped (D1343); a
     /// control whose definition changed keeps what it loaded with.
     pub fn carry_all_from(&mut self, from: &ControlBank) {
         let mut bring: Vec<(usize, Option<Slot>)> = Vec::new();

@@ -449,7 +449,7 @@ driver, AMD.md Task A14, below).
 
 ## P1: performer-facing UI
 
-- [ ] Pause, step and the paused reload (D1330, D1331) on real hardware
+- [ ] Pause, step and the paused reload (D1342, D1343) on real hardware
   (U-38). Built and tested on headless Mesa only: session tests (TIME,
   FRAMECOUNT and the feedback buffer stand, one step is one frame, a paused
   reload restores time and controls) and shell tests on the buttons, keys and

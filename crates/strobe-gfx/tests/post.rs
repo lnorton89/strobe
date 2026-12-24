@@ -19,6 +19,7 @@ use anyhow::{Result, anyhow};
 use strobe_gfx::gl::{Format, Gl, Sampling, Texture};
 use strobe_gfx::{Api, Caps, Headless, Post};
 use strobe_scene::meta::MetaValues;
+use strobe_scene::palette::Ramp;
 
 const BOTH: [Api; 2] = [Api::DesktopCore33, Api::Gles30];
 
@@ -457,6 +458,123 @@ fn limit_colors_ramps_black_low_high_white_over_root_luminance() -> Result<()> {
                 "{api:?}: {what}: {px:?}"
             );
         }
+    }
+    Ok(())
+}
+
+/// Values that put the picture into `colours`, by `amount`.
+fn palette(colours: &[[u8; 3]], amount: f32) -> MetaValues {
+    let mut values = MetaValues::default().with_palette(Ramp::new(colours));
+    values.palette_amount = amount;
+    values
+}
+
+#[test]
+fn a_palette_ramps_from_black_through_its_colours_over_root_luminance() -> Result<()> {
+    const BLUE: [u8; 3] = [0, 0, 255];
+    const RED: [u8; 3] = [255, 0, 0];
+    const YELLOW: [u8; 3] = [255, 255, 0];
+    // sqrt(luminance): grey 28 is a third of the way, 113 two thirds.
+    let grey = |v: u8, a: u8| [v, v, v, a];
+    for api in BOTH {
+        for (colours, input, expected, what) in [
+            // Written light to dark: the ramp sorts them.
+            (
+                &[YELLOW, RED, BLUE][..],
+                grey(0, 255),
+                [0, 0, 0, 255],
+                "black stays black",
+            ),
+            (
+                &[YELLOW, RED, BLUE][..],
+                grey(28, 255),
+                [0, 0, 253, 255],
+                "a third of the way is the darkest",
+            ),
+            (
+                &[YELLOW, RED, BLUE][..],
+                grey(113, 77),
+                [255, 0, 0, 77],
+                "two thirds is the middle one, alpha kept",
+            ),
+            (
+                &[YELLOW, RED, BLUE][..],
+                grey(255, 255),
+                [255, 255, 0, 255],
+                "white is the lightest, not white",
+            ),
+            (
+                &[RED][..],
+                grey(255, 255),
+                [255, 0, 0, 255],
+                "one colour is a tint",
+            ),
+            (
+                &[BLUE, RED, YELLOW, [255, 255, 128], [255; 3]][..],
+                grey(255, 255),
+                [255; 4],
+                "five colours reach the fifth",
+            ),
+        ] {
+            let Some(px) = one_pixel(api, input, &palette(colours, 1.0))? else {
+                continue;
+            };
+            assert!(
+                px.iter().zip(&expected).all(|(a, e)| a.abs_diff(*e) <= 4),
+                "{api:?}: {what}: {px:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_palettes_amount_mixes_it_over_the_picture_and_zero_is_skipped() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut post = Post::new(gl, &caps, [1, 1])?;
+        let src = source(gl, [1, 1], |_, _| [255; 4])?;
+        assert!(
+            !post.apply(&src, &palette(&[[255, 0, 0]], 0.0))?,
+            "{api:?}: at 0 nothing is drawn"
+        );
+        assert!(
+            post.apply(&src, &palette(&[[255, 0, 0]], 0.5))?,
+            "{api:?}: half is a pass"
+        );
+        let half = pixel(&post.read_output(), 1, 0, 0)?;
+        assert!(near(half, [255, 128, 128, 255]), "{api:?}: half: {half:?}");
+        // A pass with no palette after one with it: the old uniforms do not
+        // linger.
+        post.render(&src, &MetaValues::default())?;
+        let after = pixel(&post.read_output(), 1, 0, 0)?;
+        assert_eq!(after, [255; 4], "{api:?}: no palette is the input again");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_palette_comes_after_limit_colors_and_before_invert() -> Result<()> {
+    for api in BOTH {
+        let both = with(|v| {
+            v.limit_colors = true;
+            v.high_color = [0.0, 0.0, 0.0];
+            v.invert = true;
+            v.palette = Ramp::new(&[[255, 0, 0]]);
+        });
+        // Grey 113 is Limit Colors' High Color, here black; the palette
+        // keeps black, and invert makes it white.
+        let Some(px) = one_pixel(api, [113, 113, 113, 255], &both)? else {
+            continue;
+        };
+        assert!(
+            px[1] >= 240 && px[2] >= 240,
+            "{api:?}: limit, palette, invert: {px:?}"
+        );
     }
     Ok(())
 }

@@ -649,6 +649,8 @@ pub struct UiState {
     interface_size: u32,
     /// How a hand load replaces the playing scene, and how long (U-18).
     pub manual_change: crate::fade::ManualChange,
+    /// How a staged scene is laid over the live one (D1325), saved.
+    pub deck_mode: crate::deck::DeckMode,
     /// The length of that change, in seconds.
     pub manual_seconds: f32,
     /// How long blackout takes, in seconds; 0 is a cut.
@@ -872,6 +874,7 @@ impl UiState {
                 crate::prefs::MAX_INTERFACE_SIZE,
             ),
             zoom_pending: true,
+            deck_mode: crate::deck::DeckMode::from_key(&prefs.fades.staged).unwrap_or_default(),
             manual_change: crate::fade::ManualChange::from_key(&prefs.fades.manual)
                 .unwrap_or_default(),
             manual_seconds: crate::fade::clean_seconds(prefs.fades.manual_seconds),
@@ -912,6 +915,7 @@ impl UiState {
             manual: self.manual_change.key().to_string(),
             manual_seconds: self.manual_seconds,
             blackout_seconds: self.blackout_seconds,
+            staged: self.deck_mode.key().to_string(),
         };
         prefs.hand_load_asks = self.hand_load_asks;
         prefs
@@ -1187,6 +1191,7 @@ impl UiState {
         self.density.key().hash(&mut hasher);
         self.interface_size.hash(&mut hasher);
         self.manual_change.key().hash(&mut hasher);
+        self.deck_mode.key().hash(&mut hasher);
         self.manual_seconds.to_bits().hash(&mut hasher);
         self.blackout_seconds.to_bits().hash(&mut hasher);
         self.last_scene.hash(&mut hasher);
@@ -1424,6 +1429,7 @@ pub(in crate::ui) mod tests {
                 manual: "crossfade".to_string(),
                 manual_seconds: 2.5,
                 blackout_seconds: 1.5,
+                staged: "multiply".to_string(),
             },
             audio: prefs::AudioPref {
                 tempo_source: "midi-clock".to_string(),
@@ -1568,6 +1574,7 @@ pub(in crate::ui) mod tests {
             state.output.render_scale = 0.5;
             state.output.adaptive = false;
             state.browser.query = "warp".to_string();
+            state.deck_mode = crate::deck::DeckMode::Add;
             state.panes.close_all();
         });
         assert_eq!(state.theme_id(), "high-contrast", "in effect");
@@ -2214,6 +2221,28 @@ pub(in crate::ui) mod tests {
             "the unreadable file was written over and nothing kept it"
         );
         Ok(())
+    }
+
+    #[test]
+    fn the_staged_decks_blend_mode_is_saved_and_an_unknown_one_is_mix() {
+        use crate::deck::DeckMode;
+        let mut state = UiState::from_prefs(&Prefs::default());
+        assert_eq!(state.deck_mode, DeckMode::Mix, "the start is a crossfade");
+        let before = state.fingerprint();
+        state.deck_mode = DeckMode::Multiply;
+        assert_ne!(state.fingerprint(), before, "a change is worth a save");
+        let mut prefs = state.to_prefs();
+        assert_eq!(
+            UiState::from_prefs(&prefs).deck_mode,
+            DeckMode::Multiply,
+            "and it comes back"
+        );
+        prefs.fades.staged = "dissolve".to_string();
+        assert_eq!(
+            UiState::from_prefs(&prefs).deck_mode,
+            DeckMode::Mix,
+            "a word this version does not know"
+        );
     }
 
     #[test]

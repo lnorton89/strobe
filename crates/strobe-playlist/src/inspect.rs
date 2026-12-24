@@ -10,9 +10,10 @@
 
 //! The inheritance inspector's model (backlog U-07, D714).
 //!
-//! The LIST pane edits four fields of a cue: its length, its transition,
-//! its preset and its media. Length and transition inherit (cue, section,
-//! playlist, built-in, [`mod@crate::resolve`]); preset and media are the cue's
+//! The LIST pane edits five fields of a cue: its length, its transition,
+//! its preset, its media and its palette. Length, transition and palette
+//! inherit (cue, section, playlist, built-in, [`mod@crate::resolve`]);
+//! preset and media are the cue's
 //! own or nothing, where nothing means the scene's own start and picture.
 //! So every field is either **overridden** on the cue, and can be reset, or
 //! **inherited**, from a named level.
@@ -47,11 +48,20 @@ pub enum Field {
     Preset,
     /// The picture behind `syn_Media`. The cue's own, or the scene's.
     Media,
+    /// The palette the output is put into (D1272). Inherits; with none at
+    /// any level, the one in force stays.
+    Palette,
 }
 
 impl Field {
     /// Every field, in the card's order.
-    pub const ALL: [Self; 4] = [Self::Duration, Self::Transition, Self::Preset, Self::Media];
+    pub const ALL: [Self; 5] = [
+        Self::Duration,
+        Self::Transition,
+        Self::Preset,
+        Self::Media,
+        Self::Palette,
+    ];
 
     /// The value that makes the field inherited again.
     pub fn inherited(self) -> FieldValue {
@@ -60,6 +70,7 @@ impl Field {
             Self::Transition => FieldValue::Transition(None),
             Self::Preset => FieldValue::Preset(None),
             Self::Media => FieldValue::Media(None),
+            Self::Palette => FieldValue::Palette(None),
         }
     }
 }
@@ -75,6 +86,8 @@ pub enum FieldValue {
     Preset(Option<String>),
     /// The cue's media path; a blank path is none.
     Media(Option<PathBuf>),
+    /// The cue's palette name; a blank one is none written.
+    Palette(Option<String>),
 }
 
 impl FieldValue {
@@ -85,6 +98,7 @@ impl FieldValue {
             Self::Transition(_) => Field::Transition,
             Self::Preset(_) => Field::Preset,
             Self::Media(_) => Field::Media,
+            Self::Palette(_) => Field::Palette,
         }
     }
 
@@ -109,6 +123,13 @@ impl FieldValue {
                             .map_or_else(|| path.clone(), |text| PathBuf::from(text.trim()))
                     })
                     .filter(|path| !path.as_os_str().is_empty());
+            }
+            Self::Palette(palette) => {
+                cue.settings.palette = palette
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_string);
             }
         }
     }
@@ -193,6 +214,8 @@ pub struct Selection {
     pub preset: FieldSummary<Option<String>>,
     /// Their media (`None` is the scene's own).
     pub media: FieldSummary<Option<PathBuf>>,
+    /// Their palettes (`None` keeps the one in force).
+    pub palette: FieldSummary<Option<String>>,
 }
 
 impl Selection {
@@ -203,6 +226,7 @@ impl Selection {
             Field::Transition => self.transition.any_overridden,
             Field::Preset => self.preset.any_overridden,
             Field::Media => self.media.any_overridden,
+            Field::Palette => self.palette.any_overridden,
         }
     }
 
@@ -213,6 +237,7 @@ impl Selection {
             Field::Transition => &self.transition.source,
             Field::Preset => &self.preset.source,
             Field::Media => &self.media.source,
+            Field::Palette => &self.palette.source,
         }
     }
 
@@ -223,6 +248,7 @@ impl Selection {
             Field::Transition => self.transition.value.is_mixed(),
             Field::Preset => self.preset.value.is_mixed(),
             Field::Media => self.media.value.is_mixed(),
+            Field::Palette => self.palette.value.is_mixed(),
         }
     }
 }
@@ -245,6 +271,7 @@ pub fn source(cue: &ResolvedCue, field: Field) -> Source {
         Field::Transition => inherits(cue.origins.transition),
         Field::Preset => own(cue.preset.is_some()),
         Field::Media => own(cue.media.is_some()),
+        Field::Palette => inherits(cue.origins.palette),
     }
 }
 
@@ -267,6 +294,7 @@ pub fn summarize(playlist: &Playlist, selected: &[Position]) -> Option<Selection
         transition: summary(&cues, Field::Transition, |c| c.transition.clone())?,
         preset: summary(&cues, Field::Preset, |c| c.preset.clone())?,
         media: summary(&cues, Field::Media, |c| c.media.clone())?,
+        palette: summary(&cues, Field::Palette, |c| c.palette.clone())?,
     })
 }
 
@@ -509,6 +537,30 @@ mod tests {
             picked.duration.value.is_mixed(),
             "section and playlist lengths differ again"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_palette_is_set_on_a_cue_and_reset_to_the_level_above() -> Result<()> {
+        let mut show = show()?;
+        show.defaults.palette = Some("Ember".into());
+        assert_eq!(
+            field_source(&show, (0, 0), Field::Palette),
+            Some(Source::Inherited(Origin::Playlist)),
+            "the playlist's palette"
+        );
+        let own = set(&show, &[(0, 0)], &FieldValue::Palette(Some(" Ice ".into())))?;
+        let picked = summarize(&own, &[(0, 0)]).ok_or_else(|| anyhow!("no summary"))?;
+        assert_eq!(
+            picked.palette.value,
+            Shared::Same(Some("Ice".to_string())),
+            "the cue's own, trimmed"
+        );
+        assert!(picked.any_overridden(Field::Palette), "and it can be reset");
+        let both = summarize(&own, &[(0, 0), (0, 1)]).ok_or_else(|| anyhow!("no summary"))?;
+        assert!(both.is_mixed(Field::Palette), "Ice and Ember");
+        let back = reset(&own, &[(0, 0)], Field::Palette)?;
+        assert_eq!(back, show, "reset puts it back as it was");
         Ok(())
     }
 

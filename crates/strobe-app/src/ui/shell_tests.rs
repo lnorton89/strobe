@@ -89,7 +89,7 @@ struct Scenario {
     playing: bool,
     failed: bool,
     blackout: bool,
-    /// The scene is paused (D1330).
+    /// The scene is paused (D1342).
     paused: bool,
     output_visible: bool,
     /// Shown, and minimised (D1176).
@@ -200,6 +200,9 @@ struct Scenario {
     panes: &'static [Pane],
     /// The library card with keyboard focus, by library index (D291).
     focus_card: Option<usize>,
+    /// The palette picker's list is open: Ember is in force, one palette is
+    /// the operator's own, and one from a picture waits for a name (D1270).
+    palettes_open: bool,
     /// The graphics card has stopped twice and Strobe recovered (D1175).
     recovered: bool,
     /// Three recent playlists, one with a long path (D481).
@@ -298,6 +301,7 @@ const BASE: Scenario = Scenario {
     cards: crate::ui::browser::CardSize::Medium,
     panes: &[Pane::Inspector, Pane::Browser],
     focus_card: None,
+    palettes_open: false,
     recovered: false,
     recent: false,
     settings_page: None,
@@ -341,6 +345,17 @@ fn scenarios() -> Vec<Scenario> {
             credits_open: true,
             density: crate::ui::theme::Density::Compact,
             ..ABOUT
+        },
+        Scenario {
+            name: "palette picker open",
+            palettes_open: true,
+            panes: CONTROLS,
+            ..BASE
+        },
+        Scenario {
+            name: "palette picker open in the side panel",
+            palettes_open: true,
+            ..BASE
         },
         Scenario {
             name: "full desktop access enabled",
@@ -937,6 +952,26 @@ fn scenarios() -> Vec<Scenario> {
 /// show every state: nothing, or one of each.
 /// A scene open in the Editor, with an unsaved edit, built in memory (no
 /// files are read).
+/// The palettes, with the list open, one of the operator's own and one
+/// waiting for a name when `open`.
+fn sample_palettes(open: bool) -> crate::colour_palettes::Palettes {
+    use crate::colour_palettes::{Act, Draft, Palettes};
+    let mut palettes = Palettes::default();
+    if open {
+        palettes.draft = Some(Draft {
+            name: "Back room".to_string(),
+            colours: vec![[24, 28, 40], [178, 74, 52], [240, 214, 160]],
+        });
+        palettes.act(Act::SaveDraft, None);
+        palettes.draft = Some(Draft {
+            name: "Poster wall".to_string(),
+            colours: vec![[12, 40, 60], [40, 150, 130], [250, 200, 90]],
+        });
+        palettes.open = true;
+    }
+    palettes
+}
+
 /// The LAN remote: off with one paired phone, or on with a code showing,
 /// a phone waiting for approval and two paired. With `desktop`, a full
 /// desktop is waiting instead and another holds the controls (D275).
@@ -1792,6 +1827,7 @@ fn draw_core(
     } else {
         Vec::new()
     };
+    let mut palettes = sample_palettes(scenario.palettes_open);
     let lan_view = sample_lan(scenario.lan, scenario.desktop_access);
     let mut lan_address = String::new();
     let projector_view = crate::projectors::ProjectorView::default();
@@ -1893,6 +1929,8 @@ fn draw_core(
                 chosen: true,
             }),
             meta: scenario.playing.then_some(&mut meta_bank),
+            palettes: &mut palettes,
+            palette: scenario.palettes_open.then_some("Ember"),
             preview: (scenario.playing && !scenario.preview_paused).then_some(image),
             preview_paused: scenario.preview_paused,
             remote_controlled: scenario.controlled,
@@ -2182,7 +2220,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             mapped: true,
             ..BASE
         },
-        1320,
+        1340,
     ),
     (
         "Playlist",
@@ -2193,7 +2231,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             mapped: true,
             ..BASE
         },
-        1295,
+        1315,
     ),
     (
         "Settings",
@@ -6752,6 +6790,7 @@ fn the_deck_strip_is_named_for_a_screen_reader() -> Result<()> {
     let nodes = tree_nodes(&drawn)?;
     for (role, name) in [
         (egui::Role::Slider, "Mix the next scene"),
+        (egui::Role::ComboBox, "Blend mode"),
         (egui::Role::Button, "Take"),
         (egui::Role::Button, "Eject"),
     ] {
@@ -6760,6 +6799,54 @@ fn the_deck_strip_is_named_for_a_screen_reader() -> Result<()> {
             "no {role:?} named {name:?} in {nodes:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn the_deck_strips_picker_changes_the_blend_mode() -> Result<()> {
+    // D1325: the strip says the mode it is in, and choosing another from the
+    // list asks for it and moves nothing else.
+    use crate::deck::DeckMode;
+    let scenario = Scenario {
+        name: "perform with a staged scene half in",
+        previewing: true,
+        deck_mix: 0.5,
+        panes: &[],
+        ..BASE
+    };
+    let size = (1440.0, 900.0);
+    let picker = text_at(scenario, size, DeckMode::Mix.label())?;
+    let mut events = click_at(picker);
+    // The list takes a few frames to open.
+    events.extend(vec![Vec::new(); 20]);
+    let open = draw_events(scenario, size, events.clone())?;
+    let choice = texts(&open)
+        .into_iter()
+        .find(|(_, text, _)| text == DeckMode::Screen.label())
+        .map(|(_, _, rect)| rect.center())
+        .ok_or_else(|| anyhow::anyhow!("the open list has no Screen"))?;
+    for mode in DeckMode::ALL {
+        assert!(says(&open, mode.label()), "the list offers {mode:?}");
+    }
+    events.extend(click_at(choice));
+    let drawn = draw_events(scenario, size, events)?;
+    let chosen: Vec<&Action> = drawn
+        .all_actions
+        .iter()
+        .filter(|action| {
+            matches!(
+                action,
+                Action::DeckMode(_) | Action::DeckMix(_) | Action::DeckTake
+            )
+        })
+        .collect();
+    assert!(
+        chosen.contains(&&Action::DeckMode(DeckMode::Screen))
+            && chosen
+                .iter()
+                .all(|action| matches!(action, Action::DeckMode(_))),
+        "the pick asks for Screen alone: {chosen:?}"
+    );
     Ok(())
 }
 
@@ -7873,6 +7960,70 @@ fn on_card(window: &Drive, line: &str) -> Result<egui::Pos2> {
 }
 
 #[test]
+fn the_palette_picker_opens_chooses_saves_and_resets() -> Result<()> {
+    use crate::colour_palettes::Act;
+    let asked = |window: &Drive| -> Result<Vec<Act>> {
+        Ok(window
+            .drawn()?
+            .all_actions
+            .iter()
+            .filter_map(|action| {
+                if let Action::Palette(act) = action {
+                    Some(act.clone())
+                } else {
+                    None
+                }
+            })
+            .collect())
+    };
+    // The output controls are under the scene's: tall enough to need no scroll.
+    let tall = || Drive {
+        size: (1440.0, 1700.0),
+        ..Drive::new()
+    };
+    let mut window = tall();
+    assert!(!window.has("Deep water")?, "the list starts closed");
+    window.click("None")?;
+    for name in ["Ember", "Deep water", "Red and white", "From a picture..."] {
+        assert!(window.has(name)?, "the open list has {name:?}");
+    }
+    assert!(asked(&window)?.is_empty(), "opening it chooses nothing");
+    window.click("Dusk")?;
+    assert_eq!(
+        asked(&window)?,
+        [Act::Choose(Some("Dusk".into()))],
+        "chosen"
+    );
+
+    let mut window = tall();
+    window.scenario.palettes_open = true;
+    assert!(window.has("Back room")?, "the operator's own is listed");
+    assert!(!window.has("Delete")?, "a built-in one has no Delete");
+    window.click("Save and use")?;
+    assert_eq!(asked(&window)?, [Act::SaveDraft], "the draft is saved");
+
+    let mut window = tall();
+    window.scenario.palettes_open = true;
+    window.click("Discard")?;
+    assert!(!window.has("Save and use")?, "the draft is gone");
+    window.click("From a picture...")?;
+    assert!(
+        window
+            .drawn()?
+            .all_actions
+            .contains(&Action::Browse(crate::picker::Purpose::PalettePicture)),
+        "and another can be taken"
+    );
+    window.click("Reset output")?;
+    assert_eq!(
+        asked(&window)?,
+        [Act::Choose(None)],
+        "Reset output clears it"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_right_click_on_a_bottom_card_makes_its_control_react_too() -> Result<()> {
     // Found by hand (D1225): the largest sliders in the window, pinned or
     // not, had no such line in their menu.
@@ -8167,7 +8318,7 @@ fn the_reaction_pictures_when_asked() -> Result<()> {
     Ok(())
 }
 
-// ------------------------------------------------------ pause (D1330)
+// ------------------------------------------------------ pause (D1342)
 
 /// The buttons `scenario` offers at `size`, by name, and the words drawn.
 fn pause_screen(scenario: Scenario, size: (f32, f32)) -> Result<(Vec<String>, Vec<String>)> {

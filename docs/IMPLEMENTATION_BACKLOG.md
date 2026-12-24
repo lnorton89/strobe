@@ -471,8 +471,22 @@
 - **Work:** (1) listen with real music, and tune the default attack, release and amount by ear; (2) accept `strobe-autocontrol`'s suggested binding as a reaction with one click (I-03); (3) show and set reactions from the desktop remote and the phone page, which show the operator's value and no movement; (4) a reaction on a cue; (5) a frequency window of one's own beside the five bands; (6) more than one reaction on a control, and a circle for a pad; (7) reactions in the website's sandbox, where only an LFO at a free speed moves today, and whose engine is 3 kB under its gzipped budget (D1222); (8) a script that reads a reacting control, adds to it and writes it back climbs (D1219): hand such a script the operator's value; (9) a request for a context menu from UI Automation, once `accesskit_windows` carries it.
 - **Acceptance:** per part: (1) an owner's listen on two machines with the numbers it settled on; (2) an app test that accepting makes the reaction and dismissing makes none; (3) a remote test that a host's reaction reaches the controller and an edit comes back; (4) a playlist round trip; the rest a test each.
 
+### U-36 Blend modes for the staged deck
+- **Status:** Built (D1325 to D1327, 2026-12-23): Mix (as before, the default), Screen, Add, Multiply and Mask, from a picker on the deck strip, a mapping target that answers as a dropdown does, and `/strobe/deck/mode`; saved with the fade settings. In the four new modes the fader at 1 holds the whole layer over the live scene and Take replaces it. One program, built when a scene is staged; changing the mode sets a uniform. Tests: each mode against its formula in both dialects, 0 byte for byte the live picture, no compile and no driver query on a change of mode (`strobe-gfx/tests/compositor.rs`), Add over a show in mid-transition and the "engaging the deck compiles nothing" test with the mode changing (`strobe-app/tests/show.rs`), the picker, the saved mode, the mapping and its feedback. Seen in the app on the RX 580 desktop in every mode, set from the command line.
+- **Priority and effort:** P3, S.
+- **Evidence:** the deck could only crossfade, so two scenes could never be on the output at full strength together.
+- **Work:** (1) the cost on the ThinkPad T480 and on a quiet RX 580 (BENCHMARKS.md, 2026-12-23: the machine was busy); (2) a real controller on the mode, which only tests have moved.
+- **Acceptance:** (1) a `--deck` run on both, native and ANGLE, with the layered rows within noise of Mix; (2) a knob and a pad on the mode over a running playlist, with the light following.
+
+### U-37 Palettes on the output
+- **Status:** Open, with the core built (D1270 to D1273, 2026-12-23): a ramp of up to five colours after Limit Colors, ten built-in palettes, the operator's own in `palettes.toml`, five colours taken out of a picture, the picker in the output controls, names in presets and cues, and the `next_palette` command. Tests: `palette::tests`, `colour_palettes::tests`, `strobe-gfx/tests/post.rs`, `the_palette_picker_opens_chooses_saves_and_resets`.
+- **Priority and effort:** P3, M for what is left.
+- **Evidence:** the post stage runs once on the finished frame with the incoming scene's settings, so a crossfade between two cues with different palettes changes palette at its start; `lan_show.rs` lists no palettes and `strobe-web` leaves `palette_amount` out.
+- **Work:** mix the two ramps over a transition's progress; a palette list on the phone page; edit a palette's colours in the picker; time the stage on the T480 (UHD 620) and an HD 4000.
+- **Acceptance:** a render test that a frame half-way through a crossfade lies between the two palettes; the phone chooses one; the timings in BENCHMARKS.
+
 ### U-38 Pause on a real machine
-- **Status:** Built (D1330, D1331, 2026-12-24): Pause and Step for one scene by itself, and a paused reload at the same moment. Session tests on headless Mesa, shell tests on the controls and keys. Not run on Windows or any real GPU.
+- **Status:** Built (D1342, D1343, 2026-12-24): Pause and Step for one scene by itself, and a paused reload at the same moment. Session tests on headless Mesa, shell tests on the controls and keys. Not run on Windows or any real GPU.
 - **Priority:** P2.
 - **Evidence:** every run so far is llvmpipe or a test.
 - **Work:** on the T480, native and ANGLE-D3D11, with the output fullscreen on a second display: pause a feedback scene (07-reaction-diffusion) and watch it for a minute; step it; change the window size and resume; blackout and back while paused; Save and reload from the Editor while paused; load a playlist while paused.
@@ -1364,6 +1378,13 @@
 - **Evidence:** a scene's script can call `postMessage` itself, and the message is copied into the page before `readFromWorker` can measure it, so a script can still spend the page's memory once, up to what one message holds. After that it is stopped.
 - **Work:** none left.
 - **Acceptance:** met by the hostile specs in `play-hostile.spec.ts` and `script-worker.test.ts`.
+
+### W-12 The sandbox hears another browser tab
+- **Status:** Built (D1280, 2026-12-23). `/play` takes the sound of another tab, or of the screen where the browser offers it, in Chrome and Edge on a computer; elsewhere the menu names the browsers that can. The page says what to tick before the picker opens, and answers a closed picker, a share without sound and a share stopped from the browser's bar. Left: the picker answered by a person in a visible window, a whole screen's sound, and a look in Firefox and Safari.
+- **Priority and effort:** P3, S.
+- **Evidence:** `site/tests/unit/play-audio.test.ts` with a fake `getDisplayMedia`, and `site/tests/e2e/play-tab-audio.spec.ts` with a stand-in picker. On the RX 580 desktop, Chrome 159 and Edge 159 (headless, the tab picked by a switch instead of a person) shared a tab playing a tone: it lit the scene for as long as it was shared with the picture's track stopped, and closing that tab gave silence and the notice, 2 of 2 runs each. The headless shell CI uses answers `NotSupportedError`, so the real capture is not in CI.
+- **Work:** share a tab by hand in Chrome and in Edge, once with the sound left off and once stopped from the browser's bar; share a whole screen on Windows; open the menu in Firefox and Safari and read its last line (W-02 has those browsers).
+- **Acceptance:** each case above does what D1280 says, with the browser and version written here.
 
 ## Epic G — Graphics backend research
 

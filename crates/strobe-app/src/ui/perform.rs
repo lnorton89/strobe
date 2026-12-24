@@ -320,7 +320,7 @@ pub fn preview_in(
         );
     }
     if model.transport.paused && !blackout {
-        // A frozen picture must not pass for a slow one (D1330).
+        // A frozen picture must not pass for a slow one (D1342).
         ui.painter().rect_stroke(
             rect,
             CornerRadius::ZERO,
