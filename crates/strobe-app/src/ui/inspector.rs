@@ -431,6 +431,7 @@ pub fn show(
             }
             chosen_pins = (scene_pins.chosen.take(), meta_pins.chosen.take());
             chosen_learn = (scene_pins.learn.take(), meta_pins.learn.take());
+            actions.extend(meta_pins.palettes.take().and_then(|panel| panel.asked));
             if staged_on {
                 // Pins and learn name live controls; a staged row's name is
                 // not one of them until the scene is taken.

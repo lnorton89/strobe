@@ -467,14 +467,14 @@ impl CommandId {
             | Self::BlackoutFadeOff
             | Self::TapTempo
             | Self::NewSong => Category::Playback,
-            Self::ToggleTestCard | Self::NextPalette => Category::Window,
+            Self::ToggleTestCard => Category::Window,
             Self::TakeStaged | Self::EjectStaged | Self::StageNext => Category::Playback,
             Self::FocusBrowserSearch
             | Self::CloseTopmostPane
             | Self::OpenPalette
             | Self::ToggleControlsView => Category::Navigation,
             Self::ToggleFullscreen => Category::Window,
-            Self::GenerateControls | Self::UndoControls => Category::Scene,
+            Self::GenerateControls | Self::UndoControls | Self::NextPalette => Category::Scene,
         }
     }
 

@@ -2216,7 +2216,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             mapped: true,
             ..BASE
         },
-        1320,
+        1340,
     ),
     (
         "Playlist",
@@ -2227,7 +2227,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             mapped: true,
             ..BASE
         },
-        1295,
+        1315,
     ),
     (
         "Settings",
@@ -7923,7 +7923,12 @@ fn the_palette_picker_opens_chooses_saves_and_resets() -> Result<()> {
             })
             .collect())
     };
-    let mut window = Drive::new();
+    // The output controls are under the scene's: tall enough to need no scroll.
+    let tall = || Drive {
+        size: (1440.0, 1700.0),
+        ..Drive::new()
+    };
+    let mut window = tall();
     assert!(!window.has("Deep water")?, "the list starts closed");
     window.click("None")?;
     for name in ["Ember", "Deep water", "Red and white", "From a picture..."] {
@@ -7937,14 +7942,14 @@ fn the_palette_picker_opens_chooses_saves_and_resets() -> Result<()> {
         "chosen"
     );
 
-    let mut window = Drive::new();
+    let mut window = tall();
     window.scenario.palettes_open = true;
     assert!(window.has("Back room")?, "the operator's own is listed");
     assert!(!window.has("Delete")?, "a built-in one has no Delete");
     window.click("Save and use")?;
     assert_eq!(asked(&window)?, [Act::SaveDraft], "the draft is saved");
 
-    let mut window = Drive::new();
+    let mut window = tall();
     window.scenario.palettes_open = true;
     window.click("Discard")?;
     assert!(!window.has("Save and use")?, "the draft is gone");
