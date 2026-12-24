@@ -49,6 +49,14 @@ use crate::palette::Palette;
 use egui::{Align, Layout, Rect, Response, Sense, Stroke, Ui, Vec2};
 use std::cell::RefCell;
 
+#[cfg(test)]
+thread_local! {
+    /// The title of every row drawn, for the test that each can be searched
+    /// for.
+    pub(in crate::ui) static ROWS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// The widest a page's column gets. Microsoft's settings guidance says about
 /// 1000 px; a column of rows with a 300-point control column reads well
 /// narrower than that, and the rest of a wide window stays empty rather
@@ -434,6 +442,8 @@ impl Group<'_> {
         control: impl FnOnce(&mut Ui) -> R,
     ) -> (R, Rect) {
         self.divide();
+        #[cfg(test)]
+        ROWS.with_borrow_mut(|rows| rows.push(row.title.to_string()));
         let theme = self.theme;
         let ui = &mut *self.ui;
         // Painted behind the row once its size is known.

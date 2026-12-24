@@ -33,11 +33,12 @@
 //! `--osc`, `--osc-port` and `--osc-all-interfaces` change what runs *this
 //! time*. The saved settings stay as the operator left them: a run with
 //! `--osc-all-interfaces` must not leave the next launch open to the network
-//! (D172). Changing the setting in the MAP pane is an explicit choice and
-//! replaces both.
+//! (D172). Changing a setting in the MAP pane is an explicit choice of that
+//! setting: it is saved, and the others stay as they were saved even while a
+//! flag holds them (D1260).
 
 use crate::commands::CommandId;
-use crate::prefs::{Debounce, Saver};
+use crate::prefs::{Debounce, Format, Saver};
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -568,6 +569,14 @@ impl Remote {
         engine.macros = config.macros.clone();
         engine.builtin_osc = osc.builtin;
         let writes = !overrides.read_only && kept;
+        // What this Strobe would have written for what it read (D1265).
+        let saver = writes
+            .then(|| config.to_text())
+            .and_then(|base| {
+                base.map_err(|error| log::warn!("could not serialise show control: {error}"))
+                    .ok()
+            })
+            .map(|base| Saver::start(path.clone(), Format::ShowControl, base));
         let mut feedback = FeedbackOut::default();
         feedback.configure(&osc, overrides.workers);
         let mut midi_feedback = MidiFeedbackOut::default();
@@ -591,7 +600,7 @@ impl Remote {
             feedback,
             midi_feedback,
             started: now,
-            saver: writes.then(|| Saver::start(path.clone())),
+            saver,
             path: writes.then_some(path),
             snapshot: config,
             debounce: Debounce::default(),
@@ -778,8 +787,11 @@ impl Remote {
 
     // ------------------------------------------------------------- settings
 
-    /// Applies OSC settings the operator chose. They are saved, and replace
-    /// any command-line override.
+    /// Applies OSC settings the operator chose. Each one that differs from
+    /// what runs is saved; the rest stay as saved, since what runs may be a
+    /// command-line flag's: a change of port in a run with
+    /// `--osc-all-interfaces` must not leave the next launch open to the
+    /// network (D172, D1260).
     pub fn set_osc(&mut self, settings: OscSettings) {
         if settings.enabled && settings.all_interfaces && !self.osc.all_interfaces {
             log::warn!(
@@ -789,7 +801,7 @@ impl Remote {
         }
         self.engine.builtin_osc = settings.builtin;
         self.feedback.configure(&settings, self.hub.is_some());
-        self.osc_saved = settings.clone();
+        choose_osc(&mut self.osc_saved, &self.osc, &settings);
         self.osc = settings;
         if let Some(hub) = &self.hub {
             hub.set_osc(&self.osc);
@@ -989,6 +1001,7 @@ impl Remote {
             macros: self.engine.macros.clone(),
             favs: self.favs.clone(),
             hotkeys: self.hotkeys.clone(),
+            unknown: self.snapshot.unknown.clone(),
         }
     }
 
@@ -1043,6 +1056,44 @@ impl Remote {
             saver.finish(FINISH_LIMIT);
         }
     }
+}
+
+/// Puts in `saved` the fields of `chosen` that differ from `running`.
+fn choose_osc(saved: &mut OscSettings, running: &OscSettings, chosen: &OscSettings) {
+    // Every field by name, so a new one is not forgotten here.
+    let OscSettings {
+        enabled,
+        port,
+        all_interfaces,
+        builtin,
+        feedback,
+        feedback_host,
+        feedback_port,
+    } = chosen;
+    fn field<T: PartialEq + Clone>(saved: &mut T, running: &T, chosen: &T) {
+        if running != chosen {
+            saved.clone_from(chosen);
+        }
+    }
+    field(&mut saved.enabled, &running.enabled, enabled);
+    field(&mut saved.port, &running.port, port);
+    field(
+        &mut saved.all_interfaces,
+        &running.all_interfaces,
+        all_interfaces,
+    );
+    field(&mut saved.builtin, &running.builtin, builtin);
+    field(&mut saved.feedback, &running.feedback, feedback);
+    field(
+        &mut saved.feedback_host,
+        &running.feedback_host,
+        feedback_host,
+    );
+    field(
+        &mut saved.feedback_port,
+        &running.feedback_port,
+        feedback_port,
+    );
 }
 
 fn layer(state: State, reason: &str) -> Resolution {
@@ -1335,13 +1386,26 @@ mod tests {
         assert!(!remote.changed(), "and nothing is waiting to be written");
         let mut remote = remote;
         let mut chosen = remote.osc.clone();
-        chosen.all_interfaces = false;
+        chosen.builtin = false;
         remote.set_osc(chosen);
         assert!(remote.changed(), "an explicit choice is saved");
-        assert!(
-            !remote.osc_saved.all_interfaces && remote.osc_saved.enabled,
-            "as chosen"
+        assert_eq!(
+            remote.osc_saved,
+            OscSettings {
+                builtin: false,
+                ..OscSettings::default()
+            },
+            "and only that: the next launch does not listen, on this port or on every interface, \
+             because a flag did (D1260)"
         );
+        assert!(
+            remote.osc.all_interfaces && remote.osc.port == 9123,
+            "the run goes on with its flags"
+        );
+        let mut chosen = remote.osc.clone();
+        chosen.port = 9200;
+        remote.set_osc(chosen);
+        assert_eq!(remote.osc_saved.port, 9200, "a port chosen in the pane");
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
@@ -1363,6 +1427,94 @@ mod tests {
         assert!(!remote.changed(), "so nothing is waiting to be written");
         remote.set_device_enabled("Thru", false);
         assert!(remote.changed(), "a choice made in the pane is saved");
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    /// Every saved part of show control, each changed from its default, is
+    /// noticed, written at the end of the run and there at the next start.
+    /// The literals name every field, so a new one does not compile until it
+    /// is here (D1268).
+    #[test]
+    fn every_show_control_setting_survives_a_restart() -> Result<()> {
+        let dir = dir("everything")?;
+        let mut favs = FavSlots::default();
+        favs.set(
+            0,
+            strobe_scene::preset::Fav {
+                scene: "a".to_string(),
+                preset: None,
+            },
+        );
+        let wanted = ShowControl {
+            version: ShowControl::default().version,
+            osc: OscSettings {
+                enabled: true,
+                port: 9_100,
+                all_interfaces: true,
+                builtin: false,
+                feedback: true,
+                feedback_host: "localhost".to_string(),
+                feedback_port: 9_200,
+            },
+            midi: MidiSettings {
+                enabled: false,
+                disabled_devices: vec!["Thru".to_string()],
+                feedback: true,
+            },
+            mappings: vec![Mapping::new(
+                Source::Osc {
+                    address: "/a".into(),
+                },
+                Target::meta("hue"),
+            )],
+            macros: {
+                let mut macros = strobe_io::MacroSet::default();
+                macros.add(Macro::new("Hue", Target::meta("hue")));
+                macros
+            },
+            favs,
+            hotkeys: std::iter::once(("blackout".to_string(), "Q".to_string())).collect(),
+            unknown: strobe_io::config::Object::new(),
+        };
+        let plain = ShowControl::default();
+        assert!(
+            wanted.osc.enabled != plain.osc.enabled
+                && wanted.osc.port != plain.osc.port
+                && wanted.osc.all_interfaces != plain.osc.all_interfaces
+                && wanted.osc.builtin != plain.osc.builtin
+                && wanted.osc.feedback != plain.osc.feedback
+                && wanted.osc.feedback_host != plain.osc.feedback_host
+                && wanted.osc.feedback_port != plain.osc.feedback_port
+                && wanted.midi.enabled != plain.midi.enabled
+                && wanted.midi.feedback != plain.midi.feedback
+                && wanted.macros != plain.macros
+                && wanted.favs != plain.favs,
+            "nothing here is a default"
+        );
+        // One at a time: each alone is enough to be saved at the end.
+        type Change = fn(&mut Remote, &ShowControl);
+        let changes: [Change; 6] = [
+            |remote, wanted| remote.set_osc(wanted.osc.clone()),
+            |remote, wanted| remote.set_midi(wanted.midi.clone()),
+            |remote, wanted| remote.engine.mappings.clone_from(&wanted.mappings),
+            |remote, wanted| remote.engine.macros.clone_from(&wanted.macros),
+            |remote, wanted| remote.favs.clone_from(&wanted.favs),
+            |remote, wanted| remote.hotkeys.clone_from(&wanted.hotkeys),
+        ];
+        for change in changes {
+            let mut remote = Remote::new(&dir, &quiet(), Instant::now());
+            change(&mut remote, &wanted);
+            remote.finish();
+        }
+        let remote = Remote::new(&dir, &quiet(), Instant::now());
+        let read = remote.current();
+        assert_eq!(read, wanted, "all of it is back");
+        assert!(
+            remote.osc == wanted.osc && remote.midi == wanted.midi,
+            "and in effect"
+        );
+        remote.finish();
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
