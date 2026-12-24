@@ -3,7 +3,7 @@
 // Description:  Model to playlist TOML: deterministic, laid out the way
 //               PLAN section 7.2 shows it, and read back to an equal model.
 //
-// Dependencies: crate::model, crate::duration
+// Dependencies: crate::model, crate::duration, crate::moves
 // ============================================================================
 
 //! Writing a playlist.
@@ -39,6 +39,8 @@ use crate::model::{
     AdvanceMode, AudioEventKind, ControlValue, Cue, CueSettings, LoopMode, Playlist, Section,
     TransitionKind, TransitionSpec, WallClockAnchor,
 };
+use crate::moves::{CueMoves, Lane, MovesEnd, TimeBase};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// Playlist text for `playlist`.
@@ -124,6 +126,9 @@ fn cue_pairs(cue: &Cue) -> Vec<(String, String)> {
     if let Some(note) = &cue.note {
         pairs.push(("note".to_string(), quote(note)));
     }
+    if let Some(moves) = &cue.moves {
+        pairs.push(("moves".to_string(), moves_value(moves)));
+    }
     pairs
 }
 
@@ -196,12 +201,59 @@ fn transition_value(transition: &TransitionSpec) -> String {
     inline_table(&pairs)
 }
 
-fn value_table(values: &std::collections::BTreeMap<String, ControlValue>) -> String {
+fn value_table(values: &BTreeMap<String, ControlValue>) -> String {
     let pairs: Vec<(String, String)> = values
         .iter()
         .map(|(name, value)| (key(name), control_value(value)))
         .collect();
     inline_table(&pairs)
+}
+
+/// Recorded moves: each point is `[time, value...]`, a press `[time]`.
+fn moves_value(moves: &CueMoves) -> String {
+    let base = match moves.base {
+        TimeBase::Seconds => "seconds",
+        TimeBase::Beats => "beats",
+    };
+    let mut pairs = vec![
+        ("in".to_string(), quote(base)),
+        ("length".to_string(), short(&format!("{:?}", moves.length))),
+    ];
+    if moves.end == MovesEnd::Loop {
+        pairs.push(("end".to_string(), quote("loop")));
+    }
+    for (name, lanes) in [("controls", &moves.controls), ("output", &moves.output)] {
+        if !lanes.is_empty() {
+            pairs.push((name.to_string(), lanes_value(lanes)));
+        }
+    }
+    inline_table(&pairs)
+}
+
+fn lanes_value(lanes: &BTreeMap<String, Lane>) -> String {
+    let pairs: Vec<(String, String)> = lanes
+        .iter()
+        .map(|(name, lane)| {
+            let points: Vec<String> = lane
+                .points
+                .iter()
+                .map(|point| {
+                    let mut numbers = vec![short(&format!("{:?}", point.at))];
+                    let values = point.value.iter().take(lane.values);
+                    numbers.extend(values.map(|value| short(&format!("{value:?}"))));
+                    format!("[{}]", numbers.join(", "))
+                })
+                .collect();
+            (key(name), format!("[{}]", points.join(", ")))
+        })
+        .collect();
+    inline_table(&pairs)
+}
+
+/// A float's text without a `.0` that says nothing: a lane is read down its
+/// numbers.
+fn short(text: &str) -> String {
+    text.strip_suffix(".0").unwrap_or(text).to_string()
 }
 
 fn control_value(value: &ControlValue) -> String {
@@ -300,11 +352,58 @@ mod tests {
     use super::*;
     use crate::duration::DurationSpec;
     use crate::model::{MetaOverrides, SceneRef, ShuffleSpec};
+    use crate::moves::Move;
     use crate::parse::parse;
     use anyhow::{Result, anyhow};
     use std::path::PathBuf;
 
     /// A playlist that touches every field of the model.
+    fn recording() -> CueMoves {
+        let lane = |values: usize, points: &[(f64, [f32; 3])]| Lane {
+            values,
+            points: points
+                .iter()
+                .map(|(at, value)| Move {
+                    at: *at,
+                    value: *value,
+                })
+                .collect(),
+        };
+        CueMoves {
+            base: TimeBase::Beats,
+            length: 32.0,
+            end: MovesEnd::Loop,
+            controls: [
+                (
+                    "zoom".to_string(),
+                    lane(1, &[(0.0, [0.5, 0.0, 0.0]), (7.25, [1.2, 0.0, 0.0])]),
+                ),
+                ("odd name".to_string(), lane(2, &[(1.5, [0.1, -1.0, 0.0])])),
+                (
+                    "flash".to_string(),
+                    lane(0, &[(4.0, [0.0; 3]), (6.5, [0.0; 3])]),
+                ),
+            ]
+            .into(),
+            output: [("tint".to_string(), lane(3, &[(2.0, [1.0, 0.5, 0.25])]))].into(),
+        }
+    }
+
+    #[test]
+    fn a_recording_reads_as_its_numbers_on_the_cues_line() {
+        let mut playlist = Playlist::new("p");
+        let mut section = Section::new("s");
+        let mut cue = Cue::new(SceneRef::Library("a".into()));
+        cue.moves = Some(recording());
+        section.cues.push(cue);
+        playlist.sections.push(section);
+        let text = to_toml(&playlist);
+        let wanted = "moves = { in = \"beats\", length = 32, end = \"loop\", controls = { \
+                      flash = [[4], [6.5]], \"odd name\" = [[1.5, 0.1, -1]], \
+                      zoom = [[0, 0.5], [7.25, 1.2]] }, output = { tint = [[2, 1, 0.5, 0.25]] } }";
+        assert!(text.contains(wanted), "{text}");
+    }
+
     pub(crate) fn kitchen_sink() -> Playlist {
         let mut playlist = Playlist::new("Office \"lobby\" \\ weekday");
         playlist.loop_mode = LoopMode::LoopSection;
@@ -370,6 +469,7 @@ mod tests {
             duration: DurationSpec::Beats(8),
         });
         cue.settings.advance = Some(AdvanceMode::AudioEvent(AudioEventKind::Breakdown));
+        cue.moves = Some(recording());
         afternoon.cues.push(cue);
         afternoon
             .cues

@@ -177,6 +177,11 @@ pub struct Targets {
     pub(crate) reactions: Option<Vec<(usize, Reaction)>>,
     /// The same for the meta controls.
     pub(crate) meta_reactions: Option<Vec<(usize, Reaction)>>,
+    /// The scene's controls the operator has taken from a cue's recorded
+    /// moves ([`crate::show::moves`], D1307).
+    pub(crate) taken: Vec<usize>,
+    /// The same for the meta controls.
+    pub(crate) meta_taken: Vec<usize>,
 }
 
 /// Makes `bank` react as `saved` says, and to nothing else.
@@ -1032,6 +1037,7 @@ impl Session {
             meta: targets_of(&self.meta),
             reactions: Some(reactions_of(&self.controls)),
             meta_reactions: Some(reactions_of(&self.meta)),
+            ..Targets::default()
         }
     }
 

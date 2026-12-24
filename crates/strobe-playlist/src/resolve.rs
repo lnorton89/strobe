@@ -28,6 +28,7 @@ use crate::model::{
     AdvanceMode, ControlValue, CueSettings, LoopMode, MetaOverrides, Playlist, SceneRef,
     TransitionSpec, WallClockAnchor,
 };
+use crate::moves::CueMoves;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
@@ -97,6 +98,8 @@ pub struct ResolvedCue {
     pub meta: MetaOverrides,
     /// Scene control values set by the cue itself.
     pub overrides: BTreeMap<String, ControlValue>,
+    /// The control moves the cue replays, if any (D1300).
+    pub moves: Option<CueMoves>,
     /// Where each setting came from.
     pub origins: SettingOrigins,
 }
@@ -164,6 +167,7 @@ pub fn resolve_cue(playlist: &Playlist, section: usize, cue: usize) -> Option<Re
         transition,
         meta,
         overrides: cue_ref.overrides.clone(),
+        moves: cue_ref.moves.clone(),
         origins: SettingOrigins {
             duration: duration_origin,
             advance: advance_origin,

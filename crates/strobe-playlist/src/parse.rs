@@ -3,7 +3,8 @@
 // Description:  Playlist TOML to model, with every complaint carrying the
 //               line, column and offending text.
 //
-// Dependencies: crate::model, crate::duration, crate::error, serde, toml
+// Dependencies: crate::model, crate::moves, crate::duration, crate::error,
+//               serde, toml
 // ============================================================================
 
 //! Reading a playlist.
@@ -31,7 +32,12 @@
 //!   `[r, g, b]` (a colour);
 //! - a cue's `media = "loops/rain"` shows that picture or folder of
 //!   pictures behind `syn_Media` instead of the scene's own (D217); a blank
-//!   one means none was set.
+//!   one means none was set;
+//! - a cue's `moves = { in = "beats", length = 32, end = "loop", controls =
+//!   { zoom = [[0, 0.5], [8, 1.2]] }, output = { ... } }` is a recording of
+//!   control moves (D1300): each point is a time and the control's numbers,
+//!   and `[4]` alone is a press of a button. `in` is `"seconds"` unless it
+//!   says `"beats"`, `end` is `"hold"` unless it says `"loop"`.
 
 use crate::duration::DurationSpec;
 use crate::error::{ParseError, line_column, snippet};
@@ -39,6 +45,7 @@ use crate::model::{
     AdvanceMode, AudioEventKind, ControlValue, Cue, CueSettings, LoopMode, MetaOverrides, Playlist,
     SceneRef, Section, ShuffleSpec, TransitionKind, TransitionSpec, WallClockAnchor,
 };
+use crate::moves::{CueMoves, Lane, MAX_VALUES, Move, MovesEnd, TimeBase};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -130,6 +137,19 @@ struct RawCue {
     overrides: Option<BTreeMap<String, Spanned<Value>>>,
     enabled: Option<Spanned<bool>>,
     note: Option<Spanned<String>>,
+    moves: Option<Spanned<RawMoves>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMoves {
+    r#in: Option<Spanned<String>>,
+    length: Option<Spanned<f64>>,
+    end: Option<Spanned<String>>,
+    #[serde(default)]
+    controls: BTreeMap<String, Spanned<Vec<Spanned<Vec<f64>>>>>,
+    #[serde(default)]
+    output: BTreeMap<String, Spanned<Vec<Spanned<Vec<f64>>>>>,
 }
 
 /// Converts raw values into the model, reporting positions in `text`.
@@ -247,7 +267,110 @@ impl Reader<'_> {
                 .as_ref()
                 .map(|note| note.get_ref().trim().to_string())
                 .filter(|note| !note.is_empty()),
+            moves: raw
+                .moves
+                .as_ref()
+                .map(|moves| self.moves(moves.get_ref()))
+                .transpose()?
+                .filter(|moves| !moves.is_empty()),
         })
+    }
+
+    fn moves(&self, raw: &RawMoves) -> Result<CueMoves, ParseError> {
+        let base = match &raw.r#in {
+            None => TimeBase::Seconds,
+            Some(text) => match text.get_ref().as_str() {
+                "seconds" => TimeBase::Seconds,
+                "beats" => TimeBase::Beats,
+                other => {
+                    return Err(self.error(
+                        text.span().start,
+                        format!(
+                            "\"{other}\" is not a time to count in (expected seconds or beats)"
+                        ),
+                    ));
+                }
+            },
+        };
+        let end = match &raw.end {
+            None => MovesEnd::Hold,
+            Some(text) => match text.get_ref().as_str() {
+                "hold" => MovesEnd::Hold,
+                "loop" => MovesEnd::Loop,
+                other => {
+                    return Err(self.error(
+                        text.span().start,
+                        format!("\"{other}\" is not an end for moves (expected hold or loop)"),
+                    ));
+                }
+            },
+        };
+        let controls = self.lanes(&raw.controls)?;
+        let output = self.lanes(&raw.output)?;
+        let length = match &raw.length {
+            Some(length) if length.get_ref().is_finite() && *length.get_ref() >= 0.0 => {
+                *length.get_ref()
+            }
+            Some(length) => {
+                return Err(self.error(
+                    length.span().start,
+                    format!("{} is not a length for moves", length.get_ref()),
+                ));
+            }
+            None => controls
+                .values()
+                .chain(output.values())
+                .filter_map(|lane| lane.points.last())
+                .fold(0.0, |longest: f64, point| longest.max(point.at)),
+        };
+        Ok(CueMoves {
+            base,
+            length,
+            end,
+            controls,
+            output,
+        })
+    }
+
+    fn lanes(
+        &self,
+        raw: &BTreeMap<String, Spanned<Vec<Spanned<Vec<f64>>>>>,
+    ) -> Result<BTreeMap<String, Lane>, ParseError> {
+        let mut lanes = BTreeMap::new();
+        for (name, points) in raw {
+            let mut lane = Lane::default();
+            for (index, point) in points.get_ref().iter().enumerate() {
+                let bad = |why: &str| {
+                    Err(self.error(point.span().start, format!("a point of `{name}` {why}")))
+                };
+                let Some((at, numbers)) = point.get_ref().split_first() else {
+                    return bad("is empty (write [time, value])");
+                };
+                if !(at.is_finite() && *at >= 0.0) || numbers.iter().any(|n| !n.is_finite()) {
+                    return bad("has a number that cannot be used");
+                }
+                if numbers.len() > MAX_VALUES {
+                    return bad("has more than a time and three numbers");
+                }
+                if index == 0 {
+                    lane.values = numbers.len();
+                } else if lane.values != numbers.len() {
+                    return bad("has another count of numbers than the one before it");
+                }
+                if lane.points.last().is_some_and(|before| before.at > *at) {
+                    return bad("is earlier than the one before it");
+                }
+                let mut value = [0.0; MAX_VALUES];
+                for (slot, number) in value.iter_mut().zip(numbers) {
+                    *slot = *number as f32;
+                }
+                lane.points.push(Move { at: *at, value });
+            }
+            if !lane.points.is_empty() {
+                lanes.insert(name.clone(), lane);
+            }
+        }
+        Ok(lanes)
     }
 
     fn settings(&self, raw: &RawSettings) -> Result<CueSettings, ParseError> {
@@ -870,6 +993,63 @@ cues = [
             SceneRef::Path(PathBuf::from("scenes/a.synScene")),
             "path scene"
         );
+        Ok(())
+    }
+
+    fn cue_with(moves: &str) -> String {
+        format!("[[sections]]\nname = \"a\"\ncues = [{{ scene = \"x\", moves = {moves} }}]\n")
+    }
+
+    #[test]
+    fn a_cue_without_moves_has_none_and_a_short_recording_fills_the_rest_in() -> Result<()> {
+        let old = parse("[[sections]]\nname = \"a\"\ncues = [{ scene = \"x\" }]\n")?;
+        assert_eq!(old.sections[0].cues[0].moves, None, "an older playlist");
+        let text = cue_with("{ controls = { zoom = [[0, 1], [2.5, 0.5]], flash = [[3]] } }");
+        let playlist = parse(&text)?;
+        let moves = playlist.sections[0].cues[0]
+            .moves
+            .as_ref()
+            .ok_or_else(|| anyhow!("no moves"))?;
+        assert_eq!(
+            moves.base,
+            TimeBase::Seconds,
+            "seconds unless it says beats"
+        );
+        assert_eq!(moves.end, MovesEnd::Hold, "holds unless it says loop");
+        assert!(
+            (moves.length - 3.0).abs() < 1e-9,
+            "as long as its last point"
+        );
+        assert_eq!(
+            moves.controls.get("flash").map(|l| l.values),
+            Some(0),
+            "a press"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn moves_that_cannot_be_played_are_refused_where_they_are() -> Result<()> {
+        for (moves, says) in [
+            ("{ in = \"bars\" }", "seconds or beats"),
+            ("{ end = \"stop\" }", "hold or loop"),
+            ("{ length = -1 }", "length"),
+            ("{ controls = { zoom = [[]] } }", "empty"),
+            ("{ controls = { zoom = [[2, 1], [1, 1]] } }", "earlier"),
+            (
+                "{ controls = { zoom = [[0, 1], [1, 1, 1]] } }",
+                "another count",
+            ),
+            (
+                "{ controls = { zoom = [[0, 1, 2, 3, 4]] } }",
+                "three numbers",
+            ),
+            ("{ controls = { zoom = [[0, nan]] } }", "cannot be used"),
+        ] {
+            let error = err_of(&cue_with(moves))?;
+            assert_eq!(error.line, 3, "{moves}: the cue's line");
+            assert!(error.to_string().contains(says), "{moves}: {error}");
+        }
         Ok(())
     }
 }
