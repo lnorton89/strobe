@@ -271,6 +271,8 @@ pub struct App {
     /// The event loop's mailbox, for the accessibility layer's events
     /// (U-10).
     proxy: EventLoopProxy<UserEvent>,
+    /// Turns the loop while Windows holds it (D1350).
+    pulse: Option<crate::pulse::Pulse>,
 }
 
 impl App {
@@ -283,6 +285,7 @@ impl App {
     ) -> Self {
         Self {
             proxy,
+            pulse: None,
             cli,
             library: Some(library),
             scan_error,
@@ -360,6 +363,9 @@ impl ApplicationHandler<UserEvent> for App {
                 running.place_output(event_loop, &self.cli);
                 self.running = Some(running);
                 self.started = true;
+                let proxy = self.proxy.clone();
+                self.pulse =
+                    crate::pulse::Pulse::start(move || proxy.send_event(UserEvent::Turn).is_ok());
             }
             Err(message) => {
                 self.failure = Some(message);
@@ -375,14 +381,35 @@ impl ApplicationHandler<UserEvent> for App {
         self.settle(event_loop);
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
-        let UserEvent::Access(event) = event;
-        if let Some(running) = self.running.as_mut() {
-            running.access_event(event);
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        match event {
+            UserEvent::Access(event) => {
+                if let Some(running) = self.running.as_mut() {
+                    running.access_event(event);
+                }
+            }
+            UserEvent::Turn => self.turn(event_loop, true),
         }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.turn(event_loop, false);
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.pulse = None;
+        if let Some(running) = self.running.take() {
+            running.shutdown();
+        }
+        // A preset saved a moment before quitting is on the disk (D1213).
+        crate::preset_writer::settle();
+    }
+}
+
+impl App {
+    /// One turn of the frame loop: asks for what is due and says when to be
+    /// woken. `held` when Windows holds the loop and [`crate::pulse`] asked.
+    fn turn(&mut self, event_loop: &ActiveEventLoop, held: bool) {
         // The frame loop is alive: one counter bump for the stall watchdog
         // (R-13).
         strobe_diag::stall::beat(strobe_diag::stall::Phase::Housekeeping);
@@ -394,16 +421,11 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(running) = self.running.as_mut() {
             let wake = running.schedule(event_loop);
             event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
+            if let Some(pulse) = &self.pulse {
+                pulse.back_at(wake, held);
+            }
         }
         self.settle(event_loop);
-    }
-
-    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(running) = self.running.take() {
-            running.shutdown();
-        }
-        // A preset saved a moment before quitting is on the disk (D1213).
-        crate::preset_writer::settle();
     }
 }
 
