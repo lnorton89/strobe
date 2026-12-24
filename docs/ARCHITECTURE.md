@@ -523,7 +523,8 @@ Portable modules (no egui, unit-tested anywhere): `color`, `palette`,
 `motion`, `icon`, `workspace` (the pane model and how it fits a window),
 `prefs`, `commands`, and `library` (search, filter, health and stepping). The
 egui layer is `ui/`: `theme`, `motion` and `icon` bind the portable ones;
-`fonts` loads the system's Segoe UI (D465); `widgets`, `form` (pages, group
+`fonts` installs the bundled Google Sans Flex and the system's Segoe UI
+behind it (D465, D1250); `widgets`, `form` (pages, group
 cards, setting rows, toggles, fields: the grammar every pane uses, D466) and
 `modal` are the shared vocabulary; `shell` composes `chrome` (title bar and
 rail), `side` (the side panel), `perform`, `transport`, `macros` and `help`

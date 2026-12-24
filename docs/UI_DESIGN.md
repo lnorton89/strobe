@@ -634,6 +634,10 @@ Theme requirements:
 - control rail separated from background;
 - status colours distinguishable without relying on hue alone.
 
+**Typeface.** Text is Google Sans Flex, Regular and Medium, with tabular
+digits so a counting number holds still; code is Consolas and icons are
+Material Symbols (D1250, `ui::fonts`).
+
 ## 19. Scene identity colour
 
 A stable scene identity colour may be derived from scene metadata.

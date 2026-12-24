@@ -50,6 +50,11 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The licence of the typeface compiled into the app (D1250), relative to
+/// the workspace root. It is no crate's file, so the notices take it by
+/// name.
+const FONT_LICENCE: &str = "crates/strobe-app/assets/fonts/OFL.txt";
+
 /// The committed list, relative to the workspace root.
 const FILE: &str = "THIRD_PARTY.md";
 
@@ -63,7 +68,15 @@ const TARGET: &str = "x86_64-pc-windows-msvc";
 pub(crate) fn run(check: bool, notices: Option<&Path>) -> Result<()> {
     let packages = shipped()?;
     if let Some(path) = notices {
-        let text = notices_text(&packages)?;
+        let font = std::fs::read_to_string(FONT_LICENCE)
+            .with_context(|| format!("could not read {FONT_LICENCE}"))?
+            .replace("\r\n", "\n");
+        let mut text = notices_text(&packages)?;
+        let _ = writeln!(
+            text,
+            "{RULE}\nGoogle Sans Flex, the typeface compiled into strobe.exe\n\n{}",
+            font.trim_end()
+        );
         std::fs::write(path, text)
             .with_context(|| format!("could not write {}", path.display()))?;
         println!("wrote {} ({} crates)", path.display(), packages.len());
@@ -368,6 +381,19 @@ fn list(people: &[(String, &str)], packages: &[Package], angle: &str, spout: &st
         "| SpoutLibrary.dll, Spout {spout}, for Spout output and input | BSD-2-Clause | \
          https://github.com/leadedge/Spout2 |"
     );
+    let _ = writeln!(out, "\n## Typefaces\n");
+    let _ = writeln!(
+        out,
+        "Compiled into `strobe.exe`, beside those the crates below carry. The licence is \
+         [{FONT_LICENCE}]({FONT_LICENCE}), and the release zip's `THIRD-PARTY-NOTICES.txt` \
+         has it in full.\n"
+    );
+    let _ = writeln!(out, "| Typeface | Licence | Source |\n|---|---|---|");
+    let _ = writeln!(
+        out,
+        "| Google Sans Flex, Regular and Medium cuts | OFL-1.1 | \
+         https://github.com/google/fonts/tree/main/ofl/googlesansflex |"
+    );
     let _ = writeln!(out, "\n## Crates\n");
     let _ = writeln!(
         out,
@@ -485,10 +511,12 @@ fn spdx_ids(expression: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The line between the parts of the notices.
+const RULE: &str =
+    "-------------------------------------------------------------------------------";
+
 /// The text of `THIRD-PARTY-NOTICES.txt`.
 fn notices_text(packages: &[Package]) -> Result<String> {
-    const RULE: &str =
-        "-------------------------------------------------------------------------------";
     // Each distinct licence text once, numbered in order of first use.
     let mut texts: Vec<String> = Vec::new();
     let mut index: BTreeMap<String, usize> = BTreeMap::new();
