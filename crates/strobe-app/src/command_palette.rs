@@ -455,7 +455,8 @@ fn unavailable(command: CommandId, availability: Availability) -> Option<&'stati
         | CommandId::ToggleTestCard
         | CommandId::TakeStaged
         | CommandId::EjectStaged
-        | CommandId::StageNext => None,
+        | CommandId::StageNext
+        | CommandId::NextPalette => None,
     }
 }
 
@@ -1294,6 +1295,7 @@ mod tests {
                 advance: strobe_playlist::Origin::Builtin,
                 transition: strobe_playlist::Origin::Builtin,
                 meta: strobe_playlist::Origin::Builtin,
+                palette: strobe_playlist::Origin::Builtin,
             },
             moves: 0,
             preset: None,

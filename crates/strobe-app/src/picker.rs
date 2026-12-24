@@ -44,6 +44,9 @@ pub enum Purpose {
     DropFolder,
     /// A venue trust file (D294), put in the connect form's field.
     TrustFile,
+    /// A picture a palette is taken from (D1273), read as soon as it is
+    /// chosen.
+    PalettePicture,
 }
 
 impl Purpose {
@@ -70,6 +73,9 @@ impl Purpose {
                 .set_title("Choose the venue trust file")
                 .add_filter("Strobe trust file", &["trust"])
                 .add_filter("Any file", &["*"]),
+            Self::PalettePicture => dialog
+                .set_title("Take a palette from a picture")
+                .add_filter("Picture", &crate::colour_palettes::PICTURES),
         }
     }
 
@@ -77,7 +83,11 @@ impl Purpose {
     const fn folder(self) -> bool {
         match self {
             Self::SceneFolder | Self::DropFolder => true,
-            Self::Playlist | Self::SavePlaylist | Self::Shadertoy | Self::TrustFile => false,
+            Self::Playlist
+            | Self::SavePlaylist
+            | Self::Shadertoy
+            | Self::TrustFile
+            | Self::PalettePicture => false,
         }
     }
 }
@@ -186,6 +196,7 @@ mod tests {
             Purpose::SavePlaylist,
             Purpose::Shadertoy,
             Purpose::TrustFile,
+            Purpose::PalettePicture,
         ] {
             assert!(!purpose.folder(), "{purpose:?} picks a file");
         }

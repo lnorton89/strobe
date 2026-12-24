@@ -409,7 +409,7 @@ impl Analyzer {
             song_peak: [PeakTracker::new(RMS_FLOOR); CHANNELS],
             song: [Follower::default(); CHANNELS],
             microphone: true,
-            room: Room::default(),
+            room: Room::new(bins),
             playing: false,
             flux_peak: [PeakTracker::new(FLUX_FLOOR); CHANNELS],
             flux_average: [0.0; CHANNELS],
@@ -500,7 +500,7 @@ impl Analyzer {
     /// this one's. The clocks, the beat grid and the tempo are untouched
     /// (D328).
     pub fn rebase_gain(&mut self) {
-        self.room = Room::default();
+        self.room.forget();
         self.playing = false;
         self.tempo.set_rate(1.0 / self.hop_dt);
         self.tempo.silence();
@@ -765,6 +765,7 @@ impl Analyzer {
         if self.hop_end >= FFT_LEN as u64 {
             let highs = reading.rms.iter().skip(Band::MidHigh.index()).copied();
             self.playing = self.room.hear(
+                &self.magnitude,
                 self.fine.iter().copied().chain(highs),
                 rms[0],
                 self.hop_dt,

@@ -1989,7 +1989,7 @@ fn the_deck_mixes_over_a_show_mid_transition_in_its_own_target_and_holds_at_stag
     let mut rig = Rig::new(&headless)?;
     let mut show = Show::new(None, playlist(), &library.library, None, None);
     rig.load(&mut show)?;
-    let deck = Compositor::new(rig.gl, &rig.caps, SIZE)?;
+    let mut deck = Compositor::new(rig.gl, &rig.caps, SIZE)?;
     let blue = library
         .library
         .entries
@@ -2049,6 +2049,22 @@ fn the_deck_mixes_over_a_show_mid_transition_in_its_own_target_and_holds_at_stag
     assert_eq!(
         after, shows,
         "the deck drew into its own target: the show's mix is as it was"
+    );
+
+    // The same over the show's transition in another mode (D1325): blue
+    // light on top of the red and green the show is mixing.
+    deck.prepare_layers()?;
+    deck.render_layer(
+        rig.compositor.output_texture(),
+        staged.player.output_texture(),
+        strobe_gfx::Layer::Add,
+        1.0,
+        [1.0, 0.0],
+    );
+    let added = centre_of(&deck.read_output(), deck.size())?;
+    assert!(
+        added[0].abs_diff(shows[0]) < 3 && added[1].abs_diff(shows[1]) < 3 && added[2] > 250,
+        "Add keeps the show's picture and lights it blue: {shows:?} then {added:?}"
     );
 
     // Held at the staged scene: the output is blue alone, and the show,
@@ -2128,12 +2144,14 @@ fn engaging_the_deck_over_a_show_compiles_nothing_once_its_mixer_is_built() -> R
         &mut rig.audio,
     )
     .map_err(|error| anyhow!("staging failed: {error}"))?;
+    deck.prepare_layers()?;
     let built = rig.gl.shader_compiles();
     // The fader leaves 0: the staged scene takes the live size, the mixer
-    // is resized to it, and frames are mixed.
+    // is resized to it, and frames are mixed, in a different mode each time
+    // (D1325).
     staged.player.resize(SIZE)?;
     deck.resize(SIZE)?;
-    for _ in 0..30 {
+    for frame in 0..30 {
         rig.frame(&mut show);
         staged.advance(
             DT,
@@ -2142,19 +2160,19 @@ fn engaging_the_deck_over_a_show_compiles_nothing_once_its_mixer_is_built() -> R
             [2026.0, 9.0, 10.0, 0.0],
         );
         if let Some(live) = rig.active.as_ref() {
-            deck.render(
-                live.player.output_texture(),
-                staged.player.output_texture(),
-                strobe_gfx::Blend::Crossfade,
-                0.5,
-            );
+            let (live, staged) = (live.player.output_texture(), staged.player.output_texture());
+            let modes = strobe_app::deck::DeckMode::ALL;
+            match modes[frame % modes.len()].layer() {
+                None => deck.render(live, staged, strobe_gfx::Blend::Crossfade, 0.5),
+                Some(layer) => deck.render_layer(live, staged, layer, 0.5, [1.0, 0.0]),
+            }
         }
     }
     deck.resize([16, 16])?;
     assert_eq!(
         rig.gl.shader_compiles(),
         built,
-        "engaging, mixing and releasing the deck compiled nothing"
+        "engaging, mixing, changing mode and releasing the deck compiled nothing"
     );
     show.finish();
     Ok(())

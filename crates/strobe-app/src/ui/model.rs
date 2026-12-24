@@ -59,6 +59,10 @@ pub enum Action {
     /// Move the staged deck's fader: how much of the staged scene the output
     /// shows, 0 to 1 (U-32, D974).
     DeckMix(f32),
+    /// Lay the staged scene over the live one in this mode (D1325).
+    DeckMode(crate::deck::DeckMode),
+    /// The mode a mapped controller picked, by its place or a step.
+    DeckModePick(strobe_io::Pick),
     /// Take the staged scene: mix it in over the manual change length and
     /// make it the live scene (U-32).
     DeckTake,
@@ -75,6 +79,8 @@ pub enum Action {
     Reload,
     /// Start the playing scene's script over, as a load would (D911).
     RestartScript,
+    /// Something of the output's palettes (D1270).
+    Palette(crate::colour_palettes::Act),
     /// Generate controls for the playing scene in a worker process (D202).
     GenerateControls,
     /// Stop the generate worker.
@@ -586,8 +592,12 @@ pub struct StagedControls<'a> {
 pub struct DeckPanel {
     /// How much of the staged scene the output shows, 0 to 1.
     pub mix: f32,
+    /// How it is laid over the live scene.
+    pub mode: crate::deck::DeckMode,
     /// A Take is running the fader.
     pub taking: bool,
+    /// The staged scene alone is held over a playlist (D977).
+    pub held: bool,
     /// The controls pane is pointed at the staged scene (U-34).
     pub controls_staged: bool,
     /// The fader can mix: a scene is live and nothing else is changing it.
@@ -603,7 +613,9 @@ impl Default for DeckPanel {
     fn default() -> Self {
         Self {
             mix: 0.0,
+            mode: crate::deck::DeckMode::Mix,
             taking: false,
+            held: false,
             controls_staged: false,
             can_mix: false,
             playlist: false,
@@ -757,6 +769,8 @@ pub struct CueDraft {
     pub preset: String,
     /// The cue's media path; empty for none (D217).
     pub media: String,
+    /// The palette's name; empty to inherit (D1272).
+    pub palette: String,
     /// A Shadertoy URL or id to import and add after the cue (D229).
     pub shadertoy: String,
 }
@@ -816,6 +830,8 @@ pub enum AddKind {
     Macro,
     /// The staged deck's fader (U-32).
     Deck,
+    /// The staged deck's blend mode (D1327).
+    DeckMode,
 }
 
 /// The MAP pane's "add" form.
@@ -973,6 +989,10 @@ pub struct Model<'a> {
     pub media: Option<MediaPanel<'a>>,
     /// The output-wide meta controls of the playing scene's session (D180).
     pub meta: Option<&'a mut ControlBank>,
+    /// The palettes the output can be put into, and the picker's state.
+    pub palettes: &'a mut crate::colour_palettes::Palettes,
+    /// The palette the playing session asks for, by name.
+    pub palette: Option<&'a str>,
     /// The live preview, once a scene has rendered.
     pub preview: Option<Preview>,
     /// Another Strobe controls this one (D514): the preview is left out
@@ -1183,6 +1203,7 @@ mod tests {
 #[cfg(test)]
 mod kept_tests {
     use super::*;
+    use crate::colour_palettes::Act;
 
     /// Where what an action chose is kept.
     #[derive(Debug, PartialEq, Eq)]
@@ -1226,6 +1247,7 @@ mod kept_tests {
             Action::SetDropFolder { .. } => Preference("drop_folder.folder"),
             Action::SetCustomTitleBar(_) => Preference("custom_title_bar"),
             Action::DismissNotice => Preference("carry_over_offered"),
+            Action::DeckMode(_) | Action::DeckModePick(_) => Preference("fades.staged"),
             Action::ConnectDesktop => Preference("remote.host"),
             Action::SelectAudioInput(_)
             | Action::SetReactivity(_)
@@ -1284,6 +1306,9 @@ mod kept_tests {
             Action::SetOutputVisible(_) | Action::ToggleFullscreen => ThisRun("D96"),
             Action::SetLanRemote(_) => ThisRun("D254"),
             Action::SetMedia(_) => ThisRun("D217"),
+            // Until the show, whose resume file names it, or a preset keeps it.
+            Action::Palette(Act::Choose(_) | Act::Next) => ThisRun("D1272"),
+            Action::Palette(Act::SaveDraft | Act::Delete(_)) => OwnFile,
             Action::SetDesktopAccess(_) => ThisRun("D275"),
             Action::Preview(_)
             | Action::ClosePreview
@@ -1367,6 +1392,8 @@ mod kept_tests {
             Action::SetCustomTitleBar(false),
             Action::DismissNotice,
             Action::ConnectDesktop,
+            Action::DeckMode(crate::deck::DeckMode::Add),
+            Action::DeckModePick(strobe_io::Pick::Step(1)),
         ] {
             let Kept::Preference(key) = kept(&action) else {
                 anyhow::bail!("{action:?} is a setting kept in the preferences");
@@ -1386,6 +1413,7 @@ mod kept_tests {
             (Action::SetDesktopAccess(true), "D275"),
             (Action::SetOutputVisible(true), "D96"),
             (Action::SetMedia(None), "D217"),
+            (Action::Palette(Act::Choose(None)), "D1272"),
         ] {
             assert_eq!(
                 kept(&action),

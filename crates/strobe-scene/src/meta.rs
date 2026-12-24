@@ -22,6 +22,12 @@
 //! controls by a `meta/` prefix or `bank: "meta"` on `setControl` and its
 //! relatives.
 //!
+//! One control is Strobe's own and last in the list: `palette_amount`, how
+//! far the picture is put into the palette chosen for the output (D1270).
+//! Which palette that is is a name, not a number, so it is kept beside the
+//! bank ([`crate::palette::Choice`]) and handed to the stage by
+//! [`MetaValues::with_palette`].
+//!
 //! Strobe models them as a second [`ControlBank`] built from definitions
 //! that go through the same validation as a scene's `CONTROLS`
 //! ([`ControlDef::from_raw`]). That is deliberate: clamping, toggles
@@ -52,6 +58,7 @@
 use crate::control::{ControlBank, ControlDef};
 use crate::error::SceneError;
 use crate::json::RawControl;
+use crate::palette::Ramp;
 
 /// The meta controls, as `scene.json`-style control objects.
 ///
@@ -77,8 +84,16 @@ const DEFINITIONS: &str = r#"[
     { "NAME": "low_color", "TYPE": "color", "DEF_COLOR": [0.3686, 0.0314, 0.0314], "UI_GROUP": "limit colors" },
     { "NAME": "high_color", "TYPE": "color", "DEF_COLOR": [0.8706, 0.502, 0.051], "UI_GROUP": "limit colors" },
     { "NAME": "transition", "TYPE": "bang", "UI_GROUP": "scene" },
-    { "NAME": "fit_or_fill", "TYPE": "toggle", "DEFAULT": 1, "UI_GROUP": "media" }
+    { "NAME": "fit_or_fill", "TYPE": "toggle", "DEFAULT": 1, "UI_GROUP": "media" },
+    { "NAME": "palette_amount", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 1.0, "UI_GROUP": "palette" }
 ]"#;
+
+/// The control that says how far the picture is put into the palette, and
+/// the title of its group: Strobe's own, not Synesthesia's (D1270).
+pub const PALETTE_AMOUNT: &str = "palette_amount";
+
+/// The group [`PALETTE_AMOUNT`] is in, where the palette picker goes.
+pub const PALETTE_GROUP: &str = "palette";
 
 /// Names the meta controls had before D578, and the control each now
 /// reaches. Strobe's `horizontal_mirror` drew what Synesthesia's
@@ -117,6 +132,7 @@ mod slot {
     pub(super) const HIGH_COLOR: usize = 13;
     pub(super) const TRANSITION: usize = 14;
     pub(super) const FIT_OR_FILL: usize = 15;
+    pub(super) const PALETTE_AMOUNT: usize = 16;
 }
 
 /// How far from its neutral value a number may be and still count as
@@ -317,6 +333,11 @@ pub struct MetaValues {
     /// Fit or Fill: `true` covers the frame with a picture, `false` fits it
     /// inside (`_Fit_or_Fill`, read by `_ratioFix`).
     pub fit_or_fill: bool,
+    /// The palette the picture is put into, if one is chosen. Not in the
+    /// bank: [`Self::with_palette`] sets it.
+    pub palette: Option<Ramp>,
+    /// How far: `0` as drawn, `1` all the way.
+    pub palette_amount: f32,
 }
 
 impl Default for MetaValues {
@@ -338,6 +359,8 @@ impl Default for MetaValues {
             high_color: [0.8706, 0.502, 0.051],
             transition: false,
             fit_or_fill: true,
+            palette: None,
+            palette_amount: 1.0,
         }
     }
 }
@@ -379,7 +402,24 @@ impl MetaValues {
             high_color: colour(slot::HIGH_COLOR, neutral.high_color),
             transition: flag(slot::TRANSITION),
             fit_or_fill: stored(slot::FIT_OR_FILL, 1.0) >= 0.5,
+            palette: None,
+            palette_amount: stored(slot::PALETTE_AMOUNT, 1.0).clamp(0.0, 1.0),
         }
+    }
+
+    /// These values with the picture put into `palette`.
+    #[must_use]
+    pub fn with_palette(mut self, palette: Option<Ramp>) -> Self {
+        self.palette = palette;
+        self
+    }
+
+    /// The palette the stage draws and how far, or `None` when it draws
+    /// none: no palette chosen, or an amount too small to see.
+    pub fn drawn_palette(&self) -> Option<(Ramp, f32)> {
+        self.palette
+            .filter(|_| self.palette_amount > NEUTRAL_EPSILON)
+            .map(|ramp| (ramp, self.palette_amount.min(1.0)))
     }
 
     /// Whether the output post stage would leave the picture untouched.
@@ -397,6 +437,7 @@ impl MetaValues {
             && !self.vert_mirror
             && !self.hor_mirror
             && !self.limit_colors
+            && self.drawn_palette().is_none()
     }
 }
 
@@ -460,7 +501,11 @@ mod tests {
     #[test]
     fn the_definitions_validate_and_names_are_distinct() -> Result<()> {
         let bank = bank()?;
-        assert_eq!(bank.defs().len(), 16, "the documented set");
+        assert_eq!(
+            bank.defs().len(),
+            17,
+            "the documented set and the palette's amount"
+        );
         for name in [
             "Master",
             "Vert Mirror",
@@ -508,6 +553,7 @@ mod tests {
             (slot::HIGH_COLOR, "high_color"),
             (slot::TRANSITION, "transition"),
             (slot::FIT_OR_FILL, "fit_or_fill"),
+            (slot::PALETTE_AMOUNT, PALETTE_AMOUNT),
         ] {
             assert_eq!(bank.find(name), Some(slot), "`{name}` sits at slot {slot}");
         }
@@ -708,6 +754,30 @@ mod tests {
         set(&mut bank, "limit colors", &[1.0])?;
         bank.tick(1.0);
         assert!(!MetaValues::read(&bank).post_is_neutral(), "on is a change");
+        Ok(())
+    }
+
+    #[test]
+    fn a_palette_counts_only_while_one_is_chosen_and_its_amount_shows() -> Result<()> {
+        let ramp = Ramp::new(&[[10, 20, 30], [200, 100, 50]]);
+        let mut bank = bank()?;
+        assert!(
+            MetaValues::read(&bank).post_is_neutral(),
+            "an amount of 1 with no palette draws nothing"
+        );
+        let chosen = MetaValues::read(&bank).with_palette(ramp);
+        assert!(!chosen.post_is_neutral(), "a palette is a change");
+        assert_eq!(
+            chosen.drawn_palette(),
+            ramp.map(|ramp| (ramp, 1.0)),
+            "all the way by default"
+        );
+        set(&mut bank, "Palette Amount", &[0.0])?;
+        bank.tick(1.0);
+        assert!(
+            MetaValues::read(&bank).with_palette(ramp).post_is_neutral(),
+            "at 0 the pass is skipped, palette and all"
+        );
         Ok(())
     }
 

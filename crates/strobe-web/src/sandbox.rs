@@ -533,12 +533,16 @@ impl Sandbox {
 
     /// The meta controls in [`Self::controls_json`]'s form (D841), each with
     /// the names it answered to before D578 as `ALIASES`, so the script
-    /// worker resolves a `meta/` name as the engine does.
+    /// worker resolves a `meta/` name as the engine does. The palette's
+    /// amount is left out: the player has no palettes to choose (D1270).
     pub fn meta_json(&self) -> String {
         let Some(meta) = self.meta.as_ref() else {
             return "[]".to_string();
         };
         let mut controls: Value = serde_json::from_str(&bank_json(meta)).unwrap_or_default();
+        if let Some(all) = controls.as_array_mut() {
+            all.retain(|control| control["NAME"] != strobe_scene::meta::PALETTE_AMOUNT);
+        }
         for control in controls.as_array_mut().into_iter().flatten() {
             let name = control["NAME"].as_str().unwrap_or_default().to_string();
             let aliases: Vec<&str> = strobe_scene::meta::ALIASES

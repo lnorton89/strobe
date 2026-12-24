@@ -44,6 +44,17 @@
 //! with defaults declared in the collection's own comment syntax are not
 //! read: a file must not need any uniform beyond the ones above.
 //!
+//! # Layers
+//!
+//! The staged deck can also lay its scene *over* the live one ([`Layer`],
+//! D1325). One more program does all four ways, compiled by
+//! [`Compositor::prepare_layers`] when a scene is staged: the CPU turns the
+//! layer and the fader's amount into four numbers ([`layer_terms`]) and the
+//! shader computes, for the live colour `a` and the staged colour `b`,
+//! `a * (k.x + k.y * b + k.z * luminance(b)) + k.w * b`, clamped to 1. There
+//! is no branch, so every layer costs the same, and changing it sets a
+//! uniform. A Take then mixes that picture with `b` alone by [`weights`].
+//!
 //! # What it renders into
 //!
 //! The mixed frame goes to the compositor's own RGBA8 target, the render
@@ -69,6 +80,32 @@ pub enum Blend {
     /// A custom transition added with [`Compositor::add_custom`]; the number
     /// is the handle it returned.
     Custom(usize),
+}
+
+/// How the staged deck lays its scene over the live one (D1325). At amount 0
+/// every one of them is the live picture untouched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layer {
+    /// `1 - (1 - a)(1 - b)`: lightens, and never clips.
+    Screen,
+    /// `a + b`, clipped at white.
+    Add,
+    /// `a * b`: darkens and tints.
+    Multiply,
+    /// `a * luminance(b)`: the live picture where the staged one is bright.
+    Mask,
+}
+
+/// The four numbers [`Layer`]'s shader takes, for `amount` of the layer
+/// (0 to 1; outside it, or not a number, is cleaned as a progress is).
+pub fn layer_terms(layer: Layer, amount: f32) -> [f32; 4] {
+    let m = clean_progress(amount);
+    match layer {
+        Layer::Screen => [1.0, -m, 0.0, m],
+        Layer::Add => [1.0, 0.0, 0.0, m],
+        Layer::Multiply => [1.0 - m, m, 0.0, 0.0],
+        Layer::Mask => [1.0 - m, 0.0, m, 0.0],
+    }
 }
 
 /// The weights `(outgoing, incoming)` a built-in blend gives the two frames
@@ -144,6 +181,7 @@ struct Mixer {
     weights: Option<glow::UniformLocation>,
     progress: Option<glow::UniformLocation>,
     ratio: Option<glow::UniformLocation>,
+    terms: Option<glow::UniformLocation>,
 }
 
 /// A custom transition's program and who still wants it.
@@ -169,6 +207,10 @@ pub struct Compositor {
     dialect: Dialect,
     vao: VertexArray,
     builtin: Mixer,
+    /// The layers' program, built when a scene is first staged.
+    layers: Option<Mixer>,
+    /// It was tried: a driver that refused it is not asked again.
+    layers_tried: bool,
     custom: Vec<Option<Custom>>,
     target: Texture,
     fbo: Framebuffer,
@@ -193,11 +235,26 @@ impl Compositor {
             dialect,
             vao,
             builtin,
+            layers: None,
+            layers_tried: false,
             custom: Vec::new(),
             target,
             fbo,
             kept: None,
         })
+    }
+
+    /// Compiles the program [`Self::render_layer`] draws with, the first time
+    /// it is called; after that it does nothing. The app calls it when a
+    /// scene is staged, so neither the fader nor a change of layer compiles
+    /// anything. A refusal is reported once.
+    pub fn prepare_layers(&mut self) -> Result<(), CompositorError> {
+        if std::mem::replace(&mut self.layers_tried, true) {
+            return Ok(());
+        }
+        let mixer = build(&self.gl, self.dialect, &layer_fragment(self.dialect))?;
+        self.layers = Some(mixer);
+        Ok(())
     }
 
     /// Compiles a custom transition (`vec4 transition(vec2 uv)`, see the
@@ -347,6 +404,35 @@ impl Compositor {
         self.mix_into(&self.fbo, from, to, blend, progress);
     }
 
+    /// Lays `staged` over `live` into the target: `amount` of `layer`, and
+    /// then `take`, the [`weights`] of that picture and of `staged` alone
+    /// (`[1, 0]` while no Take runs). Without [`Self::prepare_layers`], or
+    /// when the driver refused its program, it is a crossfade at `amount`.
+    ///
+    /// Allocates nothing and queries nothing, as [`Self::render`].
+    pub fn render_layer(
+        &self,
+        live: &Texture,
+        staged: &Texture,
+        layer: Layer,
+        amount: f32,
+        take: [f32; 2],
+    ) {
+        let Some(mixer) = &self.layers else {
+            self.render(live, staged, Blend::Crossfade, amount.max(take[1]));
+            return;
+        };
+        self.begin(&self.fbo, mixer, live, staged);
+        if let Some(loc) = &mixer.weights {
+            self.gl.uniform_vec2(loc, take);
+        }
+        if let Some(loc) = &mixer.terms {
+            self.gl.uniform_vec4(loc, layer_terms(layer, amount));
+        }
+        self.gl.draw_fullscreen_triangle();
+        self.gl.bind_framebuffer(None);
+    }
+
     /// Copies the frame last mixed into a spare target, which
     /// [`Self::kept_mix`] then returns. A transition that is cut short by
     /// the next cue uses it as the picture it leaves, so the screen does not
@@ -383,10 +469,6 @@ impl Compositor {
     ) {
         let gl = &self.gl;
         let [width, height] = self.size();
-        gl.plain_state();
-        gl.bind_vertex_array(&self.vao);
-        gl.bind_framebuffer(Some(target));
-        gl.viewport(width, height);
         let custom = match blend {
             Blend::Custom(handle) => self
                 .custom
@@ -396,12 +478,7 @@ impl Compositor {
             Blend::Crossfade | Blend::FadeThroughBlack => None,
         };
         let mixer = custom.unwrap_or(&self.builtin);
-        gl.use_program(&mixer.program);
-        gl.bind_unit(0, from);
-        gl.bind_unit(1, to);
-        if let Some(loc) = &mixer.size {
-            gl.uniform_vec2(loc, [width as f32, height as f32]);
-        }
+        self.begin(target, mixer, from, to);
         if let Some(loc) = &mixer.weights {
             let [wa, wb] = weights(blend, progress);
             gl.uniform_vec2(loc, [wa, wb]);
@@ -414,6 +491,22 @@ impl Compositor {
         }
         gl.draw_fullscreen_triangle();
         gl.bind_framebuffer(None);
+    }
+
+    /// Points the state at `target` and `mixer`, with the two frames bound.
+    fn begin(&self, target: &Framebuffer, mixer: &Mixer, from: &Texture, to: &Texture) {
+        let gl = &self.gl;
+        let [width, height] = self.size();
+        gl.plain_state();
+        gl.bind_vertex_array(&self.vao);
+        gl.bind_framebuffer(Some(target));
+        gl.viewport(width, height);
+        gl.use_program(&mixer.program);
+        gl.bind_unit(0, from);
+        gl.bind_unit(1, to);
+        if let Some(loc) = &mixer.size {
+            gl.uniform_vec2(loc, [width as f32, height as f32]);
+        }
     }
 
     /// The mixed frame, e.g. for a UI preview.
@@ -502,6 +595,7 @@ fn mixer_of(gl: &Gl, program: Program) -> Mixer {
         weights: gl.uniform_location(&program, "u_weights"),
         progress: gl.uniform_location(&program, "progress"),
         ratio: gl.uniform_location(&program, "ratio"),
+        terms: gl.uniform_location(&program, "u_terms"),
         program,
     }
 }
@@ -520,6 +614,30 @@ fn builtin_fragment(dialect: Dialect) -> String {
          \x20   vec3 mixed = texture(u_from, uv).rgb * u_weights.x\n\
          \x20              + texture(u_to, uv).rgb * u_weights.y;\n\
          \x20   frag = vec4(mixed, 1.0);\n\
+         }}\n",
+        dialect.version_line(),
+        dialect.precision()
+    )
+}
+
+/// The fragment shader for the [`Layer`]s; the module docs have its sum.
+fn layer_fragment(dialect: Dialect) -> String {
+    format!(
+        "{}\n{}\
+         uniform sampler2D u_from;\n\
+         uniform sampler2D u_to;\n\
+         uniform vec2 u_size;\n\
+         uniform vec2 u_weights;\n\
+         uniform vec4 u_terms;\n\
+         out vec4 frag;\n\
+         void main() {{\n\
+         \x20   vec2 uv = gl_FragCoord.xy / u_size;\n\
+         \x20   vec3 live = texture(u_from, uv).rgb;\n\
+         \x20   vec3 staged = texture(u_to, uv).rgb;\n\
+         \x20   float light = dot(staged, vec3(0.2126, 0.7152, 0.0722));\n\
+         \x20   vec3 keep = u_terms.x + u_terms.y * staged + vec3(u_terms.z * light);\n\
+         \x20   vec3 laid = min(live * keep + u_terms.w * staged, 1.0);\n\
+         \x20   frag = vec4(laid * u_weights.x + staged * u_weights.y, 1.0);\n\
          }}\n",
         dialect.version_line(),
         dialect.precision()
@@ -574,6 +692,24 @@ mod tests {
             (quarter[0] - 0.5).abs() < 1e-6 && quarter[1] == 0.0,
             "a quarter of the way: half the outgoing frame, none of the incoming: {quarter:?}"
         );
+    }
+
+    #[test]
+    fn no_amount_of_any_layer_is_the_live_picture() {
+        for layer in [Layer::Screen, Layer::Add, Layer::Multiply, Layer::Mask] {
+            for amount in [0.0, -1.0, f32::NAN] {
+                let [keep, by_colour, by_light, plus] = layer_terms(layer, amount);
+                assert!(
+                    keep == 1.0 && by_colour == 0.0 && by_light == 0.0 && plus == 0.0,
+                    "{layer:?} at {amount}"
+                );
+            }
+            assert_eq!(
+                layer_terms(layer, 3.0),
+                layer_terms(layer, 1.0),
+                "{layer:?} past the end"
+            );
+        }
     }
 
     #[test]

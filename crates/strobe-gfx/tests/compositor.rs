@@ -2,10 +2,12 @@
 // Module:       compositor (integration test)
 // Description:  The transition compositor against a real GLSL compiler:
 //               crossfade and fade-through-black at known progress, a
-//               custom transition, the compile counter, and a resize that
-//               keeps a feedback scene's contents.
+//               custom transition, the staged deck's layers, the compile
+//               counter, and a resize that keeps a feedback scene's
+//               contents.
 //
-// Dependencies: anyhow; strobe-gfx (headless context, player, compositor)
+// Dependencies: anyhow; strobe-gfx (headless context, player, compositor, post);
+//               strobe-scene
 // ============================================================================
 
 //! Compositor tests.
@@ -18,11 +20,14 @@
 use anyhow::{Result, anyhow};
 use std::path::PathBuf;
 use strobe_gfx::{
-    Api, Blend, Caps, Compositor, FrameInputs, Headless, Mouse, Options, ScenePlayer,
+    Api, Blend, Caps, Compositor, FrameInputs, Headless, Layer, Mouse, Options, Post, ScenePlayer,
+    weights,
 };
 use strobe_scene::SceneFolder;
 use strobe_scene::audio::SCALARS;
 use strobe_scene::control::ControlBank;
+use strobe_scene::meta::MetaValues;
+use strobe_scene::palette::Ramp;
 use strobe_scene::scene::SceneDef;
 
 /// The target the tests render at.
@@ -475,6 +480,218 @@ fn a_staged_scene_mixes_at_half_before_and_after_it_takes_the_live_size() -> Res
         if let Some(code) = gl.error() {
             return Err(anyhow!("{api:?}: GL error 0x{code:x}"));
         }
+    }
+    Ok(())
+}
+
+const LAYERS: [Layer; 4] = [Layer::Screen, Layer::Add, Layer::Multiply, Layer::Mask];
+
+/// What `amount` of `layer` gives for a live and a staged channel value,
+/// `light` being the staged colour's luminance: the textbook blend, mixed in
+/// by the amount (added by it, for Add).
+fn laid(layer: Layer, live: f32, staged: f32, light: f32, amount: f32) -> f32 {
+    let full = match layer {
+        Layer::Screen => 1.0 - (1.0 - live) * (1.0 - staged),
+        Layer::Add => return (live + staged * amount).min(1.0),
+        Layer::Multiply => live * staged,
+        Layer::Mask => live * light,
+    };
+    live + (full - live) * amount
+}
+
+#[test]
+fn each_layer_lays_the_staged_scene_over_the_live_one_by_its_own_rule() -> Result<()> {
+    // D1325. Two flat colours with no channel at an end, one of them bright
+    // enough that Add clips.
+    const LIVE: [f32; 3] = [0.8, 0.4, 0.2];
+    const STAGED: [f32; 3] = [0.5, 0.25, 1.0];
+    let light = 0.2126 * STAGED[0] + 0.7152 * STAGED[1] + 0.0722 * STAGED[2];
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let live = folder(
+            "{}",
+            "vec4 renderMain() { return vec4(0.8, 0.4, 0.2, 1.0); }",
+        )?;
+        let staged = folder(
+            "{}",
+            "vec4 renderMain() { return vec4(0.5, 0.25, 1.0, 1.0); }",
+        )?;
+        let mut a = ScenePlayer::new(gl, &caps, &live, SIZE, Options::default())?;
+        let mut b = ScenePlayer::new(gl, &caps, &staged, SIZE, Options::default())?;
+        render(&mut a, &live, 1)?;
+        render(&mut b, &staged, 1)?;
+        let mut compositor = Compositor::new(gl, &caps, SIZE)?;
+        compositor.prepare_layers()?;
+        for layer in LAYERS {
+            for amount in [0.0, 0.5, 1.0] {
+                // No Take, one half way, and one that is done.
+                for take in [0.0, 0.5, 1.0] {
+                    compositor.render_layer(
+                        a.output_texture(),
+                        b.output_texture(),
+                        layer,
+                        amount,
+                        weights(Blend::Crossfade, take),
+                    );
+                    let px = pixel(&compositor.read_output(), SIZE, 16, 9)?;
+                    for channel in 0..3 {
+                        let over = laid(layer, LIVE[channel], STAGED[channel], light, amount);
+                        let expected = over + (STAGED[channel] - over) * take;
+                        assert!(
+                            near(px[channel], (expected * 255.0).round() as u8),
+                            "{api:?} {layer:?} amount {amount} take {take} channel {channel}: \
+                             expected {:.1}, got {px:?}",
+                            expected * 255.0
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(code) = gl.error() {
+            return Err(anyhow!("{api:?}: GL error 0x{code:x}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_palette_colours_what_a_layer_made_and_not_the_live_scene_alone() -> Result<()> {
+    // The palette (D1271) is on the finished frame, after the deck (D1325).
+    // One red: white comes out red and black stays black, so each pair here
+    // gives the opposite of what the live scene alone would.
+    const BLACK: &str = "vec4 renderMain() { return vec4(0.0, 0.0, 0.0, 1.0); }";
+    const WHITE: &str = "vec4 renderMain() { return vec4(1.0); }";
+    let mut values = MetaValues::default().with_palette(Ramp::new(&[[255, 0, 0]]));
+    values.palette_amount = 1.0;
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let (black, white) = (folder("{}", BLACK)?, folder("{}", WHITE)?);
+        let mut dark = ScenePlayer::new(gl, &caps, &black, SIZE, Options::default())?;
+        let mut light = ScenePlayer::new(gl, &caps, &white, SIZE, Options::default())?;
+        render(&mut dark, &black, 1)?;
+        render(&mut light, &white, 1)?;
+        let mut compositor = Compositor::new(gl, &caps, SIZE)?;
+        compositor.prepare_layers()?;
+        let mut post = Post::new(gl, &caps, SIZE)?;
+        for layer in LAYERS {
+            let lightens = match layer {
+                Layer::Screen | Layer::Add => true,
+                Layer::Multiply | Layer::Mask => false,
+            };
+            let (live, staged) = if lightens {
+                (&dark, &light)
+            } else {
+                (&light, &dark)
+            };
+            compositor.render_layer(
+                live.output_texture(),
+                staged.output_texture(),
+                layer,
+                1.0,
+                [1.0, 0.0],
+            );
+            assert!(
+                post.apply(compositor.output_texture(), &values)?,
+                "{api:?} {layer:?}: the palette is drawn"
+            );
+            let px = pixel(&post.read_output(), SIZE, 16, 9)?;
+            let expected = [if lightens { 255 } else { 0 }, 0, 0];
+            assert!(
+                (0..3).all(|channel| near(px[channel], expected[channel])),
+                "{api:?} {layer:?}: expected {expected:?}, got {px:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_layer_at_zero_is_the_live_picture_to_the_byte() -> Result<()> {
+    const RAMP: &str = "vec4 renderMain() { return vec4(_uv.x, _uv.y, _uv.x * _uv.y, 1.0); }";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let (ramp, blue) = (folder("{}", RAMP)?, folder("{}", BLUE)?);
+        let mut a = ScenePlayer::new(gl, &caps, &ramp, SIZE, Options::default())?;
+        let mut b = ScenePlayer::new(gl, &caps, &blue, SIZE, Options::default())?;
+        render(&mut a, &ramp, 1)?;
+        render(&mut b, &blue, 1)?;
+        let live = a.read_output();
+        let mut compositor = Compositor::new(gl, &caps, SIZE)?;
+        compositor.prepare_layers()?;
+        for layer in LAYERS {
+            for amount in [0.0, f32::NAN] {
+                compositor.render_layer(
+                    a.output_texture(),
+                    b.output_texture(),
+                    layer,
+                    amount,
+                    [1.0, 0.0],
+                );
+                assert!(
+                    compositor.read_output() == live,
+                    "{api:?} {layer:?} at {amount} changed the live picture"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn changing_the_layer_or_its_amount_compiles_nothing_and_asks_the_driver_nothing() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let (red, blue) = (folder("{}", RED)?, folder("{}", BLUE)?);
+        let mut a = ScenePlayer::new(gl, &caps, &red, SIZE, Options::default())?;
+        let mut b = ScenePlayer::new(gl, &caps, &blue, SIZE, Options::default())?;
+        render(&mut a, &red, 1)?;
+        render(&mut b, &blue, 1)?;
+        let mut compositor = Compositor::new(gl, &caps, SIZE)?;
+
+        // Never prepared, it is a crossfade rather than a black output.
+        compositor.render_layer(
+            a.output_texture(),
+            b.output_texture(),
+            Layer::Multiply,
+            0.5,
+            [1.0, 0.0],
+        );
+        let px = pixel(&compositor.read_output(), SIZE, 16, 9)?;
+        assert!(
+            near(px[0], 128) && near(px[2], 128),
+            "{api:?}: without its program a layer crossfades, got {px:?}"
+        );
+
+        compositor.prepare_layers()?;
+        let (compiles, queries) = (gl.shader_compiles(), gl.state_queries());
+        for step in 0..100 {
+            compositor.prepare_layers()?;
+            compositor.render_layer(
+                a.output_texture(),
+                b.output_texture(),
+                LAYERS[step % LAYERS.len()],
+                step as f32 / 100.0,
+                [1.0, 0.0],
+            );
+        }
+        assert_eq!(gl.shader_compiles(), compiles, "{api:?}: compiled");
+        assert_eq!(gl.state_queries(), queries, "{api:?}: queried (D497)");
     }
     Ok(())
 }

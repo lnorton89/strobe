@@ -295,6 +295,10 @@ pub struct Cli {
     /// is live: the staged deck's fader, for screenshots and timing (U-32).
     #[arg(long, value_name = "MIX")]
     pub stage_mix: Option<f32>,
+    /// Lay the staged scene over the live one in this mode: mix, screen,
+    /// add, multiply or mask (D1325), for this run instead of the saved one.
+    #[arg(long, value_name = "MODE", value_parser = deck_mode)]
+    pub stage_mode: Option<crate::deck::DeckMode>,
     /// Start with the output blacked out.
     #[arg(long)]
     pub blackout: bool,
@@ -582,6 +586,14 @@ impl Cli {
     pub fn no_boxes_over_the_show(&self) -> bool {
         self.fullscreen
     }
+}
+
+/// `--stage-mode`'s value.
+fn deck_mode(text: &str) -> Result<crate::deck::DeckMode, String> {
+    crate::deck::DeckMode::from_key(&text.to_ascii_lowercase()).ok_or_else(|| {
+        let keys = crate::deck::DeckMode::ALL.map(crate::deck::DeckMode::key);
+        format!("not one of {}", keys.join(", "))
+    })
 }
 
 #[cfg(test)]

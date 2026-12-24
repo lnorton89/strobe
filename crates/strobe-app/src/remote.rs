@@ -507,7 +507,7 @@ impl Remote {
         now: Instant,
         scene: Option<&strobe_scene::control::ControlBank>,
         meta: Option<&strobe_scene::control::ControlBank>,
-        deck: f32,
+        deck: strobe_io::midi_feedback::DeckState,
     ) {
         let out = &mut self.midi_feedback;
         let Some(sender) = out.sender.as_ref() else {

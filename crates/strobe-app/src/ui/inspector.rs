@@ -75,6 +75,7 @@ use super::reactions::{self, Ask, Editing};
 use super::tags;
 use super::theme::{self, SPACE_MD, SPACE_SM, SPACE_XS};
 use super::widgets::{self, Tone};
+use crate::colour_palettes::Act;
 use crate::generate::{Kept, Outcome, Review, Summary};
 use crate::icon::Icon;
 use crate::palette::Palette;
@@ -84,6 +85,7 @@ use egui::{Sense, Ui, Vec2};
 use strobe_io::target::BankId;
 use strobe_scene::control::{ControlBank, ControlKind};
 use strobe_scene::live::Kind;
+use strobe_scene::meta::PALETTE_GROUP;
 
 /// Which half of the playing scene's panel is drawn (D283).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -329,6 +331,7 @@ pub fn show(
                 react: None,
                 editing: editing.0,
                 marks: &scene_marks,
+                palettes: None,
             };
             let mut meta_pins = controls::Extras {
                 pinned: pinned_meta,
@@ -337,6 +340,7 @@ pub fn show(
                 react: None,
                 editing: editing.1,
                 marks: &meta_marks,
+                palettes: None,
             };
             // The folder's full path, so two libraries' folders of one name
             // keep their own (D820); its name where the path is not UTF-8,
@@ -345,6 +349,12 @@ pub fn show(
                 Some(staged) => scene_key(model, Some(staged.index)),
                 None => live_scene_key(model),
             };
+            meta_pins.palettes = Some(super::palettes::Panel {
+                palettes: &mut *model.palettes,
+                chosen: model.palette,
+                picking: model.picking,
+                asked: None,
+            });
             let ui_state = &mut *model.ui;
             let meta = model.meta.as_deref_mut();
             if staged_on {
@@ -421,6 +431,7 @@ pub fn show(
             }
             chosen_pins = (scene_pins.chosen.take(), meta_pins.chosen.take());
             chosen_learn = (scene_pins.learn.take(), meta_pins.learn.take());
+            actions.extend(meta_pins.palettes.take().and_then(|panel| panel.asked));
             if staged_on {
                 // Pins and learn name live controls; a staged row's name is
                 // not one of them until the scene is taken.
@@ -791,6 +802,7 @@ fn pinned_names(macros: &strobe_io::MacroSet) -> (Vec<String>, Vec<String>) {
             | strobe_io::Target::FavSlot { .. }
             | strobe_io::Target::Preset { .. }
             | strobe_io::Target::Deck
+            | strobe_io::Target::DeckMode
             | strobe_io::Target::Macro { .. }
             | strobe_io::Target::Action(_) => {}
         }
@@ -1671,6 +1683,9 @@ fn meta_section(
                 for index in 0..meta.defs().len() {
                     meta.set_default(index);
                 }
+                if let Some(panel) = pins.palettes.as_mut() {
+                    panel.asked = Some(Action::Palette(Act::Choose(None)));
+                }
             }
             let gap = ui.available_rect_before_wrap();
             if gap.width() > SPACE_MD * 2.0 {
@@ -1692,6 +1707,11 @@ fn meta_section(
     sections(ui, "output-groups", scale, layout, |ui, section| {
         card(ui, theme, |ui| {
             group_title(ui, theme, &super::cache::display_name(&section.title));
+            if section.title == PALETTE_GROUP
+                && let Some(panel) = pins.palettes.as_mut()
+            {
+                super::palettes::show(ui, theme, panel, scale);
+            }
             packed(
                 ui,
                 theme,

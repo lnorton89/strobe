@@ -87,6 +87,8 @@ block fails the build rather than rendering an empty section.
   gives it back (D559). `play-parity.spec.ts` plays what the app plays (D554):
   an include, added pictures for `IMAGES`, a cube map's six faces and a still
   `MEDIA` picture (D564), the picture read back, and presets.
+  `play-tab-audio.spec.ts` covers another tab's sound (D1280) with a stand-in for
+  the browser's picker, which a test cannot click; the stream it returns is real.
 
 ## In CI
 

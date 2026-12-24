@@ -75,6 +75,7 @@ use strobe_playlist::{
     LoopMode, Placement, Playlist, PlaylistClock, ResolvedCue, ResumePoint, SceneRef, SkipReason,
     Timeline, TimelineConfig, TransitionKind,
 };
+use strobe_scene::palette::Choice;
 
 /// Whether `new` has the same look as `old`, the cue that was live before a
 /// replace: what [`Show::prepare`] would apply is unchanged. Its position
@@ -85,6 +86,7 @@ fn same_cue(old: &ResolvedCue, new: &ResolvedCue) -> bool {
         && old.media == new.media
         && old.overrides == new.overrides
         && old.meta == new.meta
+        && old.palette == new.palette
 }
 
 /// A session's two control banks.
@@ -2291,6 +2293,7 @@ impl Show {
         session.restart_clock(start_time);
         resolve::reset_controls(&mut session.controls);
         resolve::reset_controls(&mut session.meta);
+        session.palette = Choice::default();
         let Some(cue) = self.clock.timeline().cues().get(index) else {
             return;
         };
@@ -2338,6 +2341,9 @@ impl Show {
         // 0.5 neutral, under its names or the old ones (D578).
         for problem in resolve::apply_overrides(&mut session.meta, &cue.resolved.meta.values) {
             log::warn!("playlist: cue {} meta: {problem}", index + 1);
+        }
+        if let Some(name) = cue.resolved.palette.as_deref() {
+            session.palette.set_by_cue(name);
         }
     }
 
@@ -2443,8 +2449,9 @@ impl Show {
             // What the last cue's recording did to them goes with that cue
             // (D1307).
             let back = self.moves.given_back(&live.meta);
-            let live = back.as_ref().unwrap_or(&live.meta);
-            session.meta.carry_unchanged_from(live);
+            let meta = back.as_ref().unwrap_or(&live.meta);
+            session.meta.carry_unchanged_from(meta);
+            session.palette.carry_from(&live.palette);
         }
         self.begin_moves(index, &session);
         let previous = env.active.replace(session);
@@ -2481,8 +2488,10 @@ impl Show {
         // over as they do between scenes (D207); one copy per cue, not per
         // frame.
         let before = session.meta.clone();
+        let palette = session.palette.clone();
         self.prepare(session, index, start_time, media);
         session.meta.carry_unchanged_from(&before);
+        session.palette.carry_from(&palette);
     }
 
     /// Takes `scene` out of the cache for a new cue, every pass cleared and

@@ -23,6 +23,7 @@
 //! those with the same table (`App::output_key`).
 
 use super::model::{Action, Model};
+use crate::colour_palettes::Act;
 use crate::commands::{Bindings, Chord, CommandId, Focus, Key, dispatch_with};
 use crate::workspace::Pane;
 use egui::Context;
@@ -346,6 +347,7 @@ pub fn run(command: CommandId, model: &mut Model<'_>, actions: &mut Vec<Action>)
         CommandId::ToggleFullscreen => actions.push(Action::ToggleFullscreen),
         CommandId::TapTempo => actions.push(Action::TapTempo),
         CommandId::NewSong => actions.push(Action::NewSong),
+        CommandId::NextPalette => actions.push(Action::Palette(Act::Next)),
         CommandId::UndoControls => actions.push(Action::UndoControls),
         CommandId::BackToScene => actions.push(Action::BackToScene),
         CommandId::FocusBrowserSearch => {

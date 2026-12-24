@@ -147,6 +147,9 @@ fn settings_pairs(settings: &CueSettings) -> Vec<(String, String)> {
     if let Some(meta) = &settings.meta {
         pairs.push(("meta".to_string(), value_table(&meta.values)));
     }
+    if let Some(palette) = &settings.palette {
+        pairs.push(("palette".to_string(), quote(palette)));
+    }
     pairs
 }
 
@@ -418,6 +421,7 @@ mod tests {
             meta: Some(MetaOverrides {
                 values: [("brightness".to_string(), ControlValue::Float(1.1))].into(),
             }),
+            palette: Some("Ember".into()),
         };
         playlist.shuffle = Some(ShuffleSpec {
             seed: u64::MAX,
@@ -442,6 +446,7 @@ mod tests {
         cue.settings.duration = Some(DurationSpec::Bars(32));
         cue.settings.transition = Some(TransitionSpec::cut());
         cue.settings.advance = Some(AdvanceMode::Manual);
+        cue.settings.palette = Some("none".into());
         cue.enabled = false;
         morning.cues.push(cue);
 

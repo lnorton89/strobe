@@ -554,6 +554,9 @@ pub struct FadePref {
     /// How long blackout takes to go dark and to come back, in seconds;
     /// 0 is a cut.
     pub blackout_seconds: f32,
+    /// How a staged scene is laid over the live one, by
+    /// [`crate::deck::DeckMode::key`] (D1327).
+    pub staged: String,
 }
 
 impl Default for FadePref {
@@ -562,6 +565,7 @@ impl Default for FadePref {
             manual: crate::fade::ManualChange::Cut.key().to_string(),
             manual_seconds: 1.0,
             blackout_seconds: 0.0,
+            staged: crate::deck::DeckMode::Mix.key().to_string(),
         }
     }
 }
