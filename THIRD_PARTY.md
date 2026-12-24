@@ -20,6 +20,14 @@ The release zip carries these next to the program. Their notices are in `LICENSE
 | vulkan-1.dll, the Khronos Vulkan loader, built with ANGLE m159-a7c66904 | Apache-2.0 | https://github.com/KhronosGroup/Vulkan-Loader |
 | SpoutLibrary.dll, Spout 2.007.018, for Spout output and input | BSD-2-Clause | https://github.com/leadedge/Spout2 |
 
+## Typefaces
+
+Compiled into `strobe.exe`, beside those the crates below carry. The licence is [crates/strobe-app/assets/fonts/OFL.txt](crates/strobe-app/assets/fonts/OFL.txt), and the release zip's `THIRD-PARTY-NOTICES.txt` has it in full.
+
+| Typeface | Licence | Source |
+|---|---|---|
+| Google Sans Flex, Regular and Medium cuts | OFL-1.1 | https://github.com/google/fonts/tree/main/ofl/googlesansflex |
+
 ## Crates
 
 Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc`), 278 in all, with the licence its authors published it under. The release zip's `THIRD-PARTY-NOTICES.txt` has each one's version and full licence text.

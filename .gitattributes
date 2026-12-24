@@ -10,3 +10,4 @@
 *.ico binary
 *.wav binary
 *.dll binary
+*.ttf binary

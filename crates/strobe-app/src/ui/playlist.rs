@@ -247,6 +247,9 @@ fn recovery(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
     ui.add_space(SPACE_XS);
 }
 
+/// What a button adds to its label's width: the padding either side.
+const BUTTON_PADDING: f32 = 24.0;
+
 /// The mark every place an edit can be made shows while the playlist
 /// differs from its file (D714): a word and an icon, not colour alone.
 pub(super) fn unsaved_chip(ui: &mut Ui, theme: &Palette) {
@@ -499,22 +502,41 @@ fn cue_card(
                 if dirty {
                     unsaved_chip(ui, theme);
                 }
+                let buttons = [
+                    (
+                        "Delete",
+                        CueEdit::Delete,
+                        "Remove this cue (Save to keep the change)",
+                    ),
+                    (
+                        "Disable",
+                        CueEdit::SetEnabled(false),
+                        "Keep it in the file but skip it; it is listed under Disabled cues",
+                    ),
+                    ("Duplicate", CueEdit::Duplicate, "A copy straight after it"),
+                    ("Down", CueEdit::MoveDown, "One place later in its section"),
+                    ("Up", CueEdit::MoveUp, "One place earlier in its section"),
+                ];
+                // The buttons fill from the right whatever room the title
+                // left them, so they take the next line where it is too
+                // little, rather than draw over the Unsaved chip.
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let needed: f32 = buttons
+                    .iter()
+                    .map(|(label, ..)| {
+                        let text = ui.painter().layout_no_wrap(
+                            (*label).to_owned(),
+                            font.clone(),
+                            egui::Color32::PLACEHOLDER,
+                        );
+                        text.size().x + BUTTON_PADDING + ui.spacing().item_spacing.x
+                    })
+                    .sum();
+                if ui.available_size_before_wrap().x < needed {
+                    ui.end_row();
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    for (label, edit, tip) in [
-                        (
-                            "Delete",
-                            CueEdit::Delete,
-                            "Remove this cue (Save to keep the change)",
-                        ),
-                        (
-                            "Disable",
-                            CueEdit::SetEnabled(false),
-                            "Keep it in the file but skip it; it is listed under Disabled cues",
-                        ),
-                        ("Duplicate", CueEdit::Duplicate, "A copy straight after it"),
-                        ("Down", CueEdit::MoveDown, "One place later in its section"),
-                        ("Up", CueEdit::MoveUp, "One place earlier in its section"),
-                    ] {
+                    for (label, edit, tip) in buttons {
                         if widgets::button(ui, theme, None, label)
                             .on_hover_text(tip)
                             .clicked()
