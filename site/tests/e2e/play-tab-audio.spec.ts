@@ -46,7 +46,9 @@ async function openPage(page: Page, support = true) {
           const context = new AudioContext();
           const tone = context.createOscillator();
           const out = context.createMediaStreamDestination();
-          tone.connect(out);
+          // Quieter than a microphone's room noise may be: in a tab it counts (D1341).
+          const quiet = new GainNode(context, { gain: 0.005 });
+          tone.connect(quiet).connect(out);
           tone.start();
           for (const track of out.stream.getAudioTracks()) stream.addTrack(track);
         }
