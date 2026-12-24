@@ -18,7 +18,8 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import os from "node:os";
 import path from "node:path";
@@ -96,6 +97,7 @@ run("cargo", [
 ]);
 if (!existsSync(WASM)) fail(`${path.relative(REPO, WASM)} was not built`);
 
+rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
 run("wasm-bindgen", ["--target", "web", "--no-typescript", "--out-dir", OUT, WASM]);
 
@@ -151,3 +153,17 @@ console.log(`build-engine: ${wasm.split(path.sep).pop()} is ${raw} bytes, ${gzip
 if (raw > BUDGET_RAW || gzip > BUDGET_GZIP) {
   fail(`the engine is over its size budget (${raw} > ${BUDGET_RAW} bytes or ${gzip} > ${BUDGET_GZIP} gzipped)`);
 }
+
+/*
+ * The two files go in a folder named by what is in them (D1344), and
+ * next.config.ts gives the page that name. They only work as a pair, and with
+ * fixed names a visitor who came during a deploy could be served one of each.
+ */
+const FILES = ["strobe_web.js", "strobe_web_bg.wasm"];
+const hash = createHash("sha256");
+for (const name of FILES) hash.update(readFileSync(path.join(OUT, name)));
+const build = hash.digest("hex").slice(0, 16);
+mkdirSync(path.join(OUT, build));
+for (const name of FILES) renameSync(path.join(OUT, name), path.join(OUT, build, name));
+writeFileSync(path.join(OUT, "build.json"), `${JSON.stringify({ build })}\n`);
+console.log(`build-engine: written to generated/engine/${build}/`);

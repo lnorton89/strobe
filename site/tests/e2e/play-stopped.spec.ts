@@ -59,7 +59,7 @@ function switchContext(page: Page, action: "lose" | "restore") {
 
 test("a frame that throws stops the loop and says so, with the scene kept", async ({ page }) => {
   await seed(page, { "main.glsl": BARS });
-  await page.route("**/generated/engine/strobe_web.js", async (route) => {
+  await page.route("**/generated/engine/*/strobe_web.js", async (route) => {
     const response = await route.fetch();
     const body = await response.text();
     await route.fulfill({

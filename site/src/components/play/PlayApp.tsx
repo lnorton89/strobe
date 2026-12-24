@@ -53,6 +53,7 @@ import {
   bytesToBase64,
   decodeShare,
   encodeShare,
+  fetchSceneFile,
   fetchShared,
   fileOrder,
   forSharing,
@@ -127,6 +128,8 @@ const STORAGE_KEY = "strobe.play.scene";
 const COMPILING_KEY = "strobe.play.compiling";
 /** Context losses this close together stop the scene running by itself (W-07). */
 const LOSS_WINDOW_MS = 10_000;
+/** After this long without the engine the page says the download is slow. */
+const SLOW_START_MS = 15_000;
 const RECOMPILE_MS = 450;
 const SCRIPT_DEADLINE_MS = 1000;
 /** What a script that posts to the page itself is told (D1169). */
@@ -241,6 +244,8 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
   const scalarNames = useRef<string[]>([]);
   const [renderer, setRenderer] = useState("");
   const [fatal, setFatal] = useState<string | null>(null);
+  /** The engine is taking long to arrive (D1344). */
+  const [slowStart, setSlowStart] = useState(false);
   /** The engine threw while drawing a frame, which a wasm trap leaves unusable (W-07). */
   const [stopped, setStopped] = useState<string | null>(null);
   /** A scene that is not run by itself, and why; Run it or Open blank answers (W-07). */
@@ -336,9 +341,12 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
 
   useEffect(() => {
     let cancelled = false;
+    // Not a deadline: on a slow line the download is only slow.
+    const slow = window.setTimeout(() => setSlowStart(true), SLOW_START_MS);
     (async () => {
       try {
-        const bindings = await loadEngine();
+        const bindings = await loadEngine().finally(() => window.clearTimeout(slow));
+        setSlowStart(false);
         if (cancelled || !canvas.current) return;
         if (!hasHardwareGl()) {
           setNotice(
@@ -366,7 +374,12 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
         : undefined;
       first ??= await decodeShare(window.location.hash).catch(() => undefined);
       const slug = new URLSearchParams(window.location.search).get("scene");
-      if (!first && slug) first = await fetchScene(slug).catch(() => undefined);
+      if (!first && slug) {
+        first = await fetchScene(slug).catch((caught: unknown) => {
+          setNotice(`Scene: ${String(caught)}`);
+          return undefined;
+        });
+      }
       // A scene that came from an address is not the visitor's own: it is
       // not stored until they edit it, so a friend's link never replaces
       // their autosaved work (W-06).
@@ -389,6 +402,7 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
     })();
     return () => {
       cancelled = true;
+      window.clearTimeout(slow);
       engine.current?.free();
       engine.current = null;
     };
@@ -823,9 +837,9 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
   /* ---- scene actions ---------------------------------------------------- */
 
   async function fetchScene(slug: string): Promise<Scene> {
-    const response = await fetch(`/generated/play/${encodeURIComponent(slug)}.json`);
+    const response = await fetchSceneFile(`/generated/play/${encodeURIComponent(slug)}.json`);
     if (!response.ok) throw new Error(`no scene ${slug}`);
-    const parsed = parseScene(await response.json(), LOCAL_BUDGET);
+    const parsed = parseScene(response.json, LOCAL_BUDGET);
     if (!parsed) throw new Error(`scene ${slug} has no main.glsl`);
     return parsed;
   }
@@ -1280,6 +1294,12 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
         <pre className="mt-3 whitespace-pre-wrap border border-hairline bg-panel p-4 font-mono text-sm text-bright">
           {fatal}
         </pre>
+        <p className="mt-4 text-secondary">
+          If this page worked before, the download may have failed.{" "}
+          <button type="button" className="underline" onClick={() => window.location.reload()}>
+            Reload
+          </button>
+        </p>
       </div>
     );
   }
@@ -1786,7 +1806,9 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
                 ? "Waiting for the graphics context"
                 : compiledOnce
                   ? `Compiled · ${renderer} · Ctrl+Enter compiles now`
-                  : "Starting the engine…"}
+                  : slowStart
+                    ? "Still downloading the engine. If nothing changes in a minute, reload the page."
+                    : "Starting the engine…"}
             </p>
           ) : null}
           {consoleLines.map((line, index) => (
