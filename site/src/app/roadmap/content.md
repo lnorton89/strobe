@@ -24,6 +24,22 @@ an LFO in time with the music. Attack, release and amount shape the movement.
 A preset saves what reacts as well as the values, so a playlist cue can bring its own
 movement with it.
 
+### No beat unless there is one
+
+With no input, or a quiet room, the picture no longer pulses to a made-up beat. Strobe
+says that it is listening and hears no music.
+
+### Closer to the music
+
+Quiet parts stay quieter than the drop that follows. Beats show about 17 ms sooner. The start
+of a bar is learned from where sections begin, and a stop just before the drop is
+no longer taken for a new song.
+
+### More audio settings
+
+Set each band's gain, how fast levels rise and fall, how much calmer a breakdown is, and how
+readily drops, breakdowns and new songs are called. They are all remembered.
+
 ### A limit on flashing
 
 An LFO turns at most three times a second, and a switch, list or button is moved by a

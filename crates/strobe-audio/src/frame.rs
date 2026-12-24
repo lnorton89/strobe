@@ -16,6 +16,7 @@
 //! `docs/OPEN_QUESTIONS.md`), so texture width is a setting and the
 //! meaning of a texel's channel is documented here and nowhere else.
 
+use crate::pulse::Pulse;
 use strobe_scene::audio::{SCALARS, silent_value};
 
 /// How wide each texture is, and how much time the level trail covers.
@@ -120,6 +121,16 @@ pub struct AudioFrame {
     /// Confidence 0 means no estimate; bars are then counted from the
     /// grid's zero (`downbeat`, D233, D1128). Not a uniform.
     pub downbeat: [f32; 2],
+    /// Whether something is playing, rather than an empty room or nothing
+    /// at all (D1227). Not a uniform.
+    pub playing: bool,
+    /// Where the beat is, when the tempo is sure (D1232). In the analyser's
+    /// own count: a grid carried across a change of source leaves it be.
+    /// Not a uniform.
+    pub pulse: Option<Pulse>,
+    /// How many times the input was opened: a gap in the sound as this
+    /// changes is the device's (D1232). Not a uniform.
+    pub inputs: u32,
     /// The analyser's sample rate in Hz, or 0 when no analyser made this
     /// frame (the synthetic track). Shadertoy's `iSampleRate` (I-09). Not a
     /// uniform of its own.
@@ -136,6 +147,9 @@ impl Clone for AudioFrame {
             energy: self.energy,
             grid_beats: self.grid_beats,
             downbeat: self.downbeat,
+            playing: self.playing,
+            pulse: self.pulse,
+            inputs: self.inputs,
             sample_rate: self.sample_rate,
         }
     }
@@ -150,8 +164,23 @@ impl Clone for AudioFrame {
         self.energy = source.energy;
         self.grid_beats = source.grid_beats;
         self.downbeat = source.downbeat;
+        self.playing = source.playing;
+        self.pulse = source.pulse;
+        self.inputs = source.inputs;
         self.sample_rate = source.sample_rate;
     }
+}
+
+/// One frame, as the detectors of what happens in the music hear it
+/// ([`AudioFrame::heard`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Heard {
+    /// The raw RMS of the whole signal and of the bass.
+    pub energy: [f32; 2],
+    /// Where the beat is.
+    pub pulse: Option<Pulse>,
+    /// How many times the input was opened.
+    pub inputs: u32,
 }
 
 impl AudioFrame {
@@ -170,7 +199,41 @@ impl AudioFrame {
             energy: [0.0; 2],
             grid_beats: 0.0,
             downbeat: [0.0; 2],
+            playing: false,
+            pulse: None,
+            inputs: 0,
             sample_rate: 0.0,
+        }
+    }
+
+    /// Makes this the frame of a source that hears nothing, in place:
+    /// [`Self::silent`] without allocating, unless a texture was emptied.
+    pub fn quiet(&mut self) {
+        for (value, name) in self.scalars.iter_mut().zip(SCALARS) {
+            *value = silent_value(name);
+        }
+        self.spectrum.fill([0.0, 0.0, 0.0, 0.5]);
+        self.level_trail.fill([0.0; 4]);
+        let width = self.shadertoy.len() / 2;
+        for (index, byte) in self.shadertoy.iter_mut().enumerate() {
+            *byte = if index < width { 0 } else { 128 };
+        }
+        self.energy = [0.0; 2];
+        self.grid_beats = 0.0;
+        self.downbeat = [0.0; 2];
+        self.playing = false;
+        self.pulse = None;
+        self.sample_rate = 0.0;
+    }
+
+    /// What the detectors of drops, breakdowns and new songs listen to: the
+    /// sound while something plays, and silence while nothing does, so people
+    /// talking are no breakdown (D1227).
+    pub fn heard(&self) -> Heard {
+        Heard {
+            energy: if self.playing { self.energy } else { [0.0; 2] },
+            pulse: self.pulse,
+            inputs: self.inputs,
         }
     }
 

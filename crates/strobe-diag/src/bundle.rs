@@ -612,16 +612,15 @@ pub fn start(job: Job) {
 
 /// Opens `path` (a folder or a file) with the system's own opener, without
 /// waiting for it.
+///
+/// # Errors
+///
+/// When nothing is at `path` (Explorer is not asked: it opens Documents for
+/// a path it cannot find, and says nothing), or the opener does not start.
 pub fn open_in_system(path: &Path) -> io::Result<()> {
-    let program = if cfg!(windows) {
-        "explorer"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    std::process::Command::new(program)
-        .arg(path)
+    let path = std::path::absolute(path)?;
+    fs::metadata(&path)?;
+    opener(&path)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -629,10 +628,61 @@ pub fn open_in_system(path: &Path) -> io::Result<()> {
         .map(drop)
 }
 
+/// The command that shows `path`, a whole path, to a person.
+///
+/// Explorer reads its command line itself: an unquoted comma or equals sign
+/// ends the path there, and it opens Documents instead of
+/// `C:\Users\Smith,Jo\...`. The usual quoting only quotes for spaces, so the
+/// quotes are written here (D1290). A Windows path cannot hold a quote.
+#[cfg(windows)]
+fn opener(path: &Path) -> std::process::Command {
+    use std::os::windows::process::CommandExt as _;
+    let mut quoted = std::ffi::OsString::from("\"");
+    quoted.push(path);
+    quoted.push("\"");
+    let mut command = std::process::Command::new("explorer");
+    command.raw_arg(quoted);
+    command
+}
+
+/// The command that shows `path`, a whole path, to a person.
+#[cfg(not(windows))]
+fn opener(path: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    });
+    command.arg(path);
+    command
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use anyhow::Result;
+
+    #[test]
+    fn a_folder_that_is_not_there_is_said_not_opened_as_documents() {
+        let missing = std::env::temp_dir().join("strobe-no-such-folder").join("x");
+        assert!(
+            open_in_system(&missing).is_err(),
+            "Explorer would open Documents and Strobe would say it opened the folder"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn explorer_gets_a_path_with_commas_whole() -> Result<()> {
+        let path = std::path::absolute("C:/Users/Smith,Jo/a=b/100% [x] & y")?;
+        // `Command`'s debug form is the command line as it will be given.
+        let line = format!("{:?}", opener(&path));
+        assert!(
+            line.ends_with(r#""C:\Users\Smith,Jo\a=b\100% [x] & y""#),
+            "quoted whole, with backslashes: {line}"
+        );
+        Ok(())
+    }
 
     fn found(path: &str, size: u64) -> Found {
         Found {

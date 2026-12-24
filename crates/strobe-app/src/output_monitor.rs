@@ -29,6 +29,14 @@
 //!   output is on. The identity is remembered, so a projector that blinks
 //!   off and on is chosen again when it returns; choosing another monitor
 //!   replaces it.
+//!
+//! ## A fullscreen output whose monitor goes (D1292)
+//!
+//! Windows moves the window to a monitor that is left, and winit then fits
+//! it to that one: the show covers the operator's controls, with nothing to
+//! click but Alt+Tab, and stays there when the projector is back.
+//! [`Fullscreen`] notices both from the same refresh and says what to do:
+//! leave fullscreen, and go back.
 
 /// What identifies a monitor across refreshes of the list, and from one run
 /// to the next (D1261).
@@ -166,6 +174,59 @@ impl Awaited {
         let index = self.index.filter(|&index| index < count)?;
         self.index = None;
         Some((index, self.fullscreen))
+    }
+}
+
+/// What to do with a fullscreen output after a refresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Nothing changed for it.
+    Stay,
+    /// Its monitor is gone and it covers another: leave fullscreen.
+    Leave,
+    /// Its monitor is back at this place in the list: fullscreen there.
+    Return(usize),
+}
+
+/// The monitor a fullscreen output is on, or was on when it went.
+#[derive(Debug, Default)]
+pub struct Fullscreen {
+    on: Option<Identity>,
+    gone: bool,
+}
+
+impl Fullscreen {
+    /// Looks at a newly read list, with the place in it of the monitor the
+    /// output is fullscreen on, if it is.
+    pub fn follow(&mut self, monitors: &[Identity], covers: Option<usize>) -> Step {
+        let there = self.on.as_ref().and_then(|on| find(on, monitors));
+        if self.gone {
+            return there.map_or(Step::Stay, |at| {
+                self.gone = false;
+                self.on = monitors.get(at).cloned();
+                Step::Return(at)
+            });
+        }
+        // No monitor at all is a screen being switched or a session locked:
+        // the window has not been put anywhere yet.
+        if monitors.is_empty() {
+            return Step::Stay;
+        }
+        match covers.and_then(|at| monitors.get(at)) {
+            Some(_) if self.on.is_some() && there.is_none() => {
+                self.gone = true;
+                Step::Leave
+            }
+            now => {
+                self.on = now.cloned();
+                Step::Stay
+            }
+        }
+    }
+
+    /// The operator placed or hid the output: that is where it stays.
+    pub fn forget(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -372,6 +433,47 @@ mod tests {
             "an operator's own choice wins over the late projector"
         );
         assert_eq!(Awaited::default().arrived(3), None, "nothing asked for");
+        Ok(())
+    }
+
+    #[test]
+    fn a_show_whose_projector_goes_uncovers_the_controls_and_goes_back() -> Result<()> {
+        let all = venue();
+        let mut left = venue();
+        left.remove(1);
+        let mut output = Fullscreen::default();
+        assert_eq!(output.follow(&all, None), Step::Stay, "in a window");
+        assert_eq!(output.follow(&all, Some(1)), Step::Stay, "on the projector");
+        assert_eq!(output.follow(&[], None), Step::Stay, "no list for a moment");
+        // The projector is unplugged: Windows and winit put the output over
+        // the laptop's panel.
+        assert_eq!(output.follow(&left, Some(0)), Step::Leave, "uncover it");
+        assert_eq!(output.follow(&left, None), Step::Stay, "said once");
+        assert_eq!(output.follow(&all, None), Step::Return(1), "it is back");
+        assert_eq!(output.follow(&all, Some(1)), Step::Stay, "as before");
+
+        // The operator puts it somewhere while the projector is away.
+        assert_eq!(output.follow(&left, Some(0)), Step::Leave, "gone again");
+        output.forget();
+        assert_eq!(output.follow(&left, Some(1)), Step::Stay, "by hand");
+        assert_eq!(
+            output.follow(&all, Some(2)),
+            Step::Stay,
+            "and it stays there"
+        );
+
+        // Another monitor goes, or this one changes its mode: not its business.
+        let mut without_first = venue();
+        without_first.remove(0);
+        assert_eq!(
+            output.follow(&without_first, Some(1)),
+            Step::Stay,
+            "another"
+        );
+        if let Some(projector) = without_first.get_mut(1) {
+            projector.size = [800, 600];
+        }
+        assert_eq!(output.follow(&without_first, Some(1)), Step::Stay, "a mode");
         Ok(())
     }
 

@@ -29,6 +29,22 @@ pub fn quiet_faults() {
     crate::native::quiet_error_mode();
 }
 
+/// Starts `command` without a console window. The release build has no
+/// console, so a console program it starts (PowerShell, `taskkill`) gets a
+/// window of its own, which flashes over the show even when its output is
+/// thrown away. `-WindowStyle Hidden` hides PowerShell's only after it has
+/// been drawn. Nothing elsewhere.
+pub fn no_console(command: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        /// `CREATE_NO_WINDOW`.
+        const FLAGS: u32 = 0x0800_0000;
+        command.creation_flags(FLAGS);
+    }
+    command
+}
+
 /// Memory and handles at one moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sample {

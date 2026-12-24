@@ -388,7 +388,7 @@ const OUTPUT_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 /// to die, so the wait is bounded and the report goes on without it.
 fn end_tree(child: &mut std::process::Child) {
     if cfg!(windows) {
-        std::process::Command::new("taskkill")
+        strobe_diag::process::no_console(&mut std::process::Command::new("taskkill"))
             .args(["/T", "/F", "/PID", &child.id().to_string()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())

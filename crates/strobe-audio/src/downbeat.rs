@@ -47,6 +47,17 @@
 //! bar: decaying per beat, or comparing mid-bar, favours whichever slot
 //! was scored last, enough to call a one-and-three tie for one of them.
 //!
+//! **Sections outvote both (D1233).** Within a bar the loudest beat need not
+//! be "one": on a real track the bass picks up on four, and the two cues said
+//! four with full confidence for minutes. But music changes at bar lines: a drop,
+//! a new part, a hat coming in. So the four beats after each beat are compared with the four
+//! before it. Those are whole bars, in which everything a bar repeats cancels, and what is left
+//! is what the music added. A peak of that over [`SECTION_RISE`] is a vote
+//! for its slot, as strong as the change, remembered for [`SECTION_TAU_BEATS`]. Only
+//! what comes in counts, since what goes out rings on past the bar line. Once
+//! one slot has [`SECTION_VOTES`] and leads the next by half, it is the
+//! downbeat whatever the beats say.
+//!
 //! **Confidence is the lead.** The slot with the most evidence is the
 //! downbeat; confidence is how far it leads the runner-up, past
 //! [`NOISE_LEAD`] and as a fraction of [`FULL_LEAD`], and it is held at zero until [`WARMUP_BEATS`] have
@@ -125,6 +136,41 @@ pub const ACCENT_FLOOR: f32 = 0.1;
 /// find it is the strongest itself; 0.8 and 0.95 give the same answers there.
 pub const CHANGE_AGREES: f32 = 0.9;
 
+/// The mean log rise over the bands from one bar to the next that is a section
+/// starting (about half as loud again). A loop of four chords under a reverb
+/// rises by up to 0.33 on beats of its own; a real track's sections by 0.4
+/// to 1.2.
+pub const SECTION_RISE: f32 = 0.4;
+
+/// How many times the track's usual rise from bar to bar a section's is. A
+/// chord on every bar rises as much each time, and says nothing here that
+/// the change cue does not say better.
+pub const SECTION_OVER_USUAL: f32 = 2.5;
+
+/// Beats of rises heard before one can vote (four bars): until then nothing
+/// is usual, and a grid that has just found the beat is still moving.
+const SECTION_WARMUP: u32 = 24;
+
+/// Time constant of the usual rise, in beats.
+const USUAL_TAU_BEATS: f32 = 32.0;
+
+/// The votes that are enough: a drop alone, or a few smaller changes.
+pub const SECTION_VOTES: f32 = 0.6;
+
+/// Time constant of the votes, in beats (64 bars): sections are that far
+/// apart.
+pub const SECTION_TAU_BEATS: f32 = 256.0;
+
+/// The most one section can vote.
+const SECTION_MOST: f32 = 1.0;
+
+/// A band under this share of the loudest is silence to the comparison, so
+/// a trace of hiss that doubles is no section.
+const SECTION_FLOOR: f32 = 0.02;
+
+/// Beats a rise must be the largest for, either side.
+const SECTION_REACH: usize = 3;
+
 /// Keeps logs and divisions finite in silence.
 const FLOOR: f32 = 1e-4;
 
@@ -164,6 +210,16 @@ pub struct Downbeat {
     /// The reported downbeat slot, and its confidence when last compared.
     reported: Option<u8>,
     confidence: f32,
+    /// The last two bars' band profiles, by beat modulo eight.
+    bars: [[f32; BANDS]; 2 * BEATS_PER_BAR],
+    /// The rises at the last beats, newest last.
+    rises: [f32; 2 * SECTION_REACH + 1],
+    /// The usual rise, up to the last beat of `rises`' first half.
+    usual: f32,
+    /// Whole beats in a row that `bars` holds.
+    kept: u32,
+    /// Votes per slot of the sections that began there.
+    sections: [f32; BEATS_PER_BAR],
     /// A slot leading the reported one, and for how many bars.
     challenger: Option<(u8, u32)>,
 }
@@ -192,6 +248,8 @@ impl Downbeat {
                     // being collected is not a whole beat; drop it.
                     self.previous = None;
                     self.previous_accent = None;
+                    self.kept = 0;
+                    self.rises = Default::default();
                 }
                 self.start(index);
             }
@@ -243,6 +301,7 @@ impl Downbeat {
                 .sum::<f32>()
         });
         self.previous = Some(profile);
+        self.vote(index, profile);
         let rise = self.previous_accent.map_or(0.0, |before| {
             (((accent + FLOOR) / (before + FLOOR)).ln() - ACCENT_DEAD_ZONE).max(0.0)
         });
@@ -281,8 +340,82 @@ impl Downbeat {
         }
     }
 
+    /// Hears whether a section began a bar ago, and gives its slot the
+    /// vote.
+    fn vote(&mut self, index: i64, profile: [f32; BANDS]) {
+        const SPAN: i64 = 2 * BEATS_PER_BAR as i64;
+        const BAR: i64 = BEATS_PER_BAR as i64;
+        for votes in &mut self.sections {
+            *votes *= (-1.0 / SECTION_TAU_BEATS).exp();
+        }
+        if let Some(slot) = self.bars.get_mut(index.rem_euclid(SPAN) as usize) {
+            *slot = profile;
+        }
+        self.kept = self.kept.saturating_add(1);
+        let rise = if self.kept < 2 * BEATS_PER_BAR as u32 {
+            0.0
+        } else {
+            // The bar that ends with this beat, against the one before it.
+            // The logs are averaged and not the levels: a bar with one quiet
+            // beat in it is then plainly less than a whole loud bar, and the
+            // rise is sharpest on the beat where the section began.
+            let loudest = self.bars.iter().flatten().fold(0.0_f32, |a, b| a.max(*b));
+            let floor = SECTION_FLOOR * loudest + FLOOR;
+            let start = index - BAR + 1;
+            let mut change = [0.0_f32; BANDS];
+            for beat in start - BAR..=index {
+                let sign = if beat < start { -1.0 } else { 1.0 };
+                let levels = self.bars.get(beat.rem_euclid(SPAN) as usize);
+                for (sum, level) in change.iter_mut().zip(levels.into_iter().flatten()) {
+                    *sum += sign * (level + floor).ln();
+                }
+            }
+            let risen: f32 = change.iter().map(|sum| (sum / BAR as f32).max(0.0)).sum();
+            risen / BANDS as f32
+        };
+        self.rises.rotate_left(1);
+        if let Some(last) = self.rises.last_mut() {
+            *last = rise;
+        }
+        let middle = self.rises.get(SECTION_REACH).copied().unwrap_or(0.0);
+        let usual = self.usual;
+        let oldest = self.rises.first().copied().unwrap_or(0.0);
+        self.usual += (oldest - usual) * (1.0 - (-1.0 / USUAL_TAU_BEATS).exp());
+        if self.kept < SECTION_WARMUP {
+            return;
+        }
+        let largest = self.rises.iter().all(|other| *other <= middle);
+        if middle > SECTION_RISE.max(SECTION_OVER_USUAL * usual) && largest {
+            let began = index - BAR + 1 - SECTION_REACH as i64;
+            if let Some(votes) = self.sections.get_mut(began.rem_euclid(BAR) as usize) {
+                *votes += middle.min(SECTION_MOST);
+            }
+            self.decide();
+        }
+    }
+
+    /// The slot the sections have settled on, and how sure they are.
+    fn section_leader(&self) -> Option<Bar> {
+        let mut ranked = [(0_u8, 0.0_f32); BEATS_PER_BAR];
+        for ((slot, votes), entry) in (0_u8..).zip(self.sections).zip(&mut ranked) {
+            *entry = (slot, votes);
+        }
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let [(offset, most), (_, next), ..] = ranked;
+        (most >= SECTION_VOTES && next <= 0.5 * most).then(|| Bar {
+            offset,
+            confidence: (1.0 - next / most).clamp(0.0, 1.0),
+        })
+    }
+
     /// Moves the reported downbeat, with hysteresis.
     fn decide(&mut self) {
+        if let Some(bar) = self.section_leader() {
+            self.reported = Some(bar.offset);
+            self.confidence = bar.confidence;
+            self.challenger = None;
+            return;
+        }
         if self.seen < WARMUP_BEATS + MIN_BEATS {
             return;
         }
@@ -535,5 +668,38 @@ mod tests {
             "{:?}",
             downbeat.estimate()
         );
+    }
+
+    #[test]
+    fn sections_that_begin_on_one_outvote_a_pickup_on_four() {
+        // The bass picks up on four, which reads as the accent, and every
+        // eight bars something joins on one (D1233).
+        let mut downbeat = Downbeat::new();
+        let accent = |beat: i64| if beat.rem_euclid(4) == 3 { 1.0 } else { 0.6 };
+        feed(&mut downbeat, 0, 32, accent, flat);
+        assert_eq!(
+            downbeat.estimate().map(|bar| bar.offset),
+            Some(3),
+            "with one section the pickup is all there is"
+        );
+        let joined = |beat: i64| {
+            let more = if beat.rem_euclid(64) >= 32 { 0.4 } else { 0.0 };
+            wide([0.5, 0.4, 0.05 + more, 0.02 + more])
+        };
+        feed(&mut downbeat, 32, 96, accent, joined);
+        let bar = downbeat.estimate();
+        assert_eq!(bar.map(|bar| bar.offset), Some(0), "the sections: {bar:?}");
+        assert!(bar.is_some_and(|bar| bar.confidence > 0.8), "sure: {bar:?}");
+    }
+
+    #[test]
+    fn a_pattern_that_repeats_every_bar_has_no_sections() {
+        let mut downbeat = Downbeat::new();
+        let bands = |beat: i64| {
+            let loud = if beat.rem_euclid(4) == 1 { 0.9 } else { 0.1 };
+            wide([0.5, loud, 0.3, loud])
+        };
+        feed(&mut downbeat, 0, 128, |_| 0.6, bands);
+        assert_eq!(downbeat.sections, [0.0; 4], "nothing joined");
     }
 }

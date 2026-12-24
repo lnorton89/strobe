@@ -289,7 +289,7 @@ struct Entry {
 
 /// Every row search finds, in page order. The Shortcuts page's rows are
 /// the commands, matched from [`CommandId::ALL`] instead.
-const INDEX: [Entry; 54] = [
+const INDEX: [Entry; 62] = [
     Entry {
         page: SettingsPage::Output,
         title: OUTPUT_WINDOW,
@@ -391,6 +391,46 @@ const INDEX: [Entry; 54] = [
         page: SettingsPage::Audio,
         title: audio::TEMPO_READING,
         words: "octave double half time faster slower 87 174 drum bass",
+    },
+    Entry {
+        page: SettingsPage::Audio,
+        title: audio::ROOM,
+        words: "noise gate microphone silence hiss fake beat threshold",
+    },
+    Entry {
+        page: SettingsPage::Audio,
+        title: audio::BASS,
+        words: "band equaliser eq bass mid mid-high high treble kick gain balance",
+    },
+    Entry {
+        page: SettingsPage::Audio,
+        title: audio::RISE,
+        words: "attack smooth smoothing speed",
+    },
+    Entry {
+        page: SettingsPage::Audio,
+        title: audio::FALL,
+        words: "release decay smooth smoothing speed",
+    },
+    Entry {
+        page: SettingsPage::Audio,
+        title: audio::HIT_FADE,
+        words: "flash decay release beat length",
+    },
+    Entry {
+        page: SettingsPage::Audio,
+        title: audio::CONTRAST,
+        words: "dynamics loud quiet breakdown normalise auto gain agc",
+    },
+    Entry {
+        page: SettingsPage::Audio,
+        title: audio::DROPS,
+        words: "drop breakdown sensitivity event threshold",
+    },
+    Entry {
+        page: SettingsPage::Audio,
+        title: audio::SONGS,
+        words: "song change track new sensitivity playlist",
     },
     Entry {
         page: SettingsPage::Appearance,

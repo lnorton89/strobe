@@ -63,8 +63,8 @@ impl GlArg {
 /// Where audio comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum AudioArg {
-    /// Capture from an input device; fall back to synthetic audio when
-    /// there is none.
+    /// Capture from an input device. With none, nothing reacts until one
+    /// opens (D1227).
     Auto,
     /// Always synthetic audio: a fixed 120 BPM pattern, reproducible.
     Synthetic,

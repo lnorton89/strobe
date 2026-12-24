@@ -45,6 +45,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use strobe_audio::response::{Response, RoomNoise};
 
 /// The file's name in the data directory.
 pub const FILE: &str = "ui.toml";
@@ -430,7 +431,7 @@ pub struct ImportPref {
 }
 
 /// What the audio page remembers (P-20, P-22).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioPref {
     /// [`crate::audio::TempoSource::key`]; empty is the audio.
@@ -440,8 +441,77 @@ pub struct AudioPref {
     /// The input chosen in Settings, by [`crate::audio::choice_key`]; empty
     /// is the default input. Opened again at the next start (D1203).
     pub device: String,
+    /// The gain on levels and hits (D1230).
+    pub reactivity: f32,
+    /// The gain on the audio clocks.
+    pub speed: f32,
+    /// [`strobe_audio::response::RoomNoise::key`]; empty is the default.
+    pub room_noise: String,
+    /// The gain on each band: bass, mid, mid-high, high.
+    pub bands: [f32; strobe_audio::bands::BAND_COUNT],
+    /// Seconds a level takes to rise.
+    pub rise: f32,
+    /// Seconds a level takes to fall.
+    pub fall: f32,
+    /// Seconds a hit takes to fade.
+    pub hit_fade: f32,
+    /// How much quieter a quiet part reads, 0 to 1.
+    pub contrast: f32,
+    /// [`strobe_audio::response::Sensitivity::key`] of drops and breakdowns;
+    /// empty is normal.
+    pub drops: String,
+    /// The same of new songs.
+    pub songs: String,
     /// Per device, by [`crate::audio::choice_key`].
     pub devices: BTreeMap<String, DevicePref>,
+}
+
+impl Default for AudioPref {
+    /// The analyser's own numbers ([`Response::default`]).
+    fn default() -> Self {
+        let response = Response::default();
+        Self {
+            tempo_source: String::new(),
+            tempo_reading: String::new(),
+            device: String::new(),
+            reactivity: 1.0,
+            speed: 1.0,
+            room_noise: String::new(),
+            bands: response.bands,
+            rise: response.rise,
+            fall: response.fall,
+            hit_fade: response.hit_fade,
+            contrast: response.contrast,
+            drops: String::new(),
+            songs: String::new(),
+            devices: BTreeMap::new(),
+        }
+    }
+}
+
+impl AudioPref {
+    /// The saved answer to levels and hits, every value in its range.
+    pub fn response(&self) -> Response {
+        Response {
+            room: RoomNoise::from_key(&self.room_noise).unwrap_or_default(),
+            bands: self.bands,
+            rise: self.rise,
+            fall: self.fall,
+            hit_fade: self.hit_fade,
+            contrast: self.contrast,
+        }
+        .clamped()
+    }
+
+    /// Saves `response`.
+    pub fn set_response(&mut self, response: Response) {
+        self.room_noise = response.room.key().to_string();
+        self.bands = response.bands;
+        self.rise = response.rise;
+        self.fall = response.fall;
+        self.hit_fade = response.hit_fade;
+        self.contrast = response.contrast;
+    }
 }
 
 /// One audio device's saved channel choice and delay.
@@ -985,7 +1055,9 @@ fn drop_misfits(table: &mut toml::Table, path: &mut Vec<String>, dropped: &mut V
         if !table.get(&key).is_some_and(|value| fits(path, value)) {
             if let Some(toml::Value::Table(inner)) = table.get_mut(&key) {
                 drop_misfits(inner, path, dropped);
-            } else if let Some(toml::Value::Array(entries)) = table.get_mut(&key) {
+            } else if fits(path, &toml::Value::Array(Vec::new()))
+                && let Some(toml::Value::Array(entries)) = table.get_mut(&key)
+            {
                 // One bad favourite or sender costs itself, not the list.
                 let mut number = 0;
                 entries.retain(|entry| {
@@ -1453,6 +1525,9 @@ impl Saver {
 /// not an empty one.
 fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write as _;
+    /// How long the writer's own thread waits for a program that has the
+    /// file open: a cloud sync can take a second or two (D1290).
+    const PATIENCE: Duration = Duration::from_secs(3);
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("creating {}: {e}", parent.display()))?;
@@ -1469,7 +1544,7 @@ fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
         let _ = std::fs::remove_file(&temporary);
         return Err(format!("writing {}: {error}", temporary.display()));
     }
-    std::fs::rename(&temporary, path).map_err(|e| {
+    strobe_scene::replace::replace(&temporary, path, PATIENCE).map_err(|e| {
         // Best-effort cleanup; the rename's error is the one reported.
         let _ = std::fs::remove_file(&temporary);
         format!("replacing {}: {e}", path.display())
@@ -1900,6 +1975,48 @@ width = 0.0
         assert!(
             !saved.contains("wide"),
             "a dropped value is not written back: {saved}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_bad_audio_value_costs_itself_and_a_wild_one_is_brought_into_range() -> Result<()> {
+        let text = "[audio]\nreactivity = \"loud\"\nspeed = 0.5\nroom_noise = \"heard\"\n\
+                    bands = [1.0, \"x\", 1.0, 1.0]\nrise = 0.2\nfall = false\nhit_fade = nan\n\
+                    contrast = 900.0\ndrops = 3\nsongs = \"low\"\n";
+        let (prefs, dropped) = Prefs::parse(text).map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            dropped,
+            [
+                "audio.bands",
+                "audio.drops",
+                "audio.fall",
+                "audio.reactivity"
+            ],
+            "the values that cannot be read, and no others"
+        );
+        // As text, since a NaN equals nothing, itself included.
+        assert_eq!(
+            format!("{:?}", prefs.audio),
+            format!(
+                "{:?}",
+                AudioPref {
+                    speed: 0.5,
+                    room_noise: "heard".to_string(),
+                    rise: 0.2,
+                    hit_fade: f32::NAN,
+                    contrast: 900.0,
+                    songs: "low".to_string(),
+                    ..AudioPref::default()
+                }
+            ),
+            "the rest is kept and the bad ones are the defaults"
+        );
+        let response = prefs.audio.response();
+        assert_eq!(response, response.clamped(), "in range: {response:?}");
+        assert!(
+            response.hit_fade.is_finite() && response.contrast <= 1.0,
+            "a number no slider can give does not reach the analyser: {response:?}"
         );
         Ok(())
     }

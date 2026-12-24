@@ -1110,15 +1110,30 @@ impl UiState {
     /// Puts `path` first among the recent playlists (D481), once, keeping
     /// at most [`RECENT_PLAYLISTS`].
     pub fn remember_playlist(&mut self, path: &str) {
-        self.recent_playlists.retain(|known| known != path);
+        self.drop_recent(path);
         self.recent_playlists.insert(0, path.to_string());
         self.recent_playlists.truncate(RECENT_PLAYLISTS);
     }
 
-    /// Drops `path` from the recent playlists: it did not load (moved,
-    /// deleted, or broken), so offering it again would only fail again.
+    /// Drops `path`, which did not load, from the recent playlists if it is
+    /// gone: its folder is there and it is not. A drive that is not plugged
+    /// in and a typo made in Notepad both pass, and the list is the way back
+    /// (D1293).
     pub fn forget_playlist(&mut self, path: &str) {
-        self.recent_playlists.retain(|known| known != path);
+        let file = std::path::Path::new(path);
+        let gone = matches!(file.try_exists(), Ok(false))
+            && file.parent().is_some_and(std::path::Path::is_dir);
+        if gone {
+            self.drop_recent(path);
+        }
+    }
+
+    /// Takes `path` off the list, also where an older Strobe saved it
+    /// relative.
+    fn drop_recent(&mut self, path: &str) {
+        let whole = crate::trusted::whole_path(path);
+        self.recent_playlists
+            .retain(|known| crate::trusted::whole_path(known) != whole);
     }
 
     /// Whether the inspector group `name` is collapsed. A scene's sections
@@ -1217,7 +1232,8 @@ impl UiState {
         }
     }
 
-    fn save_now(&mut self) {
+    /// Queues the preferences to be written now, changed or not.
+    pub fn save_now(&mut self) {
         if self.saver.is_none() {
             return;
         }
@@ -1340,14 +1356,6 @@ pub(in crate::ui) mod tests {
         panes.open(Pane::Settings);
         panes.set_width(Pane::Inspector, 411.0);
         let layout = prefs::Layout::capture(&panes);
-        // The audio page's keys are plain texts and numbers: each is moved
-        // off its default as written, so a new one needs nothing here.
-        let mut audio = prefs::AudioPref::default();
-        audio
-            .devices
-            .insert("mic".to_string(), prefs::DevicePref::default());
-        let mut audio = toml::Value::try_from(audio)?;
-        nudge(&mut audio);
         Ok(Prefs {
             version: Prefs::default().version,
             theme: "void".to_string(),
@@ -1417,7 +1425,29 @@ pub(in crate::ui) mod tests {
                 manual_seconds: 2.5,
                 blackout_seconds: 1.5,
             },
-            audio: audio.try_into()?,
+            audio: prefs::AudioPref {
+                tempo_source: "midi-clock".to_string(),
+                tempo_reading: "slower".to_string(),
+                device: "mic".to_string(),
+                reactivity: 1.5,
+                speed: 0.5,
+                room_noise: "heard".to_string(),
+                bands: [0.5, 1.5, 0.75, 1.25],
+                rise: 0.2,
+                fall: 0.6,
+                hit_fade: 0.4,
+                contrast: 0.25,
+                drops: "high".to_string(),
+                songs: "low".to_string(),
+                devices: std::iter::once((
+                    "mic".to_string(),
+                    prefs::DevicePref {
+                        channels: "1".to_string(),
+                        delay_ms: 40,
+                    },
+                ))
+                .collect(),
+            },
             remote: prefs::RemotePref {
                 trust_file: "C:/venue.trust".to_string(),
                 use_trust: true,
@@ -1430,19 +1460,6 @@ pub(in crate::ui) mod tests {
             },
             unknown: toml::Table::new(),
         })
-    }
-
-    /// Moves every value in `value` off what it is.
-    fn nudge(value: &mut toml::Value) {
-        match value {
-            toml::Value::String(text) => text.push('x'),
-            toml::Value::Integer(number) => *number += 1,
-            toml::Value::Float(number) => *number = *number * 0.5 + 0.25,
-            toml::Value::Boolean(on) => *on = !*on,
-            toml::Value::Datetime(_) => {}
-            toml::Value::Array(items) => items.iter_mut().for_each(nudge),
-            toml::Value::Table(table) => table.iter_mut().for_each(|(_, value)| nudge(value)),
-        }
     }
 
     /// Each setting in `table`, as the path to it, and its value. What is
@@ -1570,8 +1587,11 @@ pub(in crate::ui) mod tests {
         state.for_this_run(|state| {
             state.output.render_scale = 0.5;
             state.output.adaptive = false;
+            state.audio.speed = 0.5;
+            state.audio.reactivity = 0.5;
         });
         state.output.render_scale = 0.75;
+        state.audio.reactivity = 1.5;
         state.finish();
         let (after, _) = Prefs::load(&file);
         std::fs::remove_dir_all(&dir)?;
@@ -1579,6 +1599,11 @@ pub(in crate::ui) mod tests {
             (after.output.render_scale, after.output.adaptive),
             (0.75, true),
             "a flag's setting the person then changed is theirs; the other is not"
+        );
+        assert_eq!(
+            (after.audio.reactivity, after.audio.speed),
+            (1.5, 1.0),
+            "the audio page's too"
         );
         Ok(())
     }
@@ -1772,16 +1797,35 @@ pub(in crate::ui) mod tests {
             1,
             "once"
         );
-        state.forget_playlist("shows/3.toml");
-        assert!(
-            !state
-                .recent_playlists
-                .iter()
-                .any(|path| path == "shows/3.toml"),
-            "a playlist that did not load is dropped"
-        );
         let back = UiState::from_prefs(&state.to_prefs());
         assert_eq!(back.recent_playlists, state.recent_playlists, "saved");
+    }
+
+    #[test]
+    fn recent_playlists_forget_only_what_is_gone() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("strobe-recent {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let broken = dir.join("half typed.toml");
+        std::fs::write(&broken, "name = ")?;
+        let deleted = dir.join("deleted.toml");
+        let unplugged = dir.join("usb stick").join("show.toml");
+        let mut state = UiState::ephemeral();
+        for path in [&broken, &deleted, &unplugged] {
+            let path = path.display().to_string();
+            state.remember_playlist(&path);
+            state.forget_playlist(&path);
+        }
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(
+            state.recent_playlists,
+            [
+                unplugged.display().to_string(),
+                broken.display().to_string()
+            ],
+            "a drive that is away and a typing error both pass; a deleted file does not"
+        );
+        Ok(())
     }
 
     #[test]

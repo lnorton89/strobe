@@ -384,6 +384,11 @@ impl ApplicationHandler<UserEvent> for App {
         // The frame loop is alive: one counter bump for the stall watchdog
         // (R-13).
         strobe_diag::stall::beat(strobe_diag::stall::Phase::Housekeeping);
+        if strobe_diag::session_end::requested() {
+            // Windows waits a few seconds for the exit, and then does not.
+            event_loop.exit();
+            return;
+        }
         if let Some(running) = self.running.as_mut() {
             let wake = running.schedule(event_loop);
             event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
@@ -1135,6 +1140,8 @@ struct Running {
     /// The `--output-monitor` that was not connected at launch, carried out
     /// when it appears (D451).
     awaited_monitor: crate::output_monitor::Awaited,
+    /// The monitor a fullscreen output is on, or waits for (D1292).
+    fullscreen_on: crate::output_monitor::Fullscreen,
     last_monitor_refresh: Instant,
     /// The focus winit last reported for each window, for the foreground
     /// watch (D453).
@@ -1962,6 +1969,7 @@ impl Running {
             output_monitor: crate::output_monitor::Chosen::default(),
             monitor_for_run: cli.output_monitor.is_some(),
             awaited_monitor: crate::output_monitor::Awaited::default(),
+            fullscreen_on: crate::output_monitor::Fullscreen::default(),
             last_monitor_refresh: now,
             output_focused: false,
             control_focused: false,
@@ -2091,8 +2099,9 @@ impl Running {
         }
         let playlist = match cli.playlist.as_deref() {
             Some(path) => {
+                let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
                 running.playlist_ui.path = path.display().to_string();
-                running.load_playlist(path);
+                running.load_playlist(&path);
                 if running.stack.show.is_some() {
                     LaunchPlaylist::Loaded
                 } else {
@@ -2127,6 +2136,10 @@ impl Running {
             running.say(Tone::Warning, text);
         } else if previous.streak > 0 && cli.scene.is_none() && cli.screenshot.is_none() {
             running.say_unclean_start(&previous, name.as_deref());
+        } else if cli.screenshot.is_none()
+            && let Some(kept) = crate::session_end::told(&running.data_dir)
+        {
+            running.say(Tone::Warning, kept);
         }
         match chosen.zip(name) {
             Some((index, name)) => {
@@ -2238,17 +2251,46 @@ impl Running {
     fn shutdown(mut self) {
         // A half-loaded scene's programs go while their context is current.
         self.cancel_loading();
-        // Drop the phones and stop accepting browser requests before the
-        // windows go.
-        self.lan.stop_and_wait();
-        drop(self.listener);
+        // Windows ends the process a few seconds into a shutdown (D1291), so
+        // what must reach the disk goes first.
+        let session_ends = strobe_diag::session_end::requested();
         if let Some(show) = self.stack.show.as_ref() {
             show::autosave::keep(show, self.playlist_ui.dirty);
+        }
+        if session_ends {
+            let kept = crate::session_end::keep(
+                &self.data_dir,
+                &editor::backup_root(),
+                self.editor_doc.as_ref(),
+                self.stack
+                    .show
+                    .as_ref()
+                    .filter(|_| self.playlist_ui.dirty)
+                    .map(|show| crate::session_end::Unsaved {
+                        playlist: show.playlist(),
+                        source: show.source(),
+                    }),
+            );
+            if let Some(file) = kept {
+                self.ui_state.remember_playlist(&file.display().to_string());
+                self.ui_state.save_now();
+            }
         }
         // Write the settings if a change is still waiting, off the UI thread.
         self.ui_state.finish();
         // Likewise the mappings and macros, and stop the MIDI and OSC workers.
         self.remote.finish();
+        if session_ends {
+            // The rest may be cut short, and is no crash if it is.
+            self.run_marker.clean_exit();
+            strobe_diag::crash::say_goodbye();
+            self.stack.release();
+            return;
+        }
+        // Drop the phones and stop accepting browser requests before the
+        // windows go.
+        self.lan.stop_and_wait();
+        drop(self.listener);
         self.stack.release();
         // Reaching here is a clean exit: the next start reopens the scene.
         self.run_marker.clean_exit();
@@ -4299,6 +4341,59 @@ impl Running {
             self.park_output(at);
         }
         self.keep_monitor();
+        self.follow_fullscreen();
+    }
+
+    /// Takes a fullscreen output off the operator's screen when its own
+    /// monitor goes, and puts it back when that returns (D1292).
+    fn follow_fullscreen(&mut self) {
+        use crate::output_monitor::Step;
+        let window = self.stack.output.window();
+        let covers = if self.output_visible && window.fullscreen().is_some() {
+            let on = window.current_monitor();
+            let at = self.monitors.iter().position(|m| Some(m) == on.as_ref());
+            if at.is_none() {
+                // Its monitor went and Windows has not moved it yet: the
+                // next refresh sees where it lands.
+                return;
+            }
+            at
+        } else {
+            None
+        };
+        match self.fullscreen_on.follow(&self.monitor_ids, covers) {
+            Step::Stay => {}
+            Step::Leave => {
+                window.set_fullscreen(None);
+                // The size it had as a window may belong to the monitor that
+                // went, so it is put where it can be seen.
+                if let Some(corner) = covers
+                    .and_then(|at| self.monitors.get(at))
+                    .map(MonitorHandle::position)
+                {
+                    window.set_outer_position(PhysicalPosition::new(
+                        corner.x + MONITOR_INSET,
+                        corner.y + MONITOR_INSET,
+                    ));
+                }
+                self.stack.control.window().focus_window();
+                self.say(
+                    Tone::Warning,
+                    "The output's monitor is gone, so the output is in a window here. It goes \
+                     back to fullscreen when the monitor does.",
+                );
+            }
+            Step::Return(at) => {
+                if let Some(monitor) = self.monitors.get(at).cloned() {
+                    window.set_fullscreen(Some(Fullscreen::Borderless(Some(monitor))));
+                    self.stack.control.window().focus_window();
+                    self.say(
+                        Tone::Info,
+                        "The output's monitor is back: fullscreen on it again.",
+                    );
+                }
+            }
+        }
     }
 
     // --------------------------------------------------------------- events
@@ -4320,6 +4415,7 @@ impl Running {
             let facts = self.close_facts(on_output);
             if !closing_quits(facts) {
                 log::info!("output window closed: hiding it (close the control window to quit)");
+                self.fullscreen_on.forget();
                 self.set_output_visible(false);
             } else {
                 if on_output {
@@ -5175,7 +5271,7 @@ impl Running {
             let Some(staged) = self.stack.preview.as_mut() else {
                 return;
             };
-            if let Err(error) = staged.player.resize(render) {
+            if let Err(error) = staged.player.resize_at(render, self.render_scale) {
                 log::warn!("the staged scene could not take the live size: {error}");
                 self.deck.reset();
                 return;
@@ -6040,7 +6136,7 @@ impl Running {
     /// start, script started over (D542). `None`, with the reason logged,
     /// when it cannot be, and the caller loads the scene afresh.
     fn revive(&mut self, mut session: Session, size: [i32; 2], start: f32) -> Option<Session> {
-        if let Err(error) = session.player.reallocate(size) {
+        if let Err(error) = session.player.reallocate_at(size, self.render_scale) {
             log::warn!("prerender: could not size {}: {error}", session.name);
             return None;
         }
@@ -6421,11 +6517,16 @@ impl Running {
     /// the folder's scenes.
     fn set_drop_folder(&mut self, folder: &str, enabled: bool) {
         if enabled {
+            let folder = if folder.trim().is_empty() {
+                String::new()
+            } else {
+                whole_folder(folder)
+            };
             drop_folder_on(
                 &mut self.ui_state.drop_folder,
                 self.watch.as_ref(),
                 &mut self.pending_watch,
-                folder,
+                &folder,
                 [&self.library.dir, &self.imports_dir],
             );
         } else if drop_folder_off(
@@ -6583,6 +6684,7 @@ impl Running {
                 compositor: &mut self.stack.compositor,
                 audio: &mut self.audio,
                 full_size: full,
+                scale: self.render_scale,
                 start_time: self.start_time,
                 mouse,
                 date,
@@ -6809,14 +6911,15 @@ impl Running {
     }
 
     /// Tells the performance controller a scene went live. A scene that
-    /// pins its final pass (D280) draws the same at every scale, so the
-    /// scale goes back to the ceiling with it and the next resize is a no-op.
+    /// pins its final pass (D280) to a frame that counts on its own pixels
+    /// (D1240) draws the same at every scale, so the scale goes back to the
+    /// ceiling with it and the next resize is a no-op.
     fn scene_loaded_for_perf(&mut self, now: Instant) {
         let pinned = self
             .stack
             .session
             .as_ref()
-            .and_then(|session| session.player.pinned_size());
+            .and_then(|session| session.player.ignores_scale());
         self.stack.perf.scene_loaded(now, pinned);
         if pinned.is_some() {
             self.render_scale = self.stack.perf.scale();
@@ -8980,8 +9083,8 @@ impl Running {
         let Some(tab) = doc.tabs.get_mut(doc.active) else {
             return;
         };
-        match editor::latest_backup(&editor::backup_root(), &doc.name, &tab.file) {
-            Some(text) => tab.text = text,
+        match editor::latest_backup(&editor::backup_root(), &doc.dir, &tab.file) {
+            Some(text) => tab.text = strobe_scene::load::clean(text),
             None => {
                 let message = format!(
                     "{} has no backup yet: one is taken before its first save.",
@@ -9117,13 +9220,7 @@ impl Running {
             }
         }
         let backups = editor::backup_root();
-        match generate::save_into(
-            &written,
-            &source,
-            &backups,
-            &summary.scene,
-            self.generate_since,
-        ) {
+        match generate::save_into(&written, &source, &backups, self.generate_since) {
             Ok(files) => {
                 log::info!(
                     "generated controls saved into {}: {}",
@@ -9544,7 +9641,11 @@ impl Running {
                         self.say(Tone::Info, "That cue cannot be queued: it is playing, failed, or no playlist is running.");
                     }
                 }
-                Action::LoadPlaylist(text) => self.load_playlist(Path::new(&text)),
+                // Whole, for the Recent list: a relative one is another file,
+                // or none, when Strobe starts in another folder (D1293).
+                Action::LoadPlaylist(text) => {
+                    self.load_playlist(Path::new(&crate::trusted::whole_path(&text)));
+                }
                 Action::UnloadPlaylist => self.unload_show("it was unloaded"),
                 Action::GeneratePreview => self.generate_preview(),
                 Action::GenerateCommit => self.generate_commit(),
@@ -9639,16 +9740,21 @@ impl Running {
                         }
                     );
                 }
-                Action::SetOutputVisible(visible) => self.set_output_visible(visible),
+                Action::SetOutputVisible(visible) => {
+                    self.fullscreen_on.forget();
+                    self.set_output_visible(visible);
+                }
                 Action::ToggleFullscreen => {
                     // The operator placed the output; a late projector
                     // no longer takes it (D451).
                     self.awaited_monitor.cancel();
+                    self.fullscreen_on.forget();
                     self.toggle_fullscreen();
                 }
                 Action::MoveToMonitor(index) => {
                     self.awaited_monitor.cancel();
                     self.monitor_for_run = false;
+                    self.fullscreen_on.forget();
                     self.move_to_monitor(index);
                 }
                 Action::ClearConsole => self.console.clear(),
@@ -9676,8 +9782,26 @@ impl Running {
                     self.ui_state.audio.tempo_reading = reading.key().to_string();
                 }
                 Action::RefreshAudioDevices => self.audio.refresh_devices(),
-                Action::SetReactivity(gain) => self.audio.set_reactivity(gain),
-                Action::SetAudioSpeed(gain) => self.audio.set_speed(gain),
+                Action::SetReactivity(gain) => {
+                    self.audio.set_reactivity(gain);
+                    self.ui_state.audio.reactivity = gain;
+                }
+                Action::SetAudioSpeed(gain) => {
+                    self.audio.set_speed(gain);
+                    self.ui_state.audio.speed = gain;
+                }
+                Action::SetAudioResponse(response) => {
+                    self.audio.set_response(response);
+                    self.ui_state.audio.set_response(response);
+                }
+                Action::SetDropSensitivity(level) => {
+                    self.audio.set_drop_sensitivity(level);
+                    self.ui_state.audio.drops = level.key().to_string();
+                }
+                Action::SetSongSensitivity(level) => {
+                    self.audio.set_song_sensitivity(level);
+                    self.ui_state.audio.songs = level.key().to_string();
+                }
                 Action::TapTempo => self.audio.tap(),
                 Action::NewSong => self.song.ask(),
                 Action::UndoControls => self.undo_controls(),
@@ -9692,7 +9816,18 @@ impl Running {
                 Action::Browse(purpose) => {
                     let start = match purpose {
                         crate::picker::Purpose::Playlist | crate::picker::Purpose::SavePlaylist => {
-                            Some(PathBuf::from("playlists"))
+                            // Where the open one is; none ships with Strobe.
+                            self.stack
+                                .show
+                                .as_ref()
+                                .and_then(|show| show.source()?.parent())
+                                .map(Path::to_path_buf)
+                                .or_else(|| {
+                                    let last = self.ui_state.recent_playlists.first()?;
+                                    Path::new(last).parent().map(Path::to_path_buf)
+                                })
+                                .filter(|dir| dir.is_dir())
+                                .or_else(|| Some(PathBuf::from("playlists")))
                         }
                         crate::picker::Purpose::Shadertoy
                         | crate::picker::Purpose::SceneFolder
@@ -10105,7 +10240,7 @@ impl Running {
             show_transport(show, playing, 0.0, self.blackout).cue
         });
         let cue = cue.flatten();
-        let bpm = self.audio.bpm();
+        let bpm = self.audio.known_bpm();
         self.lan.publish_live(strobe_remote::show::LiveState {
             cue: cue.and_then(|c| u32::try_from(c.index).ok()),
             scene: self.playing.and_then(|i| u32::try_from(i).ok()),
@@ -10513,25 +10648,30 @@ impl Running {
         };
         // The size asked for, not the size drawn: a scene that pins its
         // final pass (D280) draws at its own size whatever it is asked.
-        if session.player.requested_size() == want {
+        // Nor the window's size alone: the scene's own frame follows the
+        // render scale too (D1240), so a scale the player was not sized at
+        // (a scene just loaded) is put right before its first frame.
+        let scale = self.render_scale;
+        if session.player.is_sized(want, scale) {
             self.pending_resize = None;
             return;
         }
+        let rescale = session.player.requested_size() == want;
         let steady = matches!(
             self.pending_resize,
             Some((size, since)) if size == want && now.duration_since(since) >= RESIZE_SETTLE
         );
-        if (steady || self.resize_now || self.screenshot.is_some())
+        if (steady || rescale || self.resize_now || self.screenshot.is_some())
             && self.resize_backoff.allows(want, now)
         {
             self.resize_now = false;
             self.pending_resize = None;
-            match session.player.resize(want) {
+            match session.player.resize_at(want, scale) {
                 Ok(()) => {
                     self.resize_backoff.succeeded();
                     context::set(context::RENDER_SIZE, format!("{}x{}", want[0], want[1]));
                     if let Some(show) = self.stack.show.as_mut() {
-                        show.resize(want, &mut self.stack.compositor);
+                        show.resize(want, scale, &mut self.stack.compositor);
                     }
                 }
                 Err(error) if self.resize_backoff.failed(want, now) => failure::report(
@@ -12819,6 +12959,22 @@ fn apply_ui_flags(cli: &Cli, ui_state: &mut UiState) {
     }
 }
 
+/// A folder typed or pasted in Settings, as it is saved: without the quotes
+/// of Explorer's "Copy as path", and whole, so that it is the same folder
+/// when Strobe is started from another one (D1293). Strobe's own
+/// `user-scenes` keeps its bare name: it is wherever this Strobe is.
+fn whole_folder(typed: &str) -> String {
+    let clean = crate::trusted::clean_path(typed);
+    if clean.is_empty() || clean == crate::prefs::SceneFoldersPref::DEFAULT {
+        return clean.to_string();
+    }
+    let found = crate::library::resolve(Path::new(clean));
+    std::path::absolute(&found)
+        .unwrap_or(found)
+        .display()
+        .to_string()
+}
+
 /// Settings' Add (D538): adds `typed`, trimmed, to the scene folders when
 /// it is a folder that is neither the library nor listed already, and
 /// clears the field; otherwise says why in `state.refusal` and changes
@@ -12828,7 +12984,7 @@ fn add_scene_folder(
     state: &mut crate::ui::state::SceneFoldersState,
     library: &Path,
 ) -> bool {
-    let typed = typed.trim();
+    let typed = &whole_folder(typed);
     let dir = crate::library::resolve(Path::new(typed));
     if let Err(why) = intake::check_scene_folder(&dir, library) {
         state.refusal = why;
@@ -13627,6 +13783,39 @@ mod tests {
             before,
             "Synesthesia's own file is byte for byte unchanged"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_pasted_folder_is_saved_whole_and_without_quotes() -> Result<()> {
+        let scratch = crate::library::fake::Scratch::new("pasted folder, é & 100%")?;
+        let library = scratch.0.join("scenes");
+        let mine = scratch.0.join("my [scenes]");
+        std::fs::create_dir_all(&library)?;
+        std::fs::create_dir_all(&mine)?;
+        let mut state = crate::ui::state::SceneFoldersState::default();
+        state.folders.clear();
+        assert!(
+            add_scene_folder(&format!("\"{}\"", mine.display()), &mut state, &library),
+            "as Explorer's Copy as path gives it: {}",
+            state.refusal
+        );
+        assert_eq!(state.folders, [mine.display().to_string()], "no quotes");
+        // The tests run in the crate's folder; the next start may not.
+        assert!(
+            add_scene_folder("src", &mut state, &library),
+            "a relative folder: {}",
+            state.refusal
+        );
+        assert!(
+            state
+                .folders
+                .last()
+                .is_some_and(|saved| Path::new(saved).is_absolute() && saved.ends_with("src")),
+            "saved whole: {:?}",
+            state.folders
+        );
+        assert_eq!(whole_folder(" user-scenes "), "user-scenes", "Strobe's own");
         Ok(())
     }
 
