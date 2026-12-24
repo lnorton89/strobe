@@ -123,6 +123,7 @@ pub mod prefs;
 pub mod prerender;
 mod preset_writer;
 pub mod projectors;
+pub mod pulse;
 pub mod react;
 pub mod recovery;
 pub mod remote;

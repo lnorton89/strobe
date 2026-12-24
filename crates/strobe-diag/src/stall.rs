@@ -33,9 +33,9 @@
 //! the first scene) is not a stall, and [`disarm`] ends it for a shutdown.
 //! A machine that was asleep is not a stall either: a tick that took far
 //! longer than its second forgives what it could not see. Dragging the
-//! window by its title bar holds Windows' event loop in a modal loop and
-//! shows up here as a stall; the log line names the phase, and the dump
-//! after ten seconds of it is harmless.
+//! window by its title bar holds Windows' event loop in a modal loop; the
+//! app keeps its own loop turning then (`strobe_app::pulse`, D1350), so it
+//! is not a stall either.
 //!
 //! [`Watch`] is the state machine, a pure function of the beat count and
 //! the time, tested like `recovery.rs`.

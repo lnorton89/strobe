@@ -32,13 +32,16 @@ use egui_winit::{EventResponse, State};
 use std::collections::HashMap;
 use strobe_gfx::gl::Gl;
 
-/// What the platform's accessibility layer sends the event loop: UI
-/// Automation, VoiceOver or AT-SPI asking for the tree, acting on a node,
-/// or leaving (U-10, D999).
+/// What other threads send the event loop.
 #[derive(Debug)]
 pub enum UserEvent {
-    /// An AccessKit adapter event for a window.
+    /// The platform's accessibility layer: UI Automation, VoiceOver or
+    /// AT-SPI asking for a window's tree, acting on a node, or leaving
+    /// (U-10, D999).
     Access(egui_winit::accesskit_winit::Event),
+    /// Windows holds the loop, for a window that is dragged: turn once
+    /// ([`crate::pulse`], D1350).
+    Turn,
 }
 
 impl From<egui_winit::accesskit_winit::Event> for UserEvent {
