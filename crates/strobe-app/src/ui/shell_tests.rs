@@ -8321,13 +8321,13 @@ fn on_the_spectrum(page: &Drive, hz: f32) -> Result<egui::Pos2> {
         texts(&drawn)
             .into_iter()
             .find(|(_, line, _)| line == words)
-            .map(|(_, _, rect)| rect.left_top())
+            .map(|(_, _, rect)| rect.right_top())
             .ok_or_else(|| anyhow::anyhow!("the grid says {words:?}"))
     };
     let (left, right) = (mark("100")?, mark("10k")?);
     let (from, to) = (Window::place(100.0), Window::place(10_000.0));
     let wide = (right.x - left.x) / (to - from);
-    let x = left.x - 3.0 + (Window::place(hz) - from) * wide;
+    let x = left.x + 3.0 + (Window::place(hz) - from) * wide;
     Ok(egui::pos2(x, left.y + 50.0))
 }
 

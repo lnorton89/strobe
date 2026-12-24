@@ -281,8 +281,8 @@ fn paint(ui: &Ui, theme: &Palette, audio: &AudioPanel<'_>, rect: Rect) {
         let x = x_of(hz);
         painter.vline(x, rect.y_range(), Stroke::new(1.0, theme::rgb(theme.grid)));
         painter.text(
-            egui::pos2(x + 3.0, rect.top() + 2.0),
-            egui::Align2::LEFT_TOP,
+            egui::pos2(x - 3.0, rect.top() + 2.0),
+            egui::Align2::RIGHT_TOP,
             words,
             font.clone(),
             theme::rgb(theme.text_muted),
