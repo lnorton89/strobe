@@ -1594,6 +1594,87 @@ fn a_final_pass_reading_a_root_sized_literal_pass_covers_it_at_any_render_scale(
     Ok(())
 }
 
+/// The gradient from `RENDERSIZE`, read texel by texel: a scene that names
+/// its frame's pixels in `scene.json` only.
+const SCALABLE_GRADIENT_SHADER: &str = "vec4 renderMain() {\n\
+    if (PASSINDEX == 0) { return vec4(_xy / RENDERSIZE, 0.0, 1.0); }\n\
+    return vec4(texelFetch(grad, ivec2(_xy), 0).rg, 0.0, 1.0); }";
+
+#[test]
+fn a_root_sized_literal_pass_shrinks_with_the_scale_and_still_covers_the_picture() -> Result<()> {
+    // D1240. The frame and the final pass pinned to it take one factor, so a
+    // texel read lands on its own texel at every scale, and at 1 the scene
+    // draws exactly what it did. A scene that writes 1920 in its shader does
+    // not follow.
+    const HALF: [i32; 2] = [960, 540];
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let audio = vec![0.0; SCALARS.len()];
+        let draw = |player: &mut ScenePlayer, controls: &ControlBank| {
+            for frame in 0..2_u64 {
+                player.render(&FrameInputs {
+                    time: frame as f32 / 60.0,
+                    frame,
+                    mouse: Mouse::default(),
+                    audio: &audio,
+                    controls,
+                    transitions: &[],
+                });
+            }
+        };
+        let scene = folder(PINNED_GRADIENT_JSON, SCALABLE_GRADIENT_SHADER)?;
+        let controls = ControlBank::new(scene.def.controls.clone())?;
+        let mut player = ScenePlayer::new(gl, &caps, &scene, HALF, Options::default())?;
+        assert_eq!(player.ignores_scale(), None, "{api:?}: it can follow");
+        draw(&mut player, &controls);
+        assert_covers_the_gradient(&player, [1920, 1080], &format!("{api:?} as loaded"))?;
+        let full = player.read_output();
+
+        player.resize_at([480, 270], 0.5)?;
+        assert!(player.is_sized([480, 270], 0.5), "{api:?}: sized as asked");
+        assert_eq!(
+            player.target_sizes().first().copied().flatten(),
+            Some(HALF),
+            "{api:?}: the literal pass is a quarter of the pixels"
+        );
+        draw(&mut player, &controls);
+        assert_covers_the_gradient(&player, HALF, &format!("{api:?} at scale 0.5"))?;
+
+        // A plain resize and a restart keep the scale in force.
+        player.resize([240, 135])?;
+        player.restart()?;
+        draw(&mut player, &controls);
+        assert_covers_the_gradient(&player, HALF, &format!("{api:?} after a restart"))?;
+
+        player.resize_keeping_at([720, 405], 0.75)?;
+        draw(&mut player, &controls);
+        assert_covers_the_gradient(&player, [1440, 810], &format!("{api:?} at 0.75"))?;
+
+        // The scale alone, with the same request, and never past the frame.
+        player.reallocate_at([720, 405], 2.0)?;
+        draw(&mut player, &controls);
+        assert!(
+            player.read_output() == full,
+            "{api:?}: back at 1 the picture is the same byte for byte"
+        );
+
+        let held = folder(PINNED_GRADIENT_JSON, PINNED_GRADIENT_SHADER)?;
+        let mut player = ScenePlayer::new(gl, &caps, &held, HALF, Options::default())?;
+        assert_eq!(player.ignores_scale(), Some([1920, 1080]), "{api:?}: held");
+        player.resize_at([480, 270], 0.5)?;
+        assert!(player.is_sized([480, 270], 0.5), "{api:?}: nothing owed");
+        assert_eq!(player.render_size(), [1920, 1080], "{api:?}: its own size");
+        if let Some(code) = gl.error() {
+            return Err(anyhow!("{api:?}: GL error 0x{code:x}"));
+        }
+    }
+    Ok(())
+}
+
 /// The gradient scene's final pass sampling the buffer by uv instead, as
 /// most root-sized-pass scenes do: it reads the whole buffer at any size.
 const UV_GRADIENT_SHADER: &str = "vec4 renderMain() {\n\

@@ -177,7 +177,8 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), OutputError> {
         if kind.is_dir() {
             copy_tree(&source, &target)?;
         } else {
-            fs::copy(&source, &target).map_err(io_error(&source))?;
+            // Without a read-only mark: the copy is written next (D1290).
+            strobe_scene::replace::copy_bytes(&source, &target).map_err(io_error(&source))?;
         }
     }
     Ok(())

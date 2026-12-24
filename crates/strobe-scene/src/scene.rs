@@ -86,6 +86,9 @@ pub struct PassDef {
     /// An absolute size in pixels that ignores the output size and render
     /// scale (`FIXED_SIZE`, D191), or `None` to follow [`Self::scale`].
     pub fixed: Option<[i32; 2]>,
+    /// Whether `FIXED_SIZE: true` made it so, not a literal size alone: such a
+    /// pass keeps its pixels at every render scale (D191, D1240).
+    pub fixed_by_name: bool,
     /// `KEEP_ON_RESIZE` (D495): a resize that restarts the passes reading
     /// this one does not restart it too, unless its own size changes.
     pub keep_on_resize: bool,
@@ -311,6 +314,7 @@ impl SceneDef {
             filter: Filter::Linear,
             full_precision: false,
             fixed: None,
+            fixed_by_name: false,
             keep_on_resize: false,
             aliases: Vec::new(),
         });
@@ -709,6 +713,7 @@ fn pass_def(index: usize, raw: &RawPass, design: [f32; 2]) -> Result<PassDef, Sc
         // Literal pixel sizes are absolute, as in Synesthesia (D194); `$WIDTH`
         // and `$HEIGHT` expressions follow the output and the render scale
         // (D11). FIXED_SIZE overrides either way (D191).
+        fixed_by_name: raw.fixed_size == Some(true),
         fixed: raw
             .fixed_size
             .unwrap_or_else(|| is_literal(raw.width.as_ref()) && is_literal(raw.height.as_ref()))

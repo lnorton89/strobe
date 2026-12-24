@@ -111,6 +111,12 @@ const UPSTREAM: &[Upstream] = &[
         licence: None,
     },
     Upstream {
+        title: "gilrs",
+        role: "Game controllers, with SDL's community database of their layouts.",
+        crates: &["gilrs"],
+        licence: None,
+    },
+    Upstream {
         title: "rfd",
         role: "The native file and folder pickers.",
         crates: &["rfd"],

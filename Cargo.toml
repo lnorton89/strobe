@@ -68,7 +68,7 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 # Windows' power request (SetThreadExecutionState, D556) and its "Show
 # animations" setting (SystemParametersInfoW, D715), behind strobe-diag's one
 # native leaf file. The version egui-winit and rfd already bring.
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 clap = { version = "4", features = ["derive"] }
 # Audio: cpal captures, realfft transforms, rtrb carries samples from the
 # audio callback to the analysis thread, arc-swap publishes the result to
@@ -82,6 +82,10 @@ hound = "3.5"
 # Show control (D170): MIDI input (ALSA, WinMM, CoreMIDI) and OSC 1.0 parsing.
 # midir is behind strobe-io's `midi` feature.
 midir = "0.11"
+# Game controllers (D1320), behind strobe-io's `gamepad` feature: on Windows
+# through Windows.Gaming.Input, the only way there that also reads PlayStation
+# and Switch pads. Pure Rust; Linux would link libudev, so it is not used there.
+gilrs = { version = "0.11.2", default-features = false, features = ["wgi"] }
 rosc = "0.11"
 
 rquickjs = "0.15"
@@ -156,6 +160,8 @@ web-sys = "0.3.106"
 
 egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
 egui_glow = { version = "0.38", features = ["winit"] }
+# Copy and paste on Windows (D1294). The version and features egui-winit brings.
+arboard = { version = "3.7", default-features = false }
 egui-winit = { version = "0.38", default-features = false, features = ["links", "clipboard", "wayland", "x11", "accesskit"] }
 # The control window's Material 3 widgets: the freeknet fork, pinned to a rev; deny.toml allows the source (D710).
 # Keep default features off: its `svg_*` features download icons from the network in build.rs.

@@ -453,8 +453,14 @@ impl Tempo {
         if self.manual.is_some() {
             1.0
         } else {
-            self.confidence * self.stability
+            self.heard_confidence()
         }
+    }
+
+    /// How sure the estimate from the sound itself is, whatever tempo the
+    /// operator set.
+    pub(crate) fn heard_confidence(&self) -> f32 {
+        self.confidence * self.stability
     }
 
     /// Whether the operator has taken over the tempo.
@@ -514,8 +520,8 @@ pub(crate) struct BeatGrid {
 
 impl BeatGrid {
     /// Seconds between a real onset and its detection (window centring and
-    /// the one-hop peak-pick delay).
-    const DETECTION_LATENCY: f64 = 0.03;
+    /// the rise to the threshold).
+    const DETECTION_LATENCY: f64 = 0.018;
     /// Fraction of the error removed per aligned onset.
     const GAIN: f64 = 0.25;
     /// Onsets further than this many beats from the grid count as strays.

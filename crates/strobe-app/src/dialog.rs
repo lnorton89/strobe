@@ -193,11 +193,21 @@ fn box_script(icon: Icon) -> String {
 
 /// Starts the hidden PowerShell that raises the box.
 fn message_box(text: &str, icon: Icon) -> std::io::Result<std::process::Child> {
-    std::process::Command::new("powershell")
+    box_command(text, icon).spawn()
+}
+
+/// The PowerShell that raises the box. Its console window is never made: it
+/// flashed over the show, and over a crash notice's box (D1290).
+fn box_command(text: &str, icon: Icon) -> std::process::Command {
+    let mut command = std::process::Command::new("powershell");
+    command
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command"])
         .arg(box_script(icon))
-        .env("STROBE_ERROR", text)
-        .spawn()
+        // An environment value cannot hold a NUL; one in a driver's message
+        // would have cost the whole box.
+        .env("STROBE_ERROR", text.replace('\0', " "));
+    strobe_diag::process::no_console(&mut command);
+    command
 }
 
 #[cfg(test)]
@@ -205,6 +215,28 @@ mod tests {
     use super::*;
     use anyhow::Result;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_console_program_is_never_started_with_a_window() {
+        // What a flash is cannot be asked of a `Command`, so the source is.
+        for (file, text) in [
+            ("dialog.rs", include_str!("dialog.rs")),
+            ("diagnose.rs", include_str!("diagnose.rs")),
+        ] {
+            let code = text.split("mod tests {").next().unwrap_or_default();
+            let console = ["powershell", "taskkill"];
+            let started: usize = console
+                .iter()
+                .map(|name| code.matches(&format!("Command::new(\"{name}\")")).count())
+                .sum();
+            assert_eq!(started, 1, "{file}: the one this looks for");
+            assert_eq!(
+                code.matches("process::no_console(").count(),
+                started,
+                "{file}: each goes through no_console, or it flashes over the show (D1290)"
+            );
+        }
+    }
 
     #[test]
     fn a_failed_start_raises_its_box_unless_a_program_reads_the_message() {

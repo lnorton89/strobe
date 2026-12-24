@@ -428,7 +428,7 @@ pub fn show(
                 chosen_learn.0 = None;
             }
         });
-    // "Map to MIDI or OSC" from a row's menu arms learn for that control
+    // "Map to MIDI, gamepad or OSC" from a row's menu arms learn for that control
     // (U-19); the title bar shows it in every view.
     arm_learn(&mut model.remote.remote.engine, chosen_learn);
     let (scene_chosen, meta_chosen) = chosen_pins;
@@ -551,7 +551,7 @@ fn media_row(
             (ui.available_width() - 120.0).max(80.0),
         );
         let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        let path = text.trim();
+        let path = crate::trusted::clean_path(text);
         if (widgets::button(ui, theme, None, "Use").clicked() || entered) && !path.is_empty() {
             actions.push(Action::SetMedia(Some(std::path::PathBuf::from(path))));
             done = true;

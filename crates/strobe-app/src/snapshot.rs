@@ -190,7 +190,9 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let temporary = PathBuf::from(temporary);
     let written = std::fs::File::create(&temporary)
         .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
-        .and_then(|()| std::fs::rename(&temporary, path));
+        .and_then(|()| {
+            strobe_scene::replace::replace(&temporary, path, strobe_scene::replace::BRIEF)
+        });
     written.map_err(|error| {
         // Best effort: the error being returned is the one that matters.
         let _ = std::fs::remove_file(&temporary);

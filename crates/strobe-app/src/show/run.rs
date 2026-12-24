@@ -65,6 +65,7 @@ use crate::session::{PendingSession, SceneClock, Session};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use strobe_audio::events::{Event, EventDetector};
+use strobe_audio::frame::Heard;
 use strobe_diag::failure::{self, Failure, Subsystem};
 use strobe_gfx::gl::Gl;
 use strobe_gfx::{Blend, Caps, Compositor, MediaRequest, Mouse, Settle};
@@ -144,6 +145,8 @@ pub struct Env<'a> {
     pub audio: &'a mut AudioInput,
     /// The full render size.
     pub full_size: [i32; 2],
+    /// The render scale already in it, for a scene's own frame (D1240).
+    pub scale: f32,
     /// Where a scene's clock starts (nonzero in screenshot mode).
     pub start_time: f32,
     /// The pointer.
@@ -582,6 +585,8 @@ pub struct Show {
     hold_start: bool,
     save: SaveTimer,
     watch: Option<Watch>,
+    /// Looks at the file for `watch`, off the frame loop.
+    looker: Option<watch::Looker>,
     compiles_baseline: u64,
     runtime_compiles: u64,
     /// The precompile has ended for the run (D1113): what is not compiled
@@ -632,6 +637,7 @@ impl Show {
         let timeline = Timeline::from_playlist(&playlist, &TimelineConfig::default());
         let clock = PlaylistClock::new(timeline, ClockConfig::default());
         let watch = source.as_deref().map(|path| Watch::new(watch::stamp(path)));
+        let looker = source.clone().map(watch::Looker::start);
         let file_key = source.as_deref().map(strobe_playlist::file_key);
         let mut show = Self {
             source,
@@ -679,6 +685,7 @@ impl Show {
             hold_start: false,
             save: SaveTimer::new(),
             watch,
+            looker,
             compiles_baseline: 0,
             runtime_compiles: 0,
             precompile_stopped: false,
@@ -1784,7 +1791,7 @@ impl Show {
         let beat = self
             .reader
             .read(&frame.scalars, frame.grid_beats, frame.downbeat);
-        let [whole, bass] = frame.energy;
+        let heard = frame.heard();
         // Before the anchor starts a cue whose length may be in bars.
         self.clock.hear(&beat);
         let mut compiled_for = std::mem::take(&mut self.compiling_for);
@@ -1795,7 +1802,8 @@ impl Show {
         if !self.pace_anchor(env) {
             self.start_again(env);
             self.clock.tick(f64::from(wall) + compiled_for, &beat);
-            self.hear(wall, whole, bass);
+            self.structure.set_sensitivity(env.audio.drop_sensitivity());
+            self.hear(wall, heard);
         }
 
         self.events.clear();
@@ -1932,8 +1940,8 @@ impl Show {
             self.notice = Some(Notice {
                 warning: true,
                 text: format!(
-                    "Cue {} waits for a drop, a breakdown or a new song, but the audio is \
-                     synthetic and has none. Press Next to move on.",
+                    "Cue {} waits for a drop, a breakdown or a new song, but no audio input \
+                     is open. Press Next to move on.",
                     index + 1
                 ),
             });
@@ -1942,8 +1950,8 @@ impl Show {
 
     /// Listens for a breakdown or a drop and hands it to the clock, which
     /// moves on only if the playing cue advances on that event (D226).
-    fn hear(&mut self, dt: f32, whole: f32, bass: f32) {
-        let Some(event) = self.structure.step(dt, whole, bass) else {
+    fn hear(&mut self, dt: f32, heard: Heard) {
+        let Some(event) = self.structure.hear(dt, heard) else {
             return;
         };
         let kind = match event {
@@ -2209,7 +2217,7 @@ impl Show {
         };
         self.prepare(&mut session, index, env.start_time, env.media);
         let size = warm_size(env.full_size);
-        if let Err(error) = session.player.resize(size) {
+        if let Err(error) = session.player.resize_at(size, env.scale) {
             log::warn!("playlist: could not warm up {scene}: {error}");
             self.park(scene, session);
             return;
@@ -2342,7 +2350,7 @@ impl Show {
                 warm.session
             });
         let incoming = match warmed {
-            Some(mut session) => match session.player.resize_keeping(env.full_size) {
+            Some(mut session) => match session.player.resize_keeping_at(env.full_size, env.scale) {
                 Ok(()) => Some(session),
                 Err(error) => {
                     log::warn!("playlist: could not grow the warmed-up scene: {error}");
@@ -2351,7 +2359,7 @@ impl Show {
             },
             None => self.unpark(&scene, env).and_then(|mut session| {
                 self.prepare(&mut session, index, env.start_time, media);
-                match session.player.resize(env.full_size) {
+                match session.player.resize_at(env.full_size, env.scale) {
                     Ok(()) => Some(session),
                     Err(error) => {
                         log::error!("playlist: could not allocate {}: {error}", session.name);
@@ -2521,14 +2529,17 @@ impl Show {
     /// (`resize_keeping`): a warm-up exists to build that history (D153)
     /// and the outgoing picture is still on screen in the mix, so a render
     /// scale change must not wipe either to black (D440).
-    pub fn resize(&mut self, full: [i32; 2], compositor: &mut Compositor) {
+    pub fn resize(&mut self, full: [i32; 2], scale: f32, compositor: &mut Compositor) {
         if let Some(out) = self.outgoing.as_mut()
-            && let Err(error) = out.session.player.resize_keeping(full)
+            && let Err(error) = out.session.player.resize_keeping_at(full, scale)
         {
             log::warn!("playlist: resizing the outgoing scene failed: {error}");
         }
         if let Some(warm) = self.warming.as_mut()
-            && let Err(error) = warm.session.player.resize_keeping(warm_size(full))
+            && let Err(error) = warm
+                .session
+                .player
+                .resize_keeping_at(warm_size(full), scale)
         {
             log::warn!("playlist: resizing the warming scene failed: {error}");
         }
@@ -2600,19 +2611,19 @@ impl Show {
 
     // ---- the file ----------------------------------------------------------
 
-    /// Counts `dt` and, once a second, looks at the playlist file. Returns
+    /// Counts `dt` and, once a second, has the playlist file looked at. Returns
     /// its path when it has been saved and has settled (D158).
     pub fn poll_file(&mut self, dt: f64) -> Option<PathBuf> {
         // Called every output frame: the path is cloned only when the file
         // has changed, not to find out whether it is time to look.
         let source = self.source.as_deref()?;
         let watch = self.watch.as_mut()?;
-        if !watch.due(dt) {
-            return None;
+        let looker = self.looker.as_mut()?;
+        if watch.due(dt) {
+            looker.ask();
         }
-        watch
-            .check(watch::stamp(source))
-            .then(|| source.to_path_buf())
+        let found = looker.answer()?;
+        watch.check(found).then(|| source.to_path_buf())
     }
 
     /// Records the file's current version as the one the show has.
@@ -2628,6 +2639,7 @@ impl Show {
             .parent()
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
         self.watch = Some(Watch::new(watch::stamp(&path)));
+        self.looker = Some(watch::Looker::start(path.clone()));
         self.file_key = Some(strobe_playlist::file_key(&path));
         self.source = Some(path);
     }

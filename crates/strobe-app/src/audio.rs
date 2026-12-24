@@ -18,9 +18,9 @@
 //! ```text
 //! start ── background thread ──▶ Capture::start_resilient (may take seconds)
 //!            │                          │
-//!   synthetic until it arrives          ▼
+//!      silent until it arrives          ▼
 //!                      Running ────────▶ live    (frames from the analyser)
-//!                      SilentFallback ─▶ synthetic (strobe_scene::synthetic)
+//!                      SilentFallback ─▶ silent  (nothing moves by itself, D1227)
 //!                      Recovering ─────▶ keep whichever was active
 //! ```
 //!
@@ -39,11 +39,11 @@
 //! `status()` takes a lock and is read at most twice a second, from the
 //! control window's path.
 //!
-//! ## Synthetic textures
+//! ## The synthetic track
 //!
-//! The synthetic source also fills `syn_Spectrum` and `syn_LevelTrail`
+//! Only `--audio synthetic` and `--audio ambient` play it. It also fills `syn_Spectrum` and `syn_LevelTrail`
 //! ([`strobe_scene::synthetic::fill_textures`]), so a scene that draws the
-//! spectrum is not dead without a device.
+//! spectrum has one to draw.
 
 use crate::ui::model::AudioPanel;
 use std::ops::RangeInclusive;
@@ -53,6 +53,7 @@ use strobe_audio::capture::{
     Capture, CaptureConfig, CaptureError, CaptureState, CaptureStatus, ChannelPick, DeviceChoice,
     DeviceInfo, list_devices,
 };
+use strobe_audio::response::{Response, Sensitivity};
 use strobe_audio::{AudioFrame, Layout, TempoReading};
 use strobe_diag::failure::{self, Failure, Subsystem};
 use strobe_scene::audio::SCALARS;
@@ -61,17 +62,32 @@ use strobe_scene::audio::SCALARS;
 /// to the same range).
 pub const GAIN: RangeInclusive<f32> = 0.0..=4.0;
 
+/// `gain` in [`GAIN`]; neutral when it is no number, as a file can say.
+fn in_gain(gain: f32) -> f32 {
+    if gain.is_finite() {
+        gain.clamp(*GAIN.start(), *GAIN.end())
+    } else {
+        1.0
+    }
+}
+
 /// How often the capture's status (which takes a lock) is re-read.
 const STATUS_PERIOD: Duration = Duration::from_millis(500);
 
 /// Where the frames in use come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
-    /// The fixed 120 BPM pattern.
+    /// The fixed 120 BPM pattern, when it was asked for
+    /// (`--audio synthetic`, `--audio ambient`).
     Synthetic,
+    /// No input is open: silence, never a made-up beat (D1227).
+    Silent,
     /// A capture device through the analyser.
     Live,
 }
+
+/// The status line when capture could not start at all.
+const NO_INPUT: &str = "no input could be opened";
 
 /// The longest the audio can be delayed against the picture, in seconds
 /// (P-22).
@@ -251,6 +267,11 @@ pub struct AudioInput {
     /// The drops, breakdowns and new songs of the run, for the controls
     /// that react to them (D1220).
     ear: crate::react::Ear,
+    /// How levels and hits answer (D1230).
+    response: Response,
+    /// How readily a drop or a breakdown is called, and a new song.
+    drop_sensitivity: Sensitivity,
+    song_sensitivity: Sensitivity,
     /// Taps of the tempo so far, for the song watch ([`Self::taps`]).
     taps: u32,
     status: CaptureStatus,
@@ -399,8 +420,8 @@ impl std::fmt::Debug for AudioInput {
 
 impl AudioInput {
     /// Audio for a new run. With `capture` true, opening the default input
-    /// and listing devices start on background threads; synthetic audio
-    /// plays until a device is open.
+    /// and listing devices start on background threads; the frames are
+    /// silent until a device is open.
     pub fn new(capture: bool) -> Self {
         let layout = Layout::default();
         let mut input = Self {
@@ -416,6 +437,9 @@ impl AudioInput {
             speed: 1.0,
             meta_gain: [1.0, 1.0],
             ear: crate::react::Ear::default(),
+            response: Response::default(),
+            drop_sensitivity: Sensitivity::default(),
+            song_sensitivity: Sensitivity::default(),
             pushed_gain: [1.0, 1.0],
             fail_watch: FailWatch::default(),
             channels: ChannelPick::All,
@@ -433,7 +457,11 @@ impl AudioInput {
             produced: None,
             trail_seconds: layout.trail_seconds,
             bpm_index: SCALARS.iter().position(|name| *name == "syn_BPM"),
-            source: Source::Synthetic,
+            source: if capture {
+                Source::Silent
+            } else {
+                Source::Synthetic
+            },
             announced: None,
             was_live: false,
             live_device: None,
@@ -445,7 +473,7 @@ impl AudioInput {
             controller: false,
         };
         if capture {
-            input.label = "synthetic (opening audio input...)".to_string();
+            input.label = "opening the audio input...".to_string();
             input.start_capture();
             input.refresh_devices();
         } else {
@@ -506,11 +534,11 @@ impl AudioInput {
         match spawned {
             Ok(_) => self.starting = Some(receiver),
             Err(error) => {
-                self.wants_capture = false;
+                self.label = NO_INPUT.to_string();
                 failure::report(
                     Failure::new(Subsystem::Audio, "start")
                         .message(error)
-                        .action("using synthetic audio"),
+                        .action("no sound is heard; choose an input in Settings to try again"),
                 );
             }
         }
@@ -545,6 +573,7 @@ impl AudioInput {
                     capture.set_audio_speed(gains[1]);
                     self.pushed_gain = gains;
                     capture.set_channels(self.channels);
+                    capture.set_response(self.response);
                     // Saved settings are applied at launch while the device
                     // is still opening on its thread: a capture that did not
                     // exist then is given them here (P-25).
@@ -563,15 +592,18 @@ impl AudioInput {
                 }
                 Ok(Err(error)) => {
                     self.starting = None;
-                    self.wants_capture = false;
+                    self.label = NO_INPUT.to_string();
                     failure::report(
                         Failure::new(Subsystem::Audio, "start")
                             .message(error)
-                            .action("using synthetic audio"),
+                            .action("no sound is heard; choose an input in Settings to try again"),
                     );
                 }
                 Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => self.starting = None,
+                Err(TryRecvError::Disconnected) => {
+                    self.starting = None;
+                    self.label = NO_INPUT.to_string();
+                }
             }
         }
         if let Some(receiver) = &self.listing {
@@ -620,7 +652,7 @@ impl AudioInput {
         let state = self.capture.as_ref().map(Capture::state);
         let desired = match state {
             Some(CaptureState::Running) => Some(Source::Live),
-            Some(CaptureState::SilentFallback) => Some(Source::Synthetic),
+            Some(CaptureState::SilentFallback) => Some(Source::Silent),
             Some(CaptureState::Recovering) | None => None,
         };
         if let Some(desired) = desired {
@@ -636,8 +668,14 @@ impl AudioInput {
                 self.carry_clocks(Source::Live);
                 self.carry_grid();
             }
-            (Source::Live | Source::Synthetic, _) => {
+            (Source::Live | Source::Silent, _) => {
+                self.frame.quiet();
+                self.carry_clocks(Source::Silent);
+                self.carry_grid();
+            }
+            (Source::Synthetic, _) => {
                 strobe_scene::synthetic::fill(time, &mut self.frame.scalars);
+                self.frame.playing = true;
                 // Its grid is the beat counter: one a beat, evenly (D330).
                 self.frame.grid_beats = self
                     .clock_slots
@@ -658,11 +696,8 @@ impl AudioInput {
                     self.trail_seconds,
                 );
                 // The browser-matched Shadertoy bytes come from the
-                // analyser alone. Left as they were, a fallback from live
-                // capture would freeze them at the last live frame while
-                // every other input moved; empty, the player resamples
-                // them from the synthetic spectrum above. `clear` keeps
-                // the buffer, and the next live snapshot refills it.
+                // analyser alone; empty, the player resamples them from
+                // the synthetic spectrum above.
                 self.frame.shadertoy.clear();
                 if let Some(ambient) = &self.ambient {
                     ambient.calm(time, &mut self.frame);
@@ -699,7 +734,7 @@ impl AudioInput {
     /// music, `dt` seconds after the last call. `new_song` is the song
     /// watch's answer. Called once a frame.
     pub fn listen(&mut self, dt: f32, new_song: bool) {
-        self.ear.hear(dt, self.frame.energy);
+        self.ear.hear(dt, self.frame.heard());
         if new_song {
             self.ear.new_song();
         }
@@ -808,6 +843,40 @@ impl AudioInput {
         self.set_delay(device.map_or(0.0, |device| device.delay_ms as f32 / 1000.0));
         self.set_tempo_source(TempoSource::from_key(&pref.tempo_source).unwrap_or_default());
         self.set_tempo_reading(TempoReading::from_key(&pref.tempo_reading).unwrap_or_default());
+        self.set_response(pref.response());
+        self.set_drop_sensitivity(Sensitivity::from_key(&pref.drops).unwrap_or_default());
+        self.set_song_sensitivity(Sensitivity::from_key(&pref.songs).unwrap_or_default());
+        self.set_reactivity(pref.reactivity);
+        self.set_speed(pref.speed);
+    }
+
+    /// Sets how levels and hits answer what is heard (D1230).
+    pub fn set_response(&mut self, response: Response) {
+        self.response = response.clamped();
+        if let Some(capture) = &self.capture {
+            capture.set_response(self.response);
+        }
+    }
+
+    /// Chooses how readily a drop and a breakdown are called.
+    pub fn set_drop_sensitivity(&mut self, sensitivity: Sensitivity) {
+        self.drop_sensitivity = sensitivity;
+        self.ear.set_sensitivity(sensitivity);
+    }
+
+    /// How readily a drop and a breakdown are called.
+    pub fn drop_sensitivity(&self) -> Sensitivity {
+        self.drop_sensitivity
+    }
+
+    /// Chooses how readily a new song is called.
+    pub fn set_song_sensitivity(&mut self, sensitivity: Sensitivity) {
+        self.song_sensitivity = sensitivity;
+    }
+
+    /// How readily a new song is called.
+    pub fn song_sensitivity(&self) -> Sensitivity {
+        self.song_sensitivity
     }
 
     /// Chooses which octave of the tempo to prefer when the music reads as
@@ -936,7 +1005,8 @@ impl AudioInput {
                     self.status.sample_rate.unwrap_or_default()
                 );
             }
-            Source::Synthetic => {
+            Source::Synthetic => {}
+            Source::Silent => {
                 let reason = self
                     .status
                     .last_error
@@ -947,13 +1017,13 @@ impl AudioInput {
                         Failure::new(Subsystem::Audio, "capture")
                             .asset(&device)
                             .message(&reason)
-                            .action("using synthetic audio; capture retries in the background"),
+                            .action("no sound is heard; capture retries in the background"),
                     );
                 } else {
                     log::log!(
                         self.no_device_level(),
-                        "no usable capture device ({reason}); using synthetic audio, \
-                         and retrying in the background"
+                        "no usable capture device ({reason}); no sound is heard, \
+                         and it is retried in the background"
                     );
                 }
             }
@@ -986,10 +1056,11 @@ impl AudioInput {
                 "live: {}",
                 self.status.device.as_deref().unwrap_or("input device")
             ),
-            Source::Synthetic => match self.status.last_error {
-                Some(_) => "synthetic (no input device)".to_string(),
-                None => "synthetic (opening audio input...)".to_string(),
+            Source::Silent => match self.status.last_error {
+                Some(_) => "no input device".to_string(),
+                None => "opening the audio input...".to_string(),
             },
+            Source::Synthetic => return,
         };
     }
 
@@ -1017,6 +1088,20 @@ impl AudioInput {
             .unwrap_or_default()
     }
 
+    /// The tempo to show a person: 0 until music, a tap or a clock has given
+    /// one, since the 120 BPM the analyser starts at is nobody's (D1227).
+    pub fn known_bpm(&self) -> f32 {
+        let bpm = self.bpm();
+        let started_at = (bpm - strobe_audio::BPM_DEFAULT).abs() < f32::EPSILON;
+        let unsure = self.frame.scalar("syn_BPMConfidence").unwrap_or(0.0) <= 0.0;
+        let told = self.tempo_source == TempoSource::MidiClock && self.midi_bpm.is_some();
+        if self.source != Source::Synthetic && started_at && unsure && !told {
+            0.0
+        } else {
+            bpm
+        }
+    }
+
     // ------------------------------------------------------------ settings
 
     /// Switches the capture device. The analyser reopens on its next pass.
@@ -1025,18 +1110,21 @@ impl AudioInput {
         self.choice = choice.clone();
         if let Some(capture) = &self.capture {
             capture.select_device(choice);
+        } else if self.wants_capture && self.starting.is_none() {
+            // Capture could not start at all: choosing an input tries again.
+            self.start_capture();
         }
     }
 
     /// Sets the gain on levels and hits.
     pub fn set_reactivity(&mut self, gain: f32) {
-        self.reactivity = gain.clamp(*GAIN.start(), *GAIN.end());
+        self.reactivity = in_gain(gain);
         self.push_gains();
     }
 
     /// Sets the gain on the time clocks.
     pub fn set_speed(&mut self, gain: f32) {
-        self.speed = gain.clamp(*GAIN.start(), *GAIN.end());
+        self.speed = in_gain(gain);
         self.push_gains();
     }
 
@@ -1085,8 +1173,8 @@ impl AudioInput {
         self.taps = self.taps.wrapping_add(1);
         match (&self.capture, self.source) {
             (Some(capture), Source::Live) => capture.tap(),
-            (Some(_) | None, Source::Live | Source::Synthetic) => {
-                log::info!("tap tempo needs a live audio input (synthetic is fixed at 120 BPM)");
+            (Some(_) | None, Source::Live | Source::Synthetic | Source::Silent) => {
+                log::info!("tap tempo needs a live audio input");
             }
         }
     }
@@ -1096,8 +1184,8 @@ impl AudioInput {
         self.taps = self.taps.wrapping_add(1);
         match (&self.capture, self.source) {
             (Some(capture), Source::Live) => capture.tap_at(at),
-            (Some(_) | None, Source::Live | Source::Synthetic) => {
-                log::info!("tap tempo needs a live audio input (synthetic is fixed at 120 BPM)");
+            (Some(_) | None, Source::Live | Source::Synthetic | Source::Silent) => {
+                log::info!("tap tempo needs a live audio input");
             }
         }
     }
@@ -1137,7 +1225,9 @@ impl AudioInput {
         use crate::output::Hearing;
         match (self.tap.as_ref(), self.source) {
             (Some(tap), Source::Live) => Hearing::Tap(tap),
-            (Some(_), Source::Synthetic) => Hearing::Silent("no audio input is open"),
+            (Some(_), Source::Synthetic | Source::Silent) => {
+                Hearing::Silent("no audio input is open")
+            }
             (None, _) if !self.wants_capture => {
                 Hearing::Silent("this run uses synthetic audio, which makes no sound")
             }
@@ -1152,10 +1242,14 @@ impl AudioInput {
 
     /// What the audio panel shows and edits this frame.
     pub fn panel(&mut self) -> AudioPanel<'_> {
-        let bpm = self.bpm();
+        let bpm = self.known_bpm();
         AudioPanel {
             source: &self.label,
             live: self.source == Source::Live,
+            playing: self.frame.playing,
+            response: &mut self.response,
+            drops: self.drop_sensitivity,
+            songs: self.song_sensitivity,
             can_capture: self.wants_capture,
             devices: &self.devices,
             choice: &self.choice,
@@ -1290,6 +1384,36 @@ mod tests {
                 now - was
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn with_no_input_open_nothing_beats_and_the_clocks_stand() -> Result<()> {
+        // D1227: the owner's first complaint was a beat nobody played.
+        let mut input = AudioInput::new(false);
+        input.advance(10.0);
+        input.frame_at(0.0);
+        input.source = Source::Silent;
+        let index = |name: &str| SCALARS.iter().position(|scalar| *scalar == name);
+        let mut clocks_at = None;
+        for _ in 0..240 {
+            input.advance(1.0 / 60.0);
+            let frame = input.frame_at(0.0);
+            assert!(!frame.playing, "nothing plays");
+            for name in [
+                "syn_Level",
+                "syn_BassLevel",
+                "syn_Hits",
+                "syn_BassHits",
+                "syn_OnBeat",
+            ] {
+                let value = index(name).and_then(|i| frame.scalars.get(i)).copied();
+                assert_eq!(value, Some(0.0), "{name} with no input");
+            }
+            let now = clocks(&input);
+            assert_eq!(clocks_at.get_or_insert_with(|| now.clone()), &now, "clocks");
+        }
+        assert_eq!(input.known_bpm(), 0.0, "and no tempo is shown for it");
         Ok(())
     }
 
@@ -1726,6 +1850,54 @@ mod tests {
         let mut input = AudioInput::new(false);
         input.tap();
         assert_eq!(input.source(), Source::Synthetic, "still synthetic");
+        Ok(())
+    }
+
+    #[test]
+    fn every_audio_setting_is_saved_and_applied_at_the_next_start() -> Result<()> {
+        // D1230. Reactivity and speed were lost at every restart.
+        let response = Response {
+            room: strobe_audio::response::RoomNoise::Heard,
+            bands: [0.5, 0.75, 1.25, 1.5],
+            rise: 0.1,
+            fall: 0.6,
+            hit_fade: 0.3,
+            contrast: 0.4,
+        };
+        let mut pref = crate::prefs::AudioPref {
+            reactivity: 1.5,
+            speed: 0.5,
+            drops: "high".to_string(),
+            songs: "low".to_string(),
+            ..Default::default()
+        };
+        pref.set_response(response);
+        let read: crate::prefs::AudioPref = toml::from_str(&toml::to_string(&pref)?)?;
+        let mut input = AudioInput::new(false);
+        input.apply_pref(&read);
+        assert_eq!(input.response, response, "levels and hits");
+        assert_eq!(input.drop_sensitivity(), Sensitivity::High, "drops");
+        assert_eq!(input.song_sensitivity(), Sensitivity::Low, "songs");
+        assert_eq!((input.reactivity, input.speed), (1.5, 0.5), "gains");
+        Ok(())
+    }
+
+    #[test]
+    fn an_older_or_damaged_audio_section_leaves_the_defaults() -> Result<()> {
+        let mut input = AudioInput::new(false);
+        input.apply_pref(&toml::from_str("tempo_source = \"audio\"")?);
+        assert_eq!(input.response, Response::default(), "older");
+        assert_eq!((input.reactivity, input.speed), (1.0, 1.0), "older gains");
+        let damaged = "reactivity = nan\nspeed = 900.0\nfall = nan\nbands = [9.0, -2.0, 1.0, 1.0]\ndrops = \"huh\"";
+        input.apply_pref(&toml::from_str(damaged)?);
+        assert_eq!(input.response.bands, [2.0, 0.0, 1.0, 1.0], "in range");
+        assert_eq!(input.response.fall, Response::default().fall, "no number");
+        assert_eq!((input.reactivity, input.speed), (1.0, *GAIN.end()), "gains");
+        assert_eq!(
+            input.drop_sensitivity(),
+            Sensitivity::Normal,
+            "no such word"
+        );
         Ok(())
     }
 }

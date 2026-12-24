@@ -136,6 +136,7 @@ use crate::mouse::{Button, MouseTracker};
 use crate::onair::{OnAir, Told, recovered_text};
 use crate::outwindow::{Change, OutWindow};
 use crate::perf::{self, Performance};
+use crate::placement::{self, MONITOR_INSET, Place, Screen, Seen};
 use crate::prerender::FirstTime;
 use crate::prerender::{self, Prerender, Stamp};
 use crate::recovery::{
@@ -232,8 +233,6 @@ const MONITOR_REFRESH: Duration = Duration::from_secs(2);
 const SCREENSHOT_DT: f32 = 1.0 / 60.0;
 /// Scene time at the first screenshot frame, so scenes are not at t = 0.
 const SCREENSHOT_START: f32 = 2.0;
-/// Where a moved, windowed output lands relative to the monitor's corner.
-const MONITOR_INSET: i32 = 40;
 /// Seconds the extend command adds to a cue.
 const EXTEND_SECONDS: f64 = 30.0;
 /// What a `STROBE_FAULT` loss makes every `make_current` say.
@@ -384,6 +383,11 @@ impl ApplicationHandler<UserEvent> for App {
         // The frame loop is alive: one counter bump for the stall watchdog
         // (R-13).
         strobe_diag::stall::beat(strobe_diag::stall::Phase::Housekeeping);
+        if strobe_diag::session_end::requested() {
+            // Windows waits a few seconds for the exit, and then does not.
+            event_loop.exit();
+            return;
+        }
         if let Some(running) = self.running.as_mut() {
             let wake = running.schedule(event_loop);
             event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
@@ -448,42 +452,62 @@ impl Layout {
         }
     }
 
-    /// The layout the live windows are in now, so a rebuilt pair can be put
-    /// back where the operator left them. `output_visible` is whether the
-    /// output window is shown, which the window system may not report.
-    /// `minimised` is the size and place it had before it was, if it is.
-    fn capture(
-        stack: &Stack,
+    /// The layout the live windows were last up in, so a rebuilt pair can be
+    /// put back where the operator left them (D1295). `output_visible` is
+    /// whether the output window is shown, which the window system may not
+    /// report. A fullscreen output opens at the place it had as a window: it
+    /// goes back there from fullscreen, and fullscreen "where it is" is then
+    /// the same monitor.
+    fn again(
+        fullscreen: Option<Fullscreen>,
         output_visible: bool,
         custom_title_bar: bool,
-        minimised: Option<(
-            winit::dpi::PhysicalSize<u32>,
-            Option<winit::dpi::PhysicalPosition<i32>>,
-        )>,
+        [output, control]: [Place; 2],
+        screens: &[Screen],
     ) -> Self {
         let mut layout = Self::initial(output_visible, custom_title_bar, None);
-        let output = stack.output.window();
-        layout.fullscreen = output.fullscreen();
-        // A fullscreen window's size is the monitor's, not the window's own.
-        if layout.fullscreen.is_none() {
-            let (size, position) =
-                minimised.unwrap_or_else(|| (output.inner_size(), output.outer_position().ok()));
-            layout.output = layout.output.with_inner_size(size);
-            if let Some(position) = position {
-                layout.output = layout.output.with_position(position);
-            }
+        if let Some(opening) = output.opening(screens) {
+            layout.output = open_at(layout.output, opening);
         }
-        let control = stack.control.window();
-        let maximized = control.is_maximized();
-        layout.control = layout.control.with_maximized(maximized);
-        if !maximized {
-            layout.control = layout.control.with_inner_size(control.inner_size());
-            if let Ok(position) = control.outer_position() {
-                layout.control = layout.control.with_position(position);
-            }
+        if let Some(opening) = control.opening(screens) {
+            layout.control = open_at(layout.control, opening);
         }
+        layout.fullscreen = fullscreen;
         layout
     }
+}
+
+/// `window` opening as `opening` says.
+fn open_at(window: WindowAttributes, opening: placement::Opening) -> WindowAttributes {
+    let mut window = window.with_maximized(opening.maximized);
+    if let Some(size) = opening.size {
+        window = window.with_inner_size(size);
+    }
+    if let Some([x, y]) = opening.position {
+        window = window.with_position(PhysicalPosition::new(x, y));
+    }
+    window
+}
+
+/// Where `window` is now, for [`Place`].
+fn seen(window: &Window) -> Seen {
+    Seen {
+        size: window.inner_size().into(),
+        scale: window.scale_factor(),
+        position: window.outer_position().ok().map(Into::into),
+        monitor: window
+            .current_monitor()
+            .map(|monitor| monitor.position().into()),
+        maximized: window.is_maximized(),
+        minimised: window.is_minimized() == Some(true),
+    }
+}
+
+/// Makes `window` fullscreen on `monitor`, or where it is when that is `None`
+/// or has gone since the monitors were listed (D1295).
+fn go_fullscreen(window: &Window, monitor: Option<MonitorHandle>) {
+    let monitor = placement::still_there(monitor, window.available_monitors());
+    window.set_fullscreen(Some(Fullscreen::Borderless(monitor)));
 }
 
 /// The performance settings a context starts with.
@@ -650,8 +674,10 @@ impl Stack {
         if let Some(note) = slow_show_note(control_visible.saturating_sub(ui_made)) {
             log::warn!("{note}");
         }
-        if let Some(fullscreen) = layout.fullscreen.clone() {
-            output.window().set_fullscreen(Some(fullscreen));
+        match layout.fullscreen.clone() {
+            Some(Fullscreen::Borderless(monitor)) => go_fullscreen(output.window(), monitor),
+            // Strobe asks for no other kind.
+            Some(Fullscreen::Exclusive(_)) | None => {}
         }
 
         let windows_shown = opening.elapsed();
@@ -966,6 +992,8 @@ struct Resume {
 /// What a rebuild carries over from the context it replaces.
 struct Carried {
     layout: Layout,
+    /// Whether the control window was minimised.
+    control_minimised: bool,
     playing: Option<Resume>,
     scale: f32,
     start: PerfStart,
@@ -1129,9 +1157,14 @@ struct Running {
     /// The output's monitor, followed across refreshes by what it is,
     /// never by its place in the list (D400).
     output_monitor: crate::output_monitor::Chosen,
+    /// The command line chose the monitor, so the choice is not saved until
+    /// a person makes one (D1260).
+    monitor_for_run: bool,
     /// The `--output-monitor` that was not connected at launch, carried out
     /// when it appears (D451).
     awaited_monitor: crate::output_monitor::Awaited,
+    /// The monitor a fullscreen output is on, or waits for (D1292).
+    fullscreen_on: crate::output_monitor::Fullscreen,
     last_monitor_refresh: Instant,
     /// The focus winit last reported for each window, for the foreground
     /// watch (D453).
@@ -1146,9 +1179,9 @@ struct Running {
     output_visible: bool,
     /// The output window's size and whether it is minimised (D1176).
     out_window: OutWindow,
-    /// Where the output window was before it was minimised, which moves it
-    /// off every screen; for a rebuild.
-    output_place: Option<winit::dpi::PhysicalPosition<i32>>,
+    /// Where the two windows were when last up, for a rebuild (D1295).
+    output_place: Place,
+    control_place: Place,
     /// The modifiers held over the output window, so its keys are the
     /// same chords as the control window's (D351).
     output_modifiers: ModifiersState,
@@ -1650,15 +1683,6 @@ impl Running {
         scan_error: Option<String>,
         proxy: EventLoopProxy<UserEvent>,
     ) -> Result<Self, String> {
-        let render_scale = session::clamp_scale(cli.render_scale);
-        if render_scale != cli.render_scale {
-            log::warn!(
-                "--render-scale {} is outside {:.2}..={:.2}; using {render_scale}",
-                cli.render_scale,
-                session::RENDER_SCALE.start(),
-                session::RENDER_SCALE.end()
-            );
-        }
         // Screenshot mode never reads or writes the saved layout, so a
         // capture depends on neither, and a capture never changes it.
         let mut ui_state = if cli.screenshot.is_some() {
@@ -1668,9 +1692,6 @@ impl Running {
         };
         // Sharing the output (D573): flags lay this run's choice over the
         // saved one, and are never written back.
-        if let Some(percent) = cli.interface_size {
-            ui_state.set_interface_size(percent);
-        }
         crate::output::apply_flags(cli, &mut ui_state.sharing);
         // The same for VR (M-08): `--vr` and its options win for this run.
         ui_state
@@ -1680,36 +1701,14 @@ impl Running {
         ui_state.vr.set_loader(crate::vr::loader());
         #[cfg(feature = "vr")]
         let vr = crate::vr::Vr::from_live(&ui_state.vr.live);
-        if cli.system_title_bar {
-            ui_state.custom_title_bar = false;
-        }
-        if let Some(theme) = &cli.theme {
-            if ui_state.catalog().themes().iter().any(|t| t.id == *theme) {
-                ui_state.set_theme(theme);
-            } else {
-                log::warn!("--theme: there is no theme called \"{theme}\"");
-            }
-        }
-        if let Some(density) = &cli.density {
-            match crate::ui::theme::Density::from_key(density) {
-                Some(density) => ui_state.set_density(density),
-                None => log::warn!("--density: \"{density}\" is not comfortable or compact"),
-            }
-        }
         // Launch opens on the library, whatever view the last session
         // ended on (D543). The command line's panes come after, so they win.
         ui_state.panes.open(Pane::Browser);
-        if cli.no_panes {
-            ui_state.panes.close_all();
-        }
-        for unknown in ui_state.open_named(&cli.open_pane) {
-            log::warn!("--open-pane: there is no pane called \"{unknown}\"");
-        }
+        // Everything else the command line sets is for this run too (D1260).
+        ui_state.for_this_run(|ui_state| apply_ui_flags(cli, ui_state));
+        let render_scale = ui_state.output.render_scale;
         if let Some(title) = &cli.reveal_setting {
             crate::ui::form::reveal(title);
-        }
-        if let Some(query) = &cli.browser_query {
-            ui_state.browser.query.clone_from(query);
         }
         if let Some(query) = &cli.palette {
             ui_state.command_palette.open_with(query);
@@ -1753,7 +1752,7 @@ impl Running {
             &Layout::initial(cli.show_output, ui_state.custom_title_bar, cli.window_size),
             PerfStart {
                 max: render_scale,
-                adaptive: !cli.no_adaptive,
+                adaptive: ui_state.output.adaptive,
             },
             ui_state.palette(),
             &proxy,
@@ -1826,7 +1825,9 @@ impl Running {
         }
         let opened = stack.output.window().inner_size();
         let opened_size = [opened.width, opened.height];
-        let output_place = stack.output.window().outer_position().ok();
+        let (mut output_place, mut control_place) = (Place::UNKNOWN, Place::UNKNOWN);
+        output_place.look(seen(stack.output.window()));
+        control_place.look(seen(stack.control.window()));
         let mut running = Self {
             proxy,
             stack,
@@ -1883,6 +1884,7 @@ impl Running {
                     osc_port: cli.osc_port,
                     osc_all_interfaces: cli.osc_all_interfaces,
                     no_midi: cli.no_midi || cli.screenshot.is_some(),
+                    no_gamepad: cli.no_gamepad || cli.screenshot.is_some(),
                     file: cli.show_control.clone(),
                     read_only: cli.screenshot.is_some(),
                 },
@@ -1896,8 +1898,16 @@ impl Running {
             thumb_feed: crate::lan_thumbs::ThumbFeed::default(),
             lan: Lan::new(
                 data_dir.clone(),
-                cli.remote_bind,
-                cli.remote_port,
+                match cli.remote_bind {
+                    Some(ip) => ip.to_string(),
+                    // A proxy reaches it on 127.0.0.1 unless the command
+                    // line says otherwise (D258).
+                    None if cli.remote_proxy.is_some() => String::new(),
+                    None => ui_state.lan.address.clone(),
+                },
+                cli.remote_port
+                    .or(ui_state.lan.port.filter(|port| *port != 0))
+                    .unwrap_or(strobe_remote::server::DEFAULT_PORT),
                 cli.screenshot.is_none(),
             )
             .behind_proxy(cli.remote_proxy.clone())
@@ -1983,7 +1993,9 @@ impl Running {
             monitor_labels: Vec::new(),
             monitor_ids: Vec::new(),
             output_monitor: crate::output_monitor::Chosen::default(),
+            monitor_for_run: cli.output_monitor.is_some(),
             awaited_monitor: crate::output_monitor::Awaited::default(),
+            fullscreen_on: crate::output_monitor::Fullscreen::default(),
             last_monitor_refresh: now,
             output_focused: false,
             control_focused: false,
@@ -1991,6 +2003,7 @@ impl Running {
             output_visible: cli.show_output,
             out_window: OutWindow::new(opened_size),
             output_place,
+            control_place,
             output_modifiers: ModifiersState::empty(),
             control_on_top: true,
             control_covered: false,
@@ -2047,9 +2060,11 @@ impl Running {
         }
         running.bindings = bindings;
         running.note_blackout();
+        running.output_monitor =
+            crate::output_monitor::Chosen::remembered(running.ui_state.output.monitor.clone());
         running.refresh_monitors(event_loop);
         log::info!("GL: {}", running.gl_summary);
-        if cli.listen {
+        if cli.listen || running.ui_state.import_listen {
             running.start_listener();
         }
         if cli.remote {
@@ -2111,8 +2126,9 @@ impl Running {
         }
         let playlist = match cli.playlist.as_deref() {
             Some(path) => {
+                let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
                 running.playlist_ui.path = path.display().to_string();
-                running.load_playlist(path);
+                running.load_playlist(&path);
                 if running.stack.show.is_some() {
                     LaunchPlaylist::Loaded
                 } else {
@@ -2147,6 +2163,10 @@ impl Running {
             running.say(Tone::Warning, text);
         } else if previous.streak > 0 && cli.scene.is_none() && cli.screenshot.is_none() {
             running.say_unclean_start(&previous, name.as_deref());
+        } else if cli.screenshot.is_none()
+            && let Some(kept) = crate::session_end::told(&running.data_dir)
+        {
+            running.say(Tone::Warning, kept);
         }
         match chosen.zip(name) {
             Some((index, name)) => {
@@ -2258,17 +2278,46 @@ impl Running {
     fn shutdown(mut self) {
         // A half-loaded scene's programs go while their context is current.
         self.cancel_loading();
+        // Windows ends the process a few seconds into a shutdown (D1291), so
+        // what must reach the disk goes first.
+        let session_ends = strobe_diag::session_end::requested();
+        if let Some(show) = self.stack.show.as_ref() {
+            show::autosave::keep(show, self.playlist_ui.dirty);
+        }
+        if session_ends {
+            let kept = crate::session_end::keep(
+                &self.data_dir,
+                &editor::backup_root(),
+                self.editor_doc.as_ref(),
+                self.stack
+                    .show
+                    .as_ref()
+                    .filter(|_| self.playlist_ui.dirty)
+                    .map(|show| crate::session_end::Unsaved {
+                        playlist: show.playlist(),
+                        source: show.source(),
+                    }),
+            );
+            if let Some(file) = kept {
+                self.ui_state.remember_playlist(&file.display().to_string());
+                self.ui_state.save_now();
+            }
+        }
+        // Write the settings if a change is still waiting, off the UI thread.
+        self.ui_state.finish();
+        // Likewise the mappings and macros, and stop the MIDI and OSC workers.
+        self.remote.finish();
+        if session_ends {
+            // The rest may be cut short, and is no crash if it is.
+            self.run_marker.clean_exit();
+            strobe_diag::crash::say_goodbye();
+            self.stack.release();
+            return;
+        }
         // Drop the phones and stop accepting browser requests before the
         // windows go.
         self.lan.stop_and_wait();
         drop(self.listener);
-        if let Some(show) = self.stack.show.as_ref() {
-            show::autosave::keep(show, self.playlist_ui.dirty);
-        }
-        // Write the layout if a change is still waiting, off the UI thread.
-        self.ui_state.finish();
-        // Likewise the mappings and macros, and stop the MIDI and OSC workers.
-        self.remote.finish();
         self.stack.release();
         // Reaching here is a clean exit: the next start reopens the scene.
         self.run_marker.clean_exit();
@@ -3274,14 +3323,20 @@ impl Running {
         self.pending_loss = None;
         self.publish_preparing();
         let carried = Carried {
-            layout: Layout::capture(
-                &self.stack,
+            layout: Layout::again(
+                self.stack.output.window().fullscreen(),
                 self.output_visible,
                 self.ui_state.custom_title_bar,
-                self.out_window
-                    .minimised()
-                    .then_some((self.output_size(), self.output_place)),
+                [self.output_place, self.control_place],
+                &event_loop
+                    .available_monitors()
+                    .map(|monitor| Screen {
+                        position: monitor.position().into(),
+                        size: monitor.size().into(),
+                    })
+                    .collect::<Vec<_>>(),
             ),
+            control_minimised: self.stack.control.window().is_minimized() == Some(true),
             playing: self
                 .playing
                 .filter(|_| reload.is_none() && !culprit && !playing_out)
@@ -3440,10 +3495,16 @@ impl Running {
             // It goes back to where the operator had it, down in the taskbar.
             running.stack.output.window().set_minimized(true);
         }
+        if carried.control_minimised {
+            // So do the controls, which on a single screen would come up over
+            // the output (D1295).
+            running.stack.control.window().set_minimized(true);
+        }
         log::info!("GL: {}", running.gl_summary);
         // The new control window has a new egui context and painter: the
         // thumbnails uploaded through the old one are not in it (D550).
-        running.ui_state.thumbs.forget_textures();
+        // Nor are the interface size and the density (D1267).
+        running.ui_state.context_changed();
         // The Spout sender went with the old context (D573).
         running.share.context_changed();
         // So did the VR session (D760).
@@ -4033,6 +4094,9 @@ impl Running {
     /// compiles too.
     fn control_chores(&mut self, now: Instant) {
         self.last_control_frame = now;
+        self.lan.keep_edits(&mut self.ui_state.lan);
+        self.desktop_controller
+            .keep_edits(&mut self.ui_state.remote);
         self.ui_state.tick(now);
         self.remote.persist(now);
         if self.rebuild.is_some() {
@@ -4290,7 +4354,7 @@ impl Running {
                  the output is, until it comes back or another is chosen (D400)"
             ),
             crate::output_monitor::Followed::Found(at) => log::info!(
-                "output monitor: the chosen monitor is back as {} (D400)",
+                "output monitor: the chosen monitor is connected as {} (D400)",
                 label(at)
             ),
         }
@@ -4304,6 +4368,68 @@ impl Running {
             self.move_to_monitor(index);
             if fullscreen && self.stack.output.window().fullscreen().is_none() {
                 self.toggle_fullscreen();
+            }
+        }
+        // A hidden output waits on its monitor, so Show puts it where the
+        // picker says (D1261).
+        if let crate::output_monitor::Followed::Found(at) = followed
+            && !self.output_visible
+            && !self.monitor_for_run
+        {
+            self.park_output(at);
+        }
+        self.keep_monitor();
+        self.follow_fullscreen();
+    }
+
+    /// Takes a fullscreen output off the operator's screen when its own
+    /// monitor goes, and puts it back when that returns (D1292).
+    fn follow_fullscreen(&mut self) {
+        use crate::output_monitor::Step;
+        let window = self.stack.output.window();
+        let covers = if self.output_visible && window.fullscreen().is_some() {
+            let on = window.current_monitor();
+            let at = self.monitors.iter().position(|m| Some(m) == on.as_ref());
+            if at.is_none() {
+                // Its monitor went and Windows has not moved it yet: the
+                // next refresh sees where it lands.
+                return;
+            }
+            at
+        } else {
+            None
+        };
+        match self.fullscreen_on.follow(&self.monitor_ids, covers) {
+            Step::Stay => {}
+            Step::Leave => {
+                window.set_fullscreen(None);
+                // The size it had as a window may belong to the monitor that
+                // went, so it is put where it can be seen.
+                if let Some(corner) = covers
+                    .and_then(|at| self.monitors.get(at))
+                    .map(MonitorHandle::position)
+                {
+                    window.set_outer_position(PhysicalPosition::new(
+                        corner.x + MONITOR_INSET,
+                        corner.y + MONITOR_INSET,
+                    ));
+                }
+                self.stack.control.window().focus_window();
+                self.say(
+                    Tone::Warning,
+                    "The output's monitor is gone, so the output is in a window here. It goes \
+                     back to fullscreen when the monitor does.",
+                );
+            }
+            Step::Return(at) => {
+                if let Some(monitor) = self.monitors.get(at).cloned() {
+                    go_fullscreen(window, Some(monitor));
+                    self.stack.control.window().focus_window();
+                    self.say(
+                        Tone::Info,
+                        "The output's monitor is back: fullscreen on it again.",
+                    );
+                }
             }
         }
     }
@@ -4327,6 +4453,7 @@ impl Running {
             let facts = self.close_facts(on_output);
             if !closing_quits(facts) {
                 log::info!("output window closed: hiding it (close the control window to quit)");
+                self.fullscreen_on.forget();
                 self.set_output_visible(false);
             } else {
                 if on_output {
@@ -4376,6 +4503,13 @@ impl Running {
             // Acted on in `schedule`, with the rest dropped with it (D712).
             self.pending_drops.push(path.clone());
         }
+        if matches!(event, WindowEvent::Resized(_) | WindowEvent::Moved(_)) {
+            if is_control {
+                self.control_place.look(seen(self.stack.control.window()));
+            } else if is_output && self.stack.output.window().fullscreen().is_none() {
+                self.output_place.look(seen(self.stack.output.window()));
+            }
+        }
         if let WindowEvent::Resized(size) = &event {
             if is_control {
                 self.stack.gfx.resize(&self.stack.control);
@@ -4403,11 +4537,8 @@ impl Running {
                 }
                 self.update_covered();
             }
-        } else if is_output && let WindowEvent::Moved(place) = &event {
+        } else if is_output && matches!(event, WindowEvent::Moved(_)) {
             self.look_at_output();
-            if !self.out_window.minimised() {
-                self.output_place = Some(*place);
-            }
         } else if is_output && let WindowEvent::Occluded(occluded) = &event {
             log::info!("output window occluded: {occluded}");
         } else if matches!(event, WindowEvent::RedrawRequested) {
@@ -4590,7 +4721,7 @@ impl Running {
             .index()
             .and_then(|index| self.monitors.get(index))
             .cloned();
-        window.set_fullscreen(Some(Fullscreen::Borderless(monitor)));
+        go_fullscreen(window, monitor);
         self.set_output_visible(true);
     }
 
@@ -4632,24 +4763,48 @@ impl Running {
     }
 
     fn move_to_monitor(&mut self, index: usize) {
-        let Some(monitor) = self.monitors.get(index).cloned() else {
+        let now = self.stack.output.window().available_monitors();
+        let Some(monitor) = placement::still_there(self.monitors.get(index).cloned(), now) else {
+            self.say(Tone::Warning, "That monitor is no longer connected.");
             return;
         };
         if !self.output_monitor.choose(index, &self.monitor_ids) {
             return;
         }
+        self.keep_monitor();
         let window = self.stack.output.window();
         if window.fullscreen().is_some() {
-            window.set_fullscreen(Some(Fullscreen::Borderless(Some(monitor))));
+            go_fullscreen(window, Some(monitor));
         } else {
-            let corner = monitor.position();
-            window.set_outer_position(PhysicalPosition::new(
-                corner.x + MONITOR_INSET,
-                corner.y + MONITOR_INSET,
-            ));
+            self.park_output(index);
         }
         // Sending the output to a monitor means showing it there.
         self.set_output_visible(true);
+    }
+
+    /// Puts the output window, not fullscreen, in the corner of the monitor
+    /// at `index`.
+    fn park_output(&self, index: usize) {
+        if let Some(monitor) = self.monitors.get(index) {
+            let corner = monitor.position();
+            self.stack
+                .output
+                .window()
+                .set_outer_position(PhysicalPosition::new(
+                    corner.x + MONITOR_INSET,
+                    corner.y + MONITOR_INSET,
+                ));
+        }
+    }
+
+    /// Has the preferences keep the chosen monitor, as it is identified now
+    /// (D1261), unless the command line chose it for this run.
+    fn keep_monitor(&mut self) {
+        if !self.monitor_for_run
+            && self.output_monitor.identity() != self.ui_state.output.monitor.as_ref()
+        {
+            self.ui_state.output.monitor = self.output_monitor.identity().cloned();
+        }
     }
 
     // ----------------------------------------------------------- scene load
@@ -5160,7 +5315,7 @@ impl Running {
             let Some(staged) = self.stack.preview.as_mut() else {
                 return;
             };
-            if let Err(error) = staged.player.resize(render) {
+            if let Err(error) = staged.player.resize_at(render, self.render_scale) {
                 log::warn!("the staged scene could not take the live size: {error}");
                 self.deck.reset();
                 return;
@@ -6025,7 +6180,7 @@ impl Running {
     /// start, script started over (D542). `None`, with the reason logged,
     /// when it cannot be, and the caller loads the scene afresh.
     fn revive(&mut self, mut session: Session, size: [i32; 2], start: f32) -> Option<Session> {
-        if let Err(error) = session.player.reallocate(size) {
+        if let Err(error) = session.player.reallocate_at(size, self.render_scale) {
             log::warn!("prerender: could not size {}: {error}", session.name);
             return None;
         }
@@ -6405,48 +6560,27 @@ impl Running {
     /// accepted is saved, and the library is listed again with or without
     /// the folder's scenes.
     fn set_drop_folder(&mut self, folder: &str, enabled: bool) {
-        let state = &mut self.ui_state.drop_folder;
-        if !enabled {
-            state.enabled = false;
-            state.refused = false;
-            state.note = "Not watching.".to_string();
-            if self.watch.take().is_some() {
-                log::info!("drop folder: stopped watching");
-                self.relist_library();
-            }
-            return;
+        if enabled {
+            let folder = if folder.trim().is_empty() {
+                String::new()
+            } else {
+                whole_folder(folder)
+            };
+            drop_folder_on(
+                &mut self.ui_state.drop_folder,
+                self.watch.as_ref(),
+                &mut self.pending_watch,
+                &folder,
+                [&self.library.dir, &self.imports_dir],
+            );
+        } else if drop_folder_off(
+            &mut self.ui_state.drop_folder,
+            &mut self.watch,
+            &mut self.pending_watch,
+        ) {
+            log::info!("drop folder: stopped watching");
+            self.relist_library();
         }
-        // Apply on the folder already watched keeps the watch, and with it
-        // whatever is arriving there now (a new watch takes all as seen).
-        // Compared as typed: nothing here asks the file system (D857).
-        let wanted = Path::new(folder.trim());
-        if self
-            .watch
-            .as_ref()
-            .is_some_and(|watch| watch.requested() == wanted || watch.dir() == wanted)
-        {
-            self.pending_watch = None;
-            state.enabled = true;
-            state.refused = false;
-            return;
-        }
-        if self
-            .pending_watch
-            .as_ref()
-            .is_some_and(|pending| pending.watch.requested() == wanted)
-        {
-            return;
-        }
-        let mut trial = crate::ui::state::DropFolderState {
-            folder: folder.trim().to_string(),
-            enabled: true,
-            ..crate::ui::state::DropFolderState::default()
-        };
-        let pending = start_watch(&mut trial, &self.library.dir, &self.imports_dir, true);
-        state.note = trial.note;
-        state.refused = trial.refused;
-        // A watch running goes on until the new one passes its check.
-        self.pending_watch = pending;
     }
 
     /// Takes the answer of the drop folder's check when it has come
@@ -6454,37 +6588,12 @@ impl Running {
     /// when it came from Settings, and has its scenes listed; one refused
     /// changes nothing but the line.
     fn poll_pending_watch(&mut self) {
-        let Some(pending) = self.pending_watch.as_mut() else {
-            return;
-        };
-        let Some(answer) = pending.watch.started() else {
-            return;
-        };
-        let Some(pending) = self.pending_watch.take() else {
-            return;
-        };
-        let state = &mut self.ui_state.drop_folder;
-        match answer {
-            Ok(dir) => {
-                log::info!("drop folder: watching {}", dir.display());
-                state.note = format!(
-                    "Watching {}. New exports are imported and new scenes listed.",
-                    dir.display()
-                );
-                state.refused = false;
-                if pending.apply {
-                    state.folder.clone_from(&pending.folder);
-                    state.draft = pending.folder;
-                    state.enabled = true;
-                }
-                self.watch = Some(pending.watch);
-                self.relist_library();
-            }
-            Err(why) => {
-                log::warn!("drop folder: not watching: {why}");
-                state.note = format!("Not watching: {why}");
-                state.refused = true;
-            }
+        if take_checked_watch(
+            &mut self.ui_state.drop_folder,
+            &mut self.watch,
+            &mut self.pending_watch,
+        ) {
+            self.relist_library();
         }
     }
 
@@ -6619,6 +6728,7 @@ impl Running {
                 compositor: &mut self.stack.compositor,
                 audio: &mut self.audio,
                 full_size: full,
+                scale: self.render_scale,
                 start_time: self.start_time,
                 mouse,
                 date,
@@ -6845,14 +6955,15 @@ impl Running {
     }
 
     /// Tells the performance controller a scene went live. A scene that
-    /// pins its final pass (D280) draws the same at every scale, so the
-    /// scale goes back to the ceiling with it and the next resize is a no-op.
+    /// pins its final pass (D280) to a frame that counts on its own pixels
+    /// (D1240) draws the same at every scale, so the scale goes back to the
+    /// ceiling with it and the next resize is a no-op.
     fn scene_loaded_for_perf(&mut self, now: Instant) {
         let pinned = self
             .stack
             .session
             .as_ref()
-            .and_then(|session| session.player.pinned_size());
+            .and_then(|session| session.player.ignores_scale());
         self.stack.perf.scene_loaded(now, pinned);
         if pinned.is_some() {
             self.render_scale = self.stack.perf.scale();
@@ -9016,8 +9127,8 @@ impl Running {
         let Some(tab) = doc.tabs.get_mut(doc.active) else {
             return;
         };
-        match editor::latest_backup(&editor::backup_root(), &doc.name, &tab.file) {
-            Some(text) => tab.text = text,
+        match editor::latest_backup(&editor::backup_root(), &doc.dir, &tab.file) {
+            Some(text) => tab.text = strobe_scene::load::clean(text),
             None => {
                 let message = format!(
                     "{} has no backup yet: one is taken before its first save.",
@@ -9153,13 +9264,7 @@ impl Running {
             }
         }
         let backups = editor::backup_root();
-        match generate::save_into(
-            &written,
-            &source,
-            &backups,
-            &summary.scene,
-            self.generate_since,
-        ) {
+        match generate::save_into(&written, &source, &backups, self.generate_since) {
             Ok(files) => {
                 log::info!(
                     "generated controls saved into {}: {}",
@@ -9580,7 +9685,11 @@ impl Running {
                         self.say(Tone::Info, "That cue cannot be queued: it is playing, failed, or no playlist is running.");
                     }
                 }
-                Action::LoadPlaylist(text) => self.load_playlist(Path::new(&text)),
+                // Whole, for the Recent list: a relative one is another file,
+                // or none, when Strobe starts in another folder (D1293).
+                Action::LoadPlaylist(text) => {
+                    self.load_playlist(Path::new(&crate::trusted::whole_path(&text)));
+                }
                 Action::UnloadPlaylist => self.unload_show("it was unloaded"),
                 Action::GeneratePreview => self.generate_preview(),
                 Action::GenerateCommit => self.generate_commit(),
@@ -9633,6 +9742,7 @@ impl Running {
                 Action::SetRenderScale(scale) => {
                     let from = self.render_scale;
                     self.scale_edit = session::clamp_scale(scale);
+                    self.ui_state.output.render_scale = self.scale_edit;
                     self.stack.perf.set_max(self.scale_edit);
                     self.render_scale = self.stack.perf.scale();
                     self.resize_now = true;
@@ -9660,6 +9770,7 @@ impl Running {
                     self.apply_sharing();
                 }
                 Action::SetAdaptive(on) => {
+                    self.ui_state.output.adaptive = on;
                     self.stack.perf.set_enabled(on);
                     self.render_scale = self.stack.perf.scale();
                     self.resize_now = true;
@@ -9673,15 +9784,21 @@ impl Running {
                         }
                     );
                 }
-                Action::SetOutputVisible(visible) => self.set_output_visible(visible),
+                Action::SetOutputVisible(visible) => {
+                    self.fullscreen_on.forget();
+                    self.set_output_visible(visible);
+                }
                 Action::ToggleFullscreen => {
                     // The operator placed the output; a late projector
                     // no longer takes it (D451).
                     self.awaited_monitor.cancel();
+                    self.fullscreen_on.forget();
                     self.toggle_fullscreen();
                 }
                 Action::MoveToMonitor(index) => {
                     self.awaited_monitor.cancel();
+                    self.monitor_for_run = false;
+                    self.fullscreen_on.forget();
                     self.move_to_monitor(index);
                 }
                 Action::ClearConsole => self.console.clear(),
@@ -9709,8 +9826,26 @@ impl Running {
                     self.ui_state.audio.tempo_reading = reading.key().to_string();
                 }
                 Action::RefreshAudioDevices => self.audio.refresh_devices(),
-                Action::SetReactivity(gain) => self.audio.set_reactivity(gain),
-                Action::SetAudioSpeed(gain) => self.audio.set_speed(gain),
+                Action::SetReactivity(gain) => {
+                    self.audio.set_reactivity(gain);
+                    self.ui_state.audio.reactivity = gain;
+                }
+                Action::SetAudioSpeed(gain) => {
+                    self.audio.set_speed(gain);
+                    self.ui_state.audio.speed = gain;
+                }
+                Action::SetAudioResponse(response) => {
+                    self.audio.set_response(response);
+                    self.ui_state.audio.set_response(response);
+                }
+                Action::SetDropSensitivity(level) => {
+                    self.audio.set_drop_sensitivity(level);
+                    self.ui_state.audio.drops = level.key().to_string();
+                }
+                Action::SetSongSensitivity(level) => {
+                    self.audio.set_song_sensitivity(level);
+                    self.ui_state.audio.songs = level.key().to_string();
+                }
                 Action::TapTempo => self.audio.tap(),
                 Action::NewSong => self.song.ask(),
                 Action::UndoControls => self.undo_controls(),
@@ -9725,7 +9860,18 @@ impl Running {
                 Action::Browse(purpose) => {
                     let start = match purpose {
                         crate::picker::Purpose::Playlist | crate::picker::Purpose::SavePlaylist => {
-                            Some(PathBuf::from("playlists"))
+                            // Where the open one is; none ships with Strobe.
+                            self.stack
+                                .show
+                                .as_ref()
+                                .and_then(|show| show.source()?.parent())
+                                .map(Path::to_path_buf)
+                                .or_else(|| {
+                                    let last = self.ui_state.recent_playlists.first()?;
+                                    Path::new(last).parent().map(Path::to_path_buf)
+                                })
+                                .filter(|dir| dir.is_dir())
+                                .or_else(|| Some(PathBuf::from("playlists")))
                         }
                         crate::picker::Purpose::Shadertoy
                         | crate::picker::Purpose::SceneFolder
@@ -9769,6 +9915,9 @@ impl Running {
                     } else {
                         self.stop_listener();
                     }
+                    // As the switch shows it: one that could not start was
+                    // not switched on (D1262).
+                    self.ui_state.import_listen = self.listener.is_some();
                 }
                 Action::SetLanRemote(on) => {
                     if on {
@@ -9833,6 +9982,8 @@ impl Running {
                 }
                 Action::SetMidiDevice(key, used) => self.remote.set_device_enabled(&key, used),
                 Action::RescanMidi => self.remote.rescan_midi(),
+                Action::SetPadsEnabled(enabled) => self.remote.set_pads_enabled(enabled),
+                Action::SetPad(key, used) => self.remote.set_pad_enabled(&key, used),
                 Action::SavePreset(name) => self.save_preset(&name),
                 Action::RecallPreset(name) => self.recall_preset(&name),
                 Action::DeletePreset(name) => self.delete_preset(&name),
@@ -10135,7 +10286,7 @@ impl Running {
             show_transport(show, playing, 0.0, self.blackout).cue
         });
         let cue = cue.flatten();
-        let bpm = self.audio.bpm();
+        let bpm = self.audio.known_bpm();
         self.lan.publish_live(strobe_remote::show::LiveState {
             cue: cue.and_then(|c| u32::try_from(c.index).ok()),
             scene: self.playing.and_then(|i| u32::try_from(i).ok()),
@@ -10543,25 +10694,30 @@ impl Running {
         };
         // The size asked for, not the size drawn: a scene that pins its
         // final pass (D280) draws at its own size whatever it is asked.
-        if session.player.requested_size() == want {
+        // Nor the window's size alone: the scene's own frame follows the
+        // render scale too (D1240), so a scale the player was not sized at
+        // (a scene just loaded) is put right before its first frame.
+        let scale = self.render_scale;
+        if session.player.is_sized(want, scale) {
             self.pending_resize = None;
             return;
         }
+        let rescale = session.player.requested_size() == want;
         let steady = matches!(
             self.pending_resize,
             Some((size, since)) if size == want && now.duration_since(since) >= RESIZE_SETTLE
         );
-        if (steady || self.resize_now || self.screenshot.is_some())
+        if (steady || rescale || self.resize_now || self.screenshot.is_some())
             && self.resize_backoff.allows(want, now)
         {
             self.resize_now = false;
             self.pending_resize = None;
-            match session.player.resize(want) {
+            match session.player.resize_at(want, scale) {
                 Ok(()) => {
                     self.resize_backoff.succeeded();
                     context::set(context::RENDER_SIZE, format!("{}x{}", want[0], want[1]));
                     if let Some(show) = self.stack.show.as_mut() {
-                        show.resize(want, &mut self.stack.compositor);
+                        show.resize(want, scale, &mut self.stack.compositor);
                     }
                 }
                 Err(error) if self.resize_backoff.failed(want, now) => failure::report(
@@ -11829,6 +11985,12 @@ impl Running {
                 rows,
             );
         }
+        if let Some(trouble) = self.stack.ui.clipboard_trouble() {
+            self.say(Tone::Warning, trouble);
+        }
+        self.lan.keep_edits(&mut self.ui_state.lan);
+        self.desktop_controller
+            .keep_edits(&mut self.ui_state.remote);
         self.ui_state.tick(now);
         self.remote.persist(now);
 
@@ -12689,6 +12851,179 @@ fn start_watch(
     }
 }
 
+/// What the drop folder's line says while `watch` runs.
+fn watching(watch: &crate::watch::Watch) -> String {
+    format!(
+        "Watching {}. New exports are imported and new scenes listed.",
+        watch.dir().display()
+    )
+}
+
+/// Switches the drop folder off: the folder stays, the watch stops, and a
+/// folder still being checked is forgotten, or its answer would switch the
+/// watch on again behind a switch that says off (D1267). Returns whether a
+/// watch was running.
+fn drop_folder_off(
+    state: &mut crate::ui::state::DropFolderState,
+    watch: &mut Option<crate::watch::Watch>,
+    pending: &mut Option<PendingWatch>,
+) -> bool {
+    state.enabled = false;
+    state.refused = false;
+    state.note = "Not watching.".to_string();
+    *pending = None;
+    watch.take().is_some()
+}
+
+/// Switches the drop folder on at `folder`, or moves the watch there: the
+/// check starts, and [`take_checked_watch`] takes its answer. `beside` is
+/// the library folder and the imports' folder.
+fn drop_folder_on(
+    state: &mut crate::ui::state::DropFolderState,
+    watch: Option<&crate::watch::Watch>,
+    pending: &mut Option<PendingWatch>,
+    folder: &str,
+    beside: [&Path; 2],
+) {
+    // Apply on the folder already watched keeps the watch, and with it
+    // whatever is arriving there now (a new watch takes all as seen).
+    // Compared as typed: nothing here asks the file system (D857).
+    let wanted = Path::new(folder.trim());
+    if let Some(watch) = watch
+        && (watch.requested() == wanted || watch.dir() == wanted)
+    {
+        *pending = None;
+        state.enabled = true;
+        state.refused = false;
+        // The line may still be about another folder that was refused.
+        state.note = watching(watch);
+        return;
+    }
+    if pending
+        .as_ref()
+        .is_some_and(|pending| pending.watch.requested() == wanted)
+    {
+        return;
+    }
+    let mut trial = crate::ui::state::DropFolderState {
+        folder: folder.trim().to_string(),
+        enabled: true,
+        ..crate::ui::state::DropFolderState::default()
+    };
+    let [library, imports] = beside;
+    let begun = start_watch(&mut trial, library, imports, true);
+    state.note = trial.note;
+    state.refused = trial.refused;
+    // A watch running goes on until the new one passes its check.
+    *pending = begun;
+}
+
+/// Takes the answer of the drop folder's check when it has come. Returns
+/// whether a folder passed and `watch` is now on it.
+fn take_checked_watch(
+    state: &mut crate::ui::state::DropFolderState,
+    watch: &mut Option<crate::watch::Watch>,
+    pending: &mut Option<PendingWatch>,
+) -> bool {
+    let Some(answer) = pending.as_mut().and_then(|p| p.watch.started()) else {
+        return false;
+    };
+    let Some(checked) = pending.take() else {
+        return false;
+    };
+    match answer {
+        Ok(dir) => {
+            log::info!("drop folder: watching {}", dir.display());
+            state.refused = false;
+            if checked.apply {
+                state.folder.clone_from(&checked.folder);
+                state.draft = checked.folder;
+                state.enabled = true;
+            }
+            state.note = watching(&checked.watch);
+            *watch = Some(checked.watch);
+            true
+        }
+        Err(why) => {
+            log::warn!("drop folder: not watching: {why}");
+            state.note = match watch {
+                // The one that works goes on, and the line says so.
+                Some(watch) => format!(
+                    "Not watching {}: {why} Still watching {}.",
+                    checked.folder,
+                    watch.dir().display()
+                ),
+                None => format!("Not watching: {why}"),
+            };
+            state.refused = true;
+            false
+        }
+    }
+}
+
+/// Lays the command line's choices about the control window and the
+/// rendering over the saved ones, inside [`UiState::for_this_run`].
+fn apply_ui_flags(cli: &Cli, ui_state: &mut UiState) {
+    if let Some(asked) = cli.render_scale {
+        let scale = session::clamp_scale(asked);
+        if scale != asked {
+            log::warn!(
+                "--render-scale {asked} is outside {:.2}..={:.2}; using {scale}",
+                session::RENDER_SCALE.start(),
+                session::RENDER_SCALE.end()
+            );
+        }
+        ui_state.output.render_scale = scale;
+    }
+    if cli.no_adaptive {
+        ui_state.output.adaptive = false;
+    }
+    if let Some(percent) = cli.interface_size {
+        ui_state.set_interface_size(percent);
+    }
+    if cli.system_title_bar {
+        ui_state.custom_title_bar = false;
+    }
+    if let Some(theme) = &cli.theme {
+        if ui_state.catalog().themes().iter().any(|t| t.id == *theme) {
+            ui_state.set_theme(theme);
+        } else {
+            log::warn!("--theme: there is no theme called \"{theme}\"");
+        }
+    }
+    if let Some(density) = &cli.density {
+        match crate::ui::theme::Density::from_key(density) {
+            Some(density) => ui_state.set_density(density),
+            None => log::warn!("--density: \"{density}\" is not comfortable or compact"),
+        }
+    }
+    if cli.no_panes {
+        ui_state.panes.close_all();
+    }
+    for unknown in ui_state.open_named(&cli.open_pane) {
+        log::warn!("--open-pane: there is no pane called \"{unknown}\"");
+    }
+    if let Some(query) = &cli.browser_query {
+        ui_state.browser.query.clone_from(query);
+    }
+}
+
+/// A folder typed or pasted in Settings, as it is saved: without the quotes
+/// of Explorer's "Copy as path", and whole, so that it is the same folder
+/// when Strobe is started from another one (D1293). Strobe's own
+/// `user-scenes` keeps its bare name: it is wherever this Strobe is.
+fn whole_folder(typed: &str) -> String {
+    let clean = crate::trusted::clean_path(typed);
+    if clean.is_empty() || clean == crate::prefs::SceneFoldersPref::DEFAULT {
+        return clean.to_string();
+    }
+    let found = crate::library::resolve(Path::new(clean));
+    std::path::absolute(&found)
+        .unwrap_or(found)
+        .display()
+        .to_string()
+}
+
 /// Settings' Add (D538): adds `typed`, trimmed, to the scene folders when
 /// it is a folder that is neither the library nor listed already, and
 /// clears the field; otherwise says why in `state.refusal` and changes
@@ -12698,7 +13033,7 @@ fn add_scene_folder(
     state: &mut crate::ui::state::SceneFoldersState,
     library: &Path,
 ) -> bool {
-    let typed = typed.trim();
+    let typed = &whole_folder(typed);
     let dir = crate::library::resolve(Path::new(typed));
     if let Err(why) = intake::check_scene_folder(&dir, library) {
         state.refusal = why;
@@ -13081,6 +13416,97 @@ mod tests {
         Ok(())
     }
 
+    /// A drop folder, its watch and its check, with folders to put it in.
+    struct Dropped {
+        root: PathBuf,
+        state: crate::ui::state::DropFolderState,
+        watch: Option<crate::watch::Watch>,
+        pending: Option<PendingWatch>,
+    }
+
+    impl Dropped {
+        fn new(tag: &str) -> Result<Self> {
+            let root =
+                std::env::temp_dir().join(format!("strobe-dropped-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            for folder in ["library", "imports", "in", "other"] {
+                std::fs::create_dir_all(root.join(folder))?;
+            }
+            Ok(Self {
+                root,
+                state: crate::ui::state::DropFolderState::default(),
+                watch: None,
+                pending: None,
+            })
+        }
+
+        fn on(&mut self, folder: &str) {
+            let (library, imports) = (self.root.join("library"), self.root.join("imports"));
+            drop_folder_on(
+                &mut self.state,
+                self.watch.as_ref(),
+                &mut self.pending,
+                &self.root.join(folder).display().to_string(),
+                [&library, &imports],
+            );
+        }
+
+        /// Waits for the check's answer, for up to `limit`.
+        fn settle(&mut self, limit: Duration) {
+            let deadline = Instant::now() + limit;
+            while self.pending.is_some() && Instant::now() < deadline {
+                take_checked_watch(&mut self.state, &mut self.watch, &mut self.pending);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn a_drop_folder_switched_off_while_it_is_checked_stays_off() -> Result<()> {
+        let mut dropped = Dropped::new("off")?;
+        dropped.on("in");
+        assert!(dropped.pending.is_some(), "being checked");
+        let stopped = drop_folder_off(&mut dropped.state, &mut dropped.watch, &mut dropped.pending);
+        assert!(!stopped, "nothing was watched yet");
+        dropped.settle(Duration::from_secs(1));
+        assert!(
+            !dropped.state.enabled && dropped.watch.is_none() && dropped.pending.is_none(),
+            "the check's answer does not switch it on again: {:?}",
+            dropped.state
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_drop_folder_leaves_the_line_saying_what_is_watched() -> Result<()> {
+        let mut dropped = Dropped::new("refused")?;
+        dropped.on("in");
+        dropped.settle(Duration::from_secs(10));
+        assert!(dropped.state.enabled, "watching: {:?}", dropped.state);
+        dropped.on("library");
+        dropped.settle(Duration::from_secs(10));
+        assert!(
+            dropped.watch.is_some()
+                && dropped.state.refused
+                && dropped.state.note.contains("Still watching"),
+            "the watch that works goes on, and the line says so: {:?}",
+            dropped.state
+        );
+        dropped.on("in");
+        assert!(
+            !dropped.state.refused && dropped.state.note.starts_with("Watching "),
+            "Apply on the watched folder clears the refusal's words: {:?}",
+            dropped.state
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_mapped_deck_position_becomes_the_decks_fader_action() -> Result<()> {
         let mut outputs = vec![Output::DeckMix(0), Output::DeckMix(u16::MAX)];
@@ -13406,6 +13832,39 @@ mod tests {
             before,
             "Synesthesia's own file is byte for byte unchanged"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_pasted_folder_is_saved_whole_and_without_quotes() -> Result<()> {
+        let scratch = crate::library::fake::Scratch::new("pasted folder, é & 100%")?;
+        let library = scratch.0.join("scenes");
+        let mine = scratch.0.join("my [scenes]");
+        std::fs::create_dir_all(&library)?;
+        std::fs::create_dir_all(&mine)?;
+        let mut state = crate::ui::state::SceneFoldersState::default();
+        state.folders.clear();
+        assert!(
+            add_scene_folder(&format!("\"{}\"", mine.display()), &mut state, &library),
+            "as Explorer's Copy as path gives it: {}",
+            state.refusal
+        );
+        assert_eq!(state.folders, [mine.display().to_string()], "no quotes");
+        // The tests run in the crate's folder; the next start may not.
+        assert!(
+            add_scene_folder("src", &mut state, &library),
+            "a relative folder: {}",
+            state.refusal
+        );
+        assert!(
+            state
+                .folders
+                .last()
+                .is_some_and(|saved| Path::new(saved).is_absolute() && saved.ends_with("src")),
+            "saved whole: {:?}",
+            state.folders
+        );
+        assert_eq!(whole_folder(" user-scenes "), "user-scenes", "Strobe's own");
         Ok(())
     }
 

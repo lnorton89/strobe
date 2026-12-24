@@ -87,7 +87,7 @@ The palette is designed for dark application chrome, with the mark’s gradient 
 - **Secondary:** Inter for body copy, controls, tables, labels, and documentation.
 - **Code:** JetBrains Mono or the platform monospace for shader code and technical values.
 - **Fallbacks:** Use system sans-serif fonts if the preferred fonts cannot be bundled.
-- **In the app:** the control window is set in the bundled Roboto first, with Segoe UI from Windows behind it for glyphs Roboto lacks, and Material Symbols for icons (D710, `ui::fonts`). Space Grotesk appears only in the wordmark and lockups, set as outlines by `assets/brand/tools/typeset.py`; Inter is not bundled.
+- **In the app:** the control window is set in Google Sans Flex (Regular and Medium cuts, SIL OFL, D1250), with Roboto behind it for glyphs it lacks, then Segoe UI from Windows, and Material Symbols for icons (`ui::fonts`). Space Grotesk appears only in the wordmark and lockups, set as outlines by `assets/brand/tools/typeset.py`; Inter is not bundled.
 
 | Style | Size / leading | Weight and use |
 |---|---|---|

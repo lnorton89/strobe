@@ -1,17 +1,18 @@
 // ============================================================================
 // Module:       strobe_io::hub
-// Description:  The worker threads (MIDI and OSC) behind one handle, and the
+// Description:  The worker threads (MIDI, OSC, gamepads) behind one handle, and the
 //               bounded queues they deliver into: one for events in order,
 //               one for the latest value of each fader.
 //
 // Dependencies: std (threads, mpsc, net); crate::{event, config, message,
-//               midi, osc}
+//               midi, osc, pad_worker}
 // ============================================================================
 
 //! The I/O hub (D171).
 //!
-//! Two worker threads, one per transport, own every blocking call: the MIDI
-//! worker enumerates and opens devices, the OSC worker sits in `recv_from`.
+//! Three worker threads, one per transport, own every blocking call: the
+//! MIDI worker enumerates and opens devices, the OSC worker sits in
+//! `recv_from`, the gamepad worker waits for a pad to do something (D1320).
 //! They never touch app state. They hand the app typed [`Event`]s through
 //! two **bounded** queues, and a full one drops the newest message and
 //! counts it, because a stalled frame loop must never push back into a
@@ -31,7 +32,10 @@
 //!   its control changes decoded here and **summed** into one
 //!   [`MidiMessage::ControlDelta`] per source and frame, so ten clicks in
 //!   one frame arrive as ten. Channel and key pressure fold like a fader.
-//! - **Everything else** (notes, program changes, OSC, status reports) keeps
+//! - **A stick or trigger** waits like a fader, in a table of its own, at
+//!   most [`LATEST_AXES`] entries. A push past half way is a new entry, so a
+//!   trigger pulled and let go within one frame still presses (D1323).
+//! - **Everything else** (notes, pad buttons, program changes, OSC, status reports) keeps
 //!   its order in a channel of [`QUEUE`] events. Faders no longer share it,
 //!   so a flood of them can never fill it and drop a note off.
 //!
@@ -44,13 +48,15 @@
 //! return at once and the worker acts on its next wake-up (the OSC socket
 //! wakes every 50 ms, the MIDI worker immediately).
 //!
-//! Dropping the hub stops both workers and waits for them, which takes at
+//! Dropping the hub stops the workers and waits for them, which takes at
 //! most one OSC wake-up.
 
-use crate::config::{MidiSettings, OscSettings};
+use crate::config::{MidiSettings, OscSettings, PadSettings};
 use crate::event::{Event, InputEvent, Status};
+use crate::gamepad::{PadAxis, PadMessage};
 use crate::mapping::Encoder;
 use crate::message::MidiMessage;
+use crate::pad_worker::{self, DriverFactory, PadControl};
 use crate::{listener, midi};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
@@ -63,6 +69,10 @@ pub const QUEUE: usize = 2048;
 /// How many continuous MIDI values (each the newest for its source, or for
 /// one half of a CC's range) wait at once before new ones are dropped.
 pub const LATEST: usize = 1024;
+
+/// How many stick and trigger values wait at once: every axis of five pads,
+/// each both sides of half way.
+pub const LATEST_AXES: usize = 64;
 
 /// A source of continuous MIDI values on one device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,19 +153,67 @@ struct Pending {
     message: MidiMessage,
 }
 
+/// One stick or trigger value waiting for the app.
+#[derive(Debug)]
+struct PendingAxis {
+    device: Arc<str>,
+    axis: PadAxis,
+    value: f32,
+}
+
+impl PendingAxis {
+    /// Which part of the travel a value is in: a value is never folded into
+    /// one on the other side of half way.
+    fn part(value: f32) -> i8 {
+        if value >= 0.5 {
+            1
+        } else if value <= -0.5 {
+            -1
+        } else {
+            0
+        }
+    }
+}
+
 /// The continuous values waiting for the app, oldest source first.
 #[derive(Debug)]
 struct Latest {
     pending: Vec<Pending>,
+    axes: Vec<PendingAxis>,
 }
 
 impl Latest {
-    /// An empty table. It never grows past [`LATEST`], so offering a value
-    /// never allocates.
+    /// Empty tables. They never grow past [`LATEST`] and [`LATEST_AXES`], so
+    /// offering a value never allocates.
     fn new() -> Self {
         Self {
             pending: Vec::with_capacity(LATEST),
+            axes: Vec::with_capacity(LATEST_AXES),
         }
+    }
+
+    /// Takes a stick or trigger's `value`. `false` when the table is full
+    /// and it was dropped.
+    fn offer_axis(&mut self, device: &Arc<str>, axis: PadAxis, value: f32) -> bool {
+        if let Some(newest) = self
+            .axes
+            .iter_mut()
+            .rev()
+            .find(|p| p.axis == axis && *p.device == **device)
+            && PendingAxis::part(newest.value) == PendingAxis::part(value)
+        {
+            newest.value = value;
+            return true;
+        }
+        if self.axes.len() >= LATEST_AXES {
+            return false;
+        }
+        self.axes.push(PendingAxis {
+            device: Arc::clone(device),
+            axis,
+            value,
+        });
+        true
     }
 
     /// Takes `message`, a value of `source` on `device`. It replaces the
@@ -238,6 +296,21 @@ impl Tx {
     /// goes to the table of latest values, whose lock [`Hub::drain`] holds
     /// only to move at most [`LATEST`] small entries; nothing else waits.
     pub(crate) fn send(&self, event: Event) {
+        if let Event::Input(InputEvent::Pad {
+            device,
+            message: PadMessage::Axis { axis, value },
+        }) = &event
+        {
+            let kept = self
+                .latest
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .offer_axis(device, *axis, *value);
+            if !kept {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+            return;
+        }
         if let Event::Input(InputEvent::Midi { device, message }) = &event
             && let Some((channel, controller, steps)) = self
                 .relative
@@ -304,6 +377,29 @@ impl Tx {
         }
     }
 
+    /// [`Self::release`] for a game controller: `message` lets go of a stick,
+    /// a trigger or a button of a pad that went away.
+    pub(crate) fn release_pad(&self, device: &Arc<str>, message: PadMessage) {
+        if let PadMessage::Axis { axis: gone, .. } = message {
+            self.latest
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .axes
+                .retain(|p| p.axis != gone || *p.device != **device);
+        }
+        let event = Event::Input(InputEvent::Pad {
+            device: Arc::clone(device),
+            message,
+        });
+        if let Err(error) = self.queue.try_send(event) {
+            // A full queue: the table still takes a stick, and a button is
+            // counted as dropped.
+            let (std::sync::mpsc::TrySendError::Full(event)
+            | std::sync::mpsc::TrySendError::Disconnected(event)) = error;
+            self.send(event);
+        }
+    }
+
     /// Queues a status report.
     pub(crate) fn status(&self, status: Status) {
         self.send(Event::Status(status));
@@ -350,13 +446,14 @@ pub(crate) enum MidiControl {
     Shutdown,
 }
 
-/// The handle on both workers.
+/// The handle on the workers.
 pub struct Hub {
     events: Receiver<Event>,
     latest: Arc<Mutex<Latest>>,
     relative: Arc<RwLock<Vec<RelativeCc>>>,
     osc: Sender<OscControl>,
     midi: Sender<MidiControl>,
+    pads: Sender<PadControl>,
     clock: crate::clock::MidiClock,
     dropped: Arc<AtomicU64>,
     reported_dropped: u64,
@@ -365,9 +462,30 @@ pub struct Hub {
 
 impl Hub {
     /// Starts the workers. OSC listens only if `osc.enabled`; MIDI opens
-    /// devices only if `midi.enabled`. A worker that cannot start is
-    /// reported as a status and the hub carries on without it.
-    pub fn start(midi_settings: &MidiSettings, osc_settings: &OscSettings) -> Self {
+    /// devices only if `midi.enabled`, and game controllers are heard only
+    /// if `pads.enabled`. A worker that cannot start is reported as a status
+    /// and the hub carries on without it.
+    pub fn start(
+        midi_settings: &MidiSettings,
+        osc_settings: &OscSettings,
+        pad_settings: &PadSettings,
+    ) -> Self {
+        Self::start_with(
+            midi_settings,
+            osc_settings,
+            pad_settings,
+            pad_worker::system(),
+        )
+    }
+
+    /// [`Self::start`] with game controllers from `driver` instead of the
+    /// system's, so a test can be the pad.
+    pub fn start_with(
+        midi_settings: &MidiSettings,
+        osc_settings: &OscSettings,
+        pad_settings: &PadSettings,
+        driver: DriverFactory,
+    ) -> Self {
         let (queue, events) = sync_channel(QUEUE);
         let latest = Arc::new(Mutex::new(Latest::new()));
         let dropped = Arc::new(AtomicU64::new(0));
@@ -380,6 +498,7 @@ impl Hub {
         };
         let (osc_ctl, osc_rx) = channel();
         let (midi_ctl, midi_rx) = channel();
+        let (pad_ctl, pad_rx) = channel();
         let mut threads = Vec::new();
 
         let osc_tx = tx.clone();
@@ -405,12 +524,24 @@ impl Hub {
                 "could not start the MIDI worker: {error}"
             ))),
         }
+        let pad_tx = tx.clone();
+        let initial = pad_settings.clone();
+        match std::thread::Builder::new()
+            .name("strobe-gamepad".into())
+            .spawn(move || pad_worker::run(&pad_rx, &pad_tx, initial, driver))
+        {
+            Ok(handle) => threads.push(handle),
+            Err(error) => tx.status(Status::PadsUnavailable(format!(
+                "could not start the game controller worker: {error}"
+            ))),
+        }
         let hub = Self {
             events,
             latest,
             relative,
             osc: osc_ctl,
             midi: midi_ctl,
+            pads: pad_ctl,
             clock,
             dropped,
             reported_dropped: 0,
@@ -471,6 +602,13 @@ impl Hub {
         let _ = self.midi.send(MidiControl::Rescan);
     }
 
+    /// Applies new game controller settings.
+    pub fn set_pads(&self, settings: &PadSettings) {
+        // A closed channel means the worker has stopped (shutdown); there is
+        // nothing to apply.
+        let _ = self.pads.send(PadControl::Settings(settings.clone()));
+    }
+
     /// Moves up to `max` queued events into `out` without blocking: the
     /// ordered ones oldest first, then the latest continuous values, oldest
     /// source first. When messages were dropped since the last call, a
@@ -494,6 +632,16 @@ impl Hub {
                     message: pending.message,
                 })
             }));
+            let count = (room - count).min(latest.axes.len());
+            out.extend(latest.axes.drain(..count).map(|pending| {
+                Event::Input(InputEvent::Pad {
+                    device: pending.device,
+                    message: PadMessage::Axis {
+                        axis: pending.axis,
+                        value: pending.value,
+                    },
+                })
+            }));
         }
         let total = self.dropped.load(Ordering::Relaxed);
         if total != self.reported_dropped {
@@ -509,6 +657,8 @@ impl Drop for Hub {
         let _ = self.osc.send(OscControl::Shutdown);
         // A worker that has already stopped needs no shutdown message.
         let _ = self.midi.send(MidiControl::Shutdown);
+        // A worker that has already stopped needs no shutdown message.
+        let _ = self.pads.send(PadControl::Shutdown);
         for handle in self.threads.drain(..) {
             // Waits for the workers; a panic in one already aborted the
             // process in release builds.
@@ -524,6 +674,13 @@ mod tests {
     use anyhow::{Result, anyhow};
     use std::net::{SocketAddr, UdpSocket};
     use std::time::{Duration, Instant};
+
+    fn no_pads() -> PadSettings {
+        PadSettings {
+            enabled: false,
+            ..PadSettings::default()
+        }
+    }
 
     fn quiet_midi() -> MidiSettings {
         MidiSettings {
@@ -607,7 +764,7 @@ mod tests {
             port: 0,
             ..OscSettings::default()
         };
-        let mut hub = Hub::start(&quiet_midi(), &osc);
+        let mut hub = Hub::start(&quiet_midi(), &osc, &no_pads());
         let addr = listening(&mut hub)?;
         assert!(addr.ip().is_loopback(), "bound to loopback: {addr}");
         let client = UdpSocket::bind("127.0.0.1:0")?;
@@ -631,7 +788,7 @@ mod tests {
             port: 0,
             ..OscSettings::default()
         };
-        let mut hub = Hub::start(&quiet_midi(), &osc);
+        let mut hub = Hub::start(&quiet_midi(), &osc, &no_pads());
         let addr = listening(&mut hub)?;
         let client = UdpSocket::bind("127.0.0.1:0")?;
         client.send_to(b"\xff\xfe not osc", addr)?;
@@ -654,7 +811,7 @@ mod tests {
             port: 0,
             ..OscSettings::default()
         };
-        let mut hub = Hub::start(&quiet_midi(), &settings);
+        let mut hub = Hub::start(&quiet_midi(), &settings, &no_pads());
         listening(&mut hub)?;
         settings.enabled = false;
         hub.set_osc(&settings);
@@ -675,7 +832,7 @@ mod tests {
             port: taken,
             ..OscSettings::default()
         };
-        let mut hub = Hub::start(&quiet_midi(), &osc);
+        let mut hub = Hub::start(&quiet_midi(), &osc, &no_pads());
         let got = wait_for(&mut hub, |e| {
             matches!(e, Event::Status(Status::OscError(_)))
         })
@@ -706,12 +863,14 @@ mod tests {
         // go nowhere, which it allows.
         let (osc, _) = channel();
         let (midi, _) = channel();
+        let (pads, _) = channel();
         let hub = Hub {
             events,
             latest,
             relative,
             osc,
             midi,
+            pads,
             clock: crate::clock::MidiClock::default(),
             dropped,
             reported_dropped: 0,
@@ -744,7 +903,9 @@ mod tests {
                 Event::Input(InputEvent::Midi { device, message }) => {
                     Some((device.to_string(), *message))
                 }
-                Event::Input(InputEvent::Osc(_)) | Event::Status(_) => None,
+                Event::Input(InputEvent::Osc(_) | InputEvent::Pad { .. }) | Event::Status(_) => {
+                    None
+                }
             })
             .collect()
     }
@@ -1034,7 +1195,11 @@ mod tests {
 
     #[test]
     fn the_midi_worker_reports_unavailable_or_an_empty_list_without_hardware() -> Result<()> {
-        let mut hub = Hub::start(&MidiSettings::default(), &OscSettings::default());
+        let mut hub = Hub::start(
+            &MidiSettings::default(),
+            &OscSettings::default(),
+            &no_pads(),
+        );
         // Opening Windows MIDI took 3.6 s on a loaded CI runner (#153's
         // Windows job, 2026-12-02), past the usual three seconds.
         let got = wait_for_within(&mut hub, Duration::from_secs(20), |e| {
@@ -1047,6 +1212,151 @@ mod tests {
             got.is_some(),
             "a machine with no MIDI says so rather than saying nothing"
         );
+        Ok(())
+    }
+
+    /// A pad played by a test: what it is told to do, in order.
+    struct Script(Receiver<crate::pad_worker::DriverEvent>);
+
+    impl crate::pad_worker::Driver for Script {
+        fn next(&mut self, wait: Duration) -> Option<crate::pad_worker::DriverEvent> {
+            self.0.recv_timeout(wait).ok()
+        }
+    }
+
+    /// A hub whose game controllers are what the sender says.
+    fn scripted(pads: &PadSettings) -> (Hub, Sender<crate::pad_worker::DriverEvent>) {
+        let (play, script) = channel();
+        let mut script = Some(script);
+        let hub = Hub::start_with(
+            &quiet_midi(),
+            &OscSettings::default(),
+            pads,
+            Box::new(move || {
+                script
+                    .take()
+                    .map(|events| Box::new(Script(events)) as Box<dyn crate::pad_worker::Driver>)
+                    .ok_or_else(|| "started twice".to_string())
+            }),
+        );
+        (hub, play)
+    }
+
+    #[test]
+    fn a_pad_is_heard_unplugged_and_heard_again_under_the_same_name() -> Result<()> {
+        use crate::gamepad::PadButton;
+        use crate::pad_worker::DriverEvent;
+        let (mut hub, play) = scripted(&PadSettings::default());
+        let connect = |pad| DriverEvent::Connected {
+            pad,
+            name: "Xbox Controller".to_string(),
+        };
+        let press = |pad| DriverEvent::Button {
+            pad,
+            button: PadButton::South,
+            down: true,
+        };
+        let heard = |event: &Event| {
+            matches!(event, Event::Input(InputEvent::Pad { device, message:
+                PadMessage::Button { down: true, .. } }) if &**device == "Xbox Controller")
+        };
+        play.send(connect(0))?;
+        play.send(press(0))?;
+        wait_for(&mut hub, heard).ok_or_else(|| anyhow!("the press never arrived"))?;
+        play.send(DriverEvent::Disconnected { pad: 0 })?;
+        wait_for(&mut hub, |e| matches!(e, Event::Status(Status::PadLost(_))))
+            .ok_or_else(|| anyhow!("never reported lost"))?;
+        // Into another socket, with no restart of anything.
+        play.send(connect(3))?;
+        play.send(press(3))?;
+        wait_for(&mut hub, heard).ok_or_else(|| anyhow!("not heard after the replug"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn switching_pads_off_lets_go_of_them_and_stops_the_driver() -> Result<()> {
+        use crate::pad_worker::DriverEvent;
+        let (mut hub, play) = scripted(&PadSettings::default());
+        play.send(DriverEvent::Connected {
+            pad: 0,
+            name: "pad".to_string(),
+        })?;
+        play.send(DriverEvent::Axis {
+            pad: 0,
+            axis: PadAxis::LeftX,
+            value: 1.0,
+        })?;
+        let at = |wanted: f32| {
+            move |event: &Event| {
+                matches!(event, Event::Input(InputEvent::Pad { message:
+                    PadMessage::Axis { value, .. }, .. }) if *value == wanted)
+            }
+        };
+        wait_for(&mut hub, at(1.0)).ok_or_else(|| anyhow!("the push never arrived"))?;
+        hub.set_pads(&no_pads());
+        // In one drain or several: let go, lost, then an empty list.
+        let mut seen = Vec::new();
+        let limit = Instant::now() + Duration::from_secs(3);
+        let gone = |e: &Event| matches!(e, Event::Status(Status::Pads(list)) if list.is_empty());
+        while Instant::now() < limit && !seen.iter().any(gone) {
+            hub.drain(64, &mut seen);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            matches!(seen.first(), Some(event) if at(0.0)(event)),
+            "let go first: {seen:?}"
+        );
+        assert!(seen.iter().any(gone), "not listed any more: {seen:?}");
+        assert!(
+            play.send(DriverEvent::Disconnected { pad: 0 }).is_err(),
+            "dropped"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_trigger_pulled_and_let_go_in_one_frame_arrives_as_both() {
+        let (tx, mut hub) = rig(QUEUE);
+        let pad: Arc<str> = Arc::from("pad");
+        for value in [0.2, 0.6, 1.0, 0.7, 0.3, 0.0] {
+            tx.send(Event::Input(InputEvent::Pad {
+                device: Arc::clone(&pad),
+                message: PadMessage::Axis {
+                    axis: PadAxis::RightTrigger,
+                    value,
+                },
+            }));
+        }
+        let mut out = Vec::new();
+        hub.drain(64, &mut out);
+        let values: Vec<f32> = out
+            .iter()
+            .filter_map(|event| match event {
+                Event::Input(InputEvent::Pad {
+                    message: PadMessage::Axis { value, .. },
+                    ..
+                }) => Some(*value),
+                Event::Input(_) | Event::Status(_) => None,
+            })
+            .collect();
+        assert_eq!(values, [0.2, 0.7, 0.0], "the newest of each part");
+    }
+
+    /// The system's own driver starts and stops cleanly with no pad there.
+    #[test]
+    fn the_real_pad_worker_reports_a_list_or_why_not() -> Result<()> {
+        let mut hub = Hub::start(
+            &quiet_midi(),
+            &OscSettings::default(),
+            &PadSettings::default(),
+        );
+        wait_for_within(&mut hub, Duration::from_secs(20), |e| {
+            matches!(
+                e,
+                Event::Status(Status::Pads(_) | Status::PadsUnavailable(_))
+            )
+        })
+        .ok_or_else(|| anyhow!("the worker said nothing"))?;
         Ok(())
     }
 }
