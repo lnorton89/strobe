@@ -1357,6 +1357,13 @@
 - **Work:** none left.
 - **Acceptance:** met by the hostile specs in `play-hostile.spec.ts` and `script-worker.test.ts`.
 
+### W-12 The sandbox hears another browser tab
+- **Status:** Built (D1280, 2026-12-23). `/play` takes the sound of another tab, or of the screen where the browser offers it, in Chrome and Edge on a computer; elsewhere the menu names the browsers that can. The page says what to tick before the picker opens, and answers a closed picker, a share without sound and a share stopped from the browser's bar. Left: the picker answered by a person in a visible window, a whole screen's sound, and a look in Firefox and Safari.
+- **Priority and effort:** P3, S.
+- **Evidence:** `site/tests/unit/play-audio.test.ts` with a fake `getDisplayMedia`, and `site/tests/e2e/play-tab-audio.spec.ts` with a stand-in picker. On the RX 580 desktop, Chrome 159 and Edge 159 (headless, the tab picked by a switch instead of a person) shared a tab playing a tone: it lit the scene for as long as it was shared with the picture's track stopped, and closing that tab gave silence and the notice, 2 of 2 runs each. The headless shell CI uses answers `NotSupportedError`, so the real capture is not in CI.
+- **Work:** share a tab by hand in Chrome and in Edge, once with the sound left off and once stopped from the browser's bar; share a whole screen on Windows; open the menu in Firefox and Safari and read its last line (W-02 has those browsers).
+- **Acceptance:** each case above does what D1280 says, with the browser and version written here.
+
 ## Epic G — Graphics backend research
 
 ### G-01 Machine-readable shader compatibility report
