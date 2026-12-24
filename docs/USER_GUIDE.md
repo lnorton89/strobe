@@ -252,7 +252,11 @@ until you change it, it follows Windows' *Show animations in Windows*.
   keeps what it has; *Save and reload* writes them and loads the scene
   again. *Revert* and *Restore backup* are in the **...** menu. If
   `scene.json` would not load, *Save and reload* writes nothing and shows
-  the error with a button to its line and column.
+  the error with a button to its line and column. Lines are numbered. Select
+  some code and press *Pin selection* (Ctrl+Shift+P) to keep it marked: pin as
+  many parts as you like, click a pin's chip to go to it, and its cross to
+  remove it. Pins follow their code as you edit, and last while the scene is
+  open.
 
 ### Making a control react
 

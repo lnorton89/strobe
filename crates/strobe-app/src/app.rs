@@ -8919,7 +8919,13 @@ impl Running {
     /// what it showed and says why, rather than going blank without a word.
     fn reopen_editor(&mut self, dir: &std::path::Path, name: &str) {
         match editor::Doc::open(dir, name) {
-            Ok(doc) => self.editor_doc = Some(doc),
+            Ok(mut doc) => {
+                // The same scene's files again: the pins stay (D1284).
+                if let Some(old) = self.editor_doc.as_mut().filter(|old| old.dir == doc.dir) {
+                    doc.keep_pins(old);
+                }
+                self.editor_doc = Some(doc);
+            }
             Err(error) => self.say(
                 Tone::Warning,
                 format!("The Editor could not re-read {name}; it shows the previous text: {error}"),

@@ -52,6 +52,10 @@ which backend proved a claim.
   microseconds a frame on the RX 580 desktop and none costs nothing. Verified there with
   synthetic audio through the real window, and in both GL dialects on Mesa.
   Left: a listen with real music, the remotes, a reaction per cue (U-35).
+- **Pinned code in the Editor (D1284, D1285, U-37).** Several parts of a
+  scene's code can be pinned, by button or Ctrl+Shift+P, and the code has line
+  numbers. This is what the planned assistant will refer to. Verified headless
+  on Mesa only; not yet tried on Windows.
 - **Small open items (D1179 to D1181, 2026-12-22).** An anchored show that plays
   once starts again every day (P-28); an NDI sender goes black on its next frame
   and a slow one is no longer two of its own frames late (M-13); a scene's script

@@ -164,6 +164,8 @@ struct Scenario {
     editor_invalid: bool,
     /// The Editor pane is open with nothing in it, while a scene plays.
     editor_empty: bool,
+    /// The Editor's scene has code pinned in two of its files (D1284).
+    pinned: bool,
     /// Tag fields are open: the Inspector's for the playing scene, the
     /// browser's for its selected scene (the third) and the Import pane's
     /// for the scene just imported (D264).
@@ -276,6 +278,7 @@ const BASE: Scenario = Scenario {
     trust_form: false,
     editor_invalid: false,
     editor_empty: false,
+    pinned: false,
     tagging: false,
     generate: false,
     browser_selected: false,
@@ -550,6 +553,18 @@ fn scenarios() -> Vec<Scenario> {
         Scenario {
             name: "editor refused a reload, scene.json does not parse",
             editor_invalid: true,
+            panes: &[Pane::Editor],
+            ..BASE
+        },
+        Scenario {
+            name: "editor with code pinned in two files",
+            pinned: true,
+            panes: &[Pane::Editor, Pane::Inspector],
+            ..BASE
+        },
+        Scenario {
+            name: "editor alone, code pinned",
+            pinned: true,
             panes: &[Pane::Editor],
             ..BASE
         },
@@ -1001,6 +1016,27 @@ fn sample_doc() -> crate::editor::Doc {
         tab.text.push_str("// edited\n");
     }
     doc
+}
+
+/// Pins two ranges of [`sample_doc`]: the lines that make the colour, and
+/// the title in scene.json.
+fn pin_sample(doc: &mut crate::editor::Doc) -> Result<()> {
+    for (file, part) in [
+        (
+            "main.glsl",
+            "    float t = TIME * 0.5;\n    vec3 c = vec3(0.2, 0.5, 0.9) * (0.5 + 0.5 * sin(_uv.x * 6.0 + t));\n",
+        ),
+        ("scene.json", "\"Aurora\""),
+    ] {
+        let at = doc
+            .tab_index(file)
+            .and_then(|index| doc.tabs.get(index))
+            .and_then(|tab| tab.text.find(part))
+            .ok_or_else(|| anyhow::anyhow!("the sample {file} holds what is pinned"))?;
+        doc.pin(file, at..at + part.len())
+            .ok_or_else(|| anyhow::anyhow!("{file} takes the pin"))?;
+    }
+    Ok(())
 }
 
 /// A worker's result for the review card.
@@ -1663,6 +1699,11 @@ fn draw_core(
         .then(|| sample_generated(scenario.unmeasured));
     let mut editor_doc =
         (scenario.panes.contains(&Pane::Editor) && !scenario.editor_empty).then(sample_doc);
+    if scenario.pinned
+        && let Some(doc) = editor_doc.as_mut()
+    {
+        pin_sample(doc)?;
+    }
     let playing_dir = std::path::PathBuf::from("scenes/01-aurora.synScene");
     if scenario.editor_invalid
         && let Some(doc) = editor_doc.as_mut()
@@ -4537,6 +4578,12 @@ fn keyboard_scenarios() -> Vec<Scenario> {
         },
         Scenario {
             name: "editor",
+            panes: &[Pane::Inspector, Pane::Editor],
+            ..BASE
+        },
+        Scenario {
+            name: "editor with pins",
+            pinned: true,
             panes: &[Pane::Inspector, Pane::Editor],
             ..BASE
         },
@@ -7848,6 +7895,120 @@ fn the_reaction_pictures_when_asked() -> Result<()> {
         &mut window.drawn()?,
         Drive::SIZE,
         &dir.join("react-menu-card.png"),
+    )?;
+    Ok(())
+}
+
+/// The Editor alone, with the keyboard not yet anywhere.
+fn editor_window(pinned: bool) -> Drive {
+    let mut window = Drive::new();
+    window.scenario = Scenario {
+        name: "editor selection",
+        pinned,
+        panes: &[Pane::Editor],
+        ..BASE
+    };
+    window
+}
+
+/// Puts the cursor at the start of the shader and selects its first line.
+fn select_first_line(window: &mut Drive) -> Result<()> {
+    let start = texts(&window.drawn()?)
+        .into_iter()
+        .find(|(_, text, _)| text.starts_with("// Aurora"))
+        .map(|(_, _, rect)| rect.left_top() + egui::vec2(1.0, 6.0))
+        .ok_or_else(|| anyhow::anyhow!("the shader is drawn"))?;
+    window.then(click_at(start));
+    window.then(vec![vec![press(
+        egui::Key::ArrowDown,
+        egui::Modifiers::SHIFT,
+    )]]);
+    Ok(())
+}
+
+/// Clicks the widget a screen reader calls `name`.
+fn click_named(window: &mut Drive, name: &str) -> Result<()> {
+    let drawn = window.drawn()?;
+    let bounds = drawn
+        .tree
+        .as_ref()
+        .and_then(|tree| {
+            tree.nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(name))
+                .and_then(|(_, node)| node.bounds())
+        })
+        .ok_or_else(|| anyhow::anyhow!("nothing is called {name:?}"))?;
+    #[expect(clippy::cast_possible_truncation, reason = "screen coordinates")]
+    let centre = egui::pos2(
+        f64::midpoint(bounds.x0, bounds.x1) as f32,
+        f64::midpoint(bounds.y0, bounds.y1) as f32,
+    );
+    window.then(click_at(centre));
+    Ok(())
+}
+
+#[test]
+fn a_selection_is_pinned_by_the_shortcut() -> Result<()> {
+    let mut window = editor_window(false);
+    assert!(!window.has("main.glsl 1")?, "nothing pinned yet");
+    select_first_line(&mut window)?;
+    window.then(vec![vec![press(
+        egui::Key::P,
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+    )]]);
+    assert!(window.has("main.glsl 1")?, "a chip for the first line");
+    click_named(&mut window, "Remove pin main.glsl 1")?;
+    assert!(!window.has("main.glsl 1")?, "its cross removes it");
+    Ok(())
+}
+
+#[test]
+fn a_selection_outlives_focus_and_the_button_pins_it() -> Result<()> {
+    let mut window = editor_window(false);
+    select_first_line(&mut window)?;
+    // A click on the scene's name takes the keyboard from the code.
+    window.click("02-scene-1")?;
+    window.click("Pin selection")?;
+    assert!(window.has("main.glsl 1")?, "what was selected is pinned");
+    Ok(())
+}
+
+#[test]
+fn a_pins_chip_goes_to_its_file() -> Result<()> {
+    let mut window = editor_window(true);
+    assert!(window.has("main.glsl 4-5")?, "the shader's pin");
+    assert!(window.has("scene.json 1")?, "and the other file's");
+    window.click("scene.json 1")?;
+    assert!(
+        texts(&window.drawn()?)
+            .iter()
+            .any(|(_, text, _)| text.starts_with("{ \"TITLE\"")),
+        "its tab is shown"
+    );
+    Ok(())
+}
+
+/// Pictures of the Editor with pins and its line numbers, in the folder
+/// `STROBE_UI_SHOTS` names; without the variable it does nothing.
+#[test]
+fn the_editor_pin_pictures_when_asked() -> Result<()> {
+    let Some(dir) = std::env::var_os("STROBE_UI_SHOTS") else {
+        return Ok(());
+    };
+    let dir = PathBuf::from(dir);
+    let mut window = editor_window(true);
+    window.size = (1440.0, 900.0);
+    shoot(
+        &mut window.drawn()?,
+        window.size,
+        &dir.join("editor-pins.png"),
+    )?;
+    select_first_line(&mut window)?;
+    shoot(
+        &mut window.drawn()?,
+        window.size,
+        &dir.join("editor-pins-selection.png"),
     )?;
     Ok(())
 }
