@@ -2297,3 +2297,13 @@ and an LFO in turn.
 Forty reactions are 0.005 % of a 60 fps frame. No frame allocates
 (`react::tests::a_frame_of_forty_reactions_allocates_nothing`), and none asks
 the driver anything. Not measured: the ThinkPad T480.
+
+## 2026-12-24: pause (D1286)
+
+A running scene takes the same path as before: one flag is read, and the
+advance is the same call. `cargo run --release -p strobe-bench -- --size
+1280x720` on llvmpipe in a cloud container, master at bbbbe80 against the
+branch: all 30 PNGs byte-identical; mean frame times differ by up to 22 % in
+both directions, which is this machine's noise. The bench does not run the
+app's frame loop. The UI's steady-frame allocation ceilings (D800) hold.
+Not measured: any real GPU.
