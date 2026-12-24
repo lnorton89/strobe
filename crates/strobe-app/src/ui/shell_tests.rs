@@ -7914,9 +7914,12 @@ fn the_palette_picker_opens_chooses_saves_and_resets() -> Result<()> {
             .drawn()?
             .all_actions
             .iter()
-            .filter_map(|action| match action {
-                Action::Palette(act) => Some(act.clone()),
-                _ => None,
+            .filter_map(|action| {
+                if let Action::Palette(act) = action {
+                    Some(act.clone())
+                } else {
+                    None
+                }
             })
             .collect())
     };

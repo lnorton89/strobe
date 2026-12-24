@@ -1295,6 +1295,7 @@ mod tests {
                 advance: strobe_playlist::Origin::Builtin,
                 transition: strobe_playlist::Origin::Builtin,
                 meta: strobe_playlist::Origin::Builtin,
+                palette: strobe_playlist::Origin::Builtin,
             },
             moves: 0,
             preset: None,

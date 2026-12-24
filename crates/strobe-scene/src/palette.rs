@@ -513,8 +513,7 @@ fn histogram(rgba: &[u8]) -> Vec<Swatch> {
     let step = pixels.div_ceil(MAX_SAMPLES).max(1);
     let mut counts = vec![[0_u32; 4]; 1 << (3 * BITS)];
     let shift = 8 - BITS;
-    for pixel in rgba.chunks_exact(4).step_by(step) {
-        let [r, g, b, a] = [pixel[0], pixel[1], pixel[2], pixel[3]];
+    for &[r, g, b, a] in rgba.as_chunks::<4>().0.iter().step_by(step) {
         if a < OPAQUE {
             continue;
         }

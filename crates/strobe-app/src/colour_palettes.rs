@@ -85,6 +85,7 @@ enum Done {
 }
 
 /// The palettes there are, the picker's state, and the work under way.
+#[derive(Default)]
 pub struct Palettes {
     library: Library,
     /// Where the operator's own are kept; `None` keeps them in memory only.
@@ -103,22 +104,6 @@ pub struct Palettes {
     pub draft: Option<Draft>,
     /// The palette whose Delete was clicked once.
     pub deleting: Option<String>,
-}
-
-impl Default for Palettes {
-    fn default() -> Self {
-        Self {
-            library: Library::default(),
-            path: None,
-            keep_old: false,
-            worker: None,
-            reading: false,
-            open: false,
-            on_screen: false,
-            draft: None,
-            deleting: None,
-        }
-    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
