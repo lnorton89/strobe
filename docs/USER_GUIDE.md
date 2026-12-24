@@ -297,7 +297,9 @@ flashing could harm someone in the room.
 
 ## Audio
 
-Scenes react to sound through the default **recording** device.
+On Windows, scenes react to **what the computer plays**: start a song in any
+program and they follow it. On macOS and Linux they listen to the default
+recording device.
 
 - **Settings > Audio** chooses the device, and the choice is kept for the
   next start. A chosen device that is not plugged in is waited for; pick
@@ -305,11 +307,11 @@ Scenes react to sound through the default **recording** device.
   open, scenes keep playing and nothing reacts; the title bar says
   *No audio input*. It says *Listening, no music* when an input is open and
   hears only the room.
-- **Windows privacy:** if the live device never appears, check
+- For music from a mixer, a line-in or the room, choose *Default input* in
+  Settings > Audio, or the device by name.
+- **Windows privacy:** if a microphone or line-in never appears, check
   *Settings > Privacy & security > Microphone*. *Microphone access* and
   *Let desktop apps access your microphone* must both be on.
-- To react to what the computer plays rather than a microphone, choose
-  *What this computer plays* in Settings > Audio.
 - **Settings > Audio > Levels and hits** shapes the reaction. *Room noise*
   is ignored: through a microphone, only a steady beat or loud sound
   counts as music, so people talking do not move the picture, and quiet

@@ -439,7 +439,7 @@ pub struct AudioPref {
     /// [`strobe_audio::TempoReading::key`]; empty is automatic (P-25).
     pub tempo_reading: String,
     /// The input chosen in Settings, by [`crate::audio::choice_key`]; empty
-    /// is the default input. Opened again at the next start (D1203).
+    /// is [`crate::audio::FIRST_CHOICE`]. Opened again at the next start (D1203).
     pub device: String,
     /// The gain on levels and hits (D1230).
     pub reactivity: f32,

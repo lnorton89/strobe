@@ -141,10 +141,18 @@ pub fn choice_key(choice: &DeviceChoice) -> String {
     }
 }
 
-/// The device a saved [`choice_key`] names. `None` for the default input,
-/// which is what a start opens anyway, and for a key that is not one.
+/// What a start opens when nothing was chosen (D1340): what the computer
+/// plays, where it can be captured, and otherwise the default input.
+pub const FIRST_CHOICE: DeviceChoice = if cfg!(windows) {
+    DeviceChoice::DefaultLoopback
+} else {
+    DeviceChoice::DefaultInput
+};
+
+/// The device a saved [`choice_key`] names; `None` for a key that is not one.
 pub fn choice_from_key(key: &str) -> Option<DeviceChoice> {
     match key {
+        "default-input" => Some(DeviceChoice::DefaultInput),
         "default-loopback" => Some(DeviceChoice::DefaultLoopback),
         other => other
             .strip_prefix("id:")
@@ -419,7 +427,7 @@ impl std::fmt::Debug for AudioInput {
 }
 
 impl AudioInput {
-    /// Audio for a new run. With `capture` true, opening the default input
+    /// Audio for a new run. With `capture` true, opening [`FIRST_CHOICE`]
     /// and listing devices start on background threads; the frames are
     /// silent until a device is open.
     pub fn new(capture: bool) -> Self {
@@ -431,8 +439,8 @@ impl AudioInput {
             starting: None,
             devices: Vec::new(),
             listing: None,
-            choice: DeviceChoice::default(),
-            opening: DeviceChoice::default(),
+            choice: FIRST_CHOICE,
+            opening: FIRST_CHOICE,
             reactivity: 1.0,
             speed: 1.0,
             meta_gain: [1.0, 1.0],
@@ -826,7 +834,14 @@ impl AudioInput {
     /// start only, before [`Self::apply_pref`]. A device that is not
     /// plugged in is waited for like one that was lost (R-01).
     pub fn restore_device(&mut self, pref: &crate::prefs::AudioPref) {
-        if let Some(choice) = choice_from_key(&pref.device) {
+        // Channels or a delay set for the default input, by a Strobe that
+        // opened it unasked, say that it is the one in use (D1340).
+        let set_up = || {
+            let input = DeviceChoice::DefaultInput;
+            (pref.device.is_empty() && pref.devices.contains_key(&choice_key(&input)))
+                .then_some(input)
+        };
+        if let Some(choice) = choice_from_key(&pref.device).or_else(set_up) {
             self.select_device(choice);
         }
     }
@@ -1815,6 +1830,7 @@ mod tests {
     #[test]
     fn the_input_chosen_last_time_is_chosen_again_at_the_next_start() {
         for choice in [
+            DeviceChoice::DefaultInput,
             DeviceChoice::DefaultLoopback,
             DeviceChoice::ById("{0.0.1.00000000}.{usb-interface}".to_string()),
         ] {
@@ -1832,17 +1848,28 @@ mod tests {
             assert_eq!(input.choice(), &choice, "and is the input again");
         }
         let mut input = AudioInput::new(false);
-        for key in ["", "default-input", "id:", "nonsense"] {
+        for key in ["", "id:", "nonsense"] {
             input.restore_device(&crate::prefs::AudioPref {
                 device: key.to_string(),
                 ..Default::default()
             });
             assert_eq!(
                 input.choice(),
-                &DeviceChoice::DefaultInput,
-                "`{key}` leaves the default input"
+                &FIRST_CHOICE,
+                "`{key}` leaves what a new Strobe opens"
             );
         }
+        let mut pref = crate::prefs::AudioPref::default();
+        pref.devices.insert(
+            choice_key(&DeviceChoice::DefaultInput),
+            crate::prefs::DevicePref::default(),
+        );
+        input.restore_device(&pref);
+        assert_eq!(
+            input.choice(),
+            &DeviceChoice::DefaultInput,
+            "a default input that was set up is kept, though it was never picked"
+        );
     }
 
     #[test]

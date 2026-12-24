@@ -809,9 +809,10 @@ See [BENCHMARKS.md](docs/BENCHMARKS.md).
 folder, and [DEBUGGING.md](docs/DEBUGGING.md) covers `STROBE_LOG` and GL debug output.
 For a bug report, attach the `--diagnose` file ([BUG_REPORTING.md](docs/BUG_REPORTING.md)).
 
-**It does not react to my music.** Settings > Audio chooses the device; with none it
-says *Synthetic audio* in the title bar. On Windows check the microphone privacy
-setting; to visualise what the machine is playing, pick the output as a loopback input.
+**It does not react to my music.** On Windows Strobe listens to what the computer
+plays; for a mixer or a microphone, choose it in Settings > Audio, and check the
+Windows microphone privacy setting. The title bar says *Listening, no music* when an
+input is open and silent, and *No audio input* when none is.
 The [user guide](docs/USER_GUIDE.md#audio) has the rest.
 
 **Can I run it unattended?** Yes: `--fullscreen --output-monitor <n> --playlist <file>`
