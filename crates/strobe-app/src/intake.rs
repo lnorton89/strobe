@@ -388,7 +388,7 @@ fn copy_files(from: &Path, files: &[(PathBuf, u64)], to: &Path) -> Result<(), St
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        std::fs::copy(from.join(relative), &target)
+        strobe_scene::replace::copy_bytes(&from.join(relative), &target)
             .map(|_| ())
             .map_err(|e| format!("{}: {e}", target.display()))
     })
@@ -634,6 +634,29 @@ mod tests {
         )?;
         std::fs::write(dir.join("scene.json"), "{}")?;
         std::fs::write(dir.join("images/a.png"), b"not really")?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_scene_copied_from_a_read_only_source_can_be_edited() -> Result<()> {
+        let scratch = Scratch::new("read-only")?;
+        let from = scratch.0.join("Caf\u{e9}, 100% [x] & y.synScene");
+        scene(&from)?;
+        let original = from.join("scene.json");
+        let writable = std::fs::metadata(&original)?.permissions();
+        let mut locked = writable.clone();
+        locked.set_readonly(true);
+        std::fs::set_permissions(&original, locked)?;
+        let landed = copy_scene(&from, &scratch.0.join("library"));
+        // So that the scratch folder can go.
+        std::fs::set_permissions(&original, writable)?;
+        let copy = landed.map_err(anyhow::Error::msg)?.join("scene.json");
+        crate::editor::write_atomically(&copy, "{ \"TAGS\": [] }")?;
+        assert_eq!(
+            std::fs::read_to_string(&copy)?,
+            "{ \"TAGS\": [] }",
+            "the copy is the person's own to write"
+        );
         Ok(())
     }
 

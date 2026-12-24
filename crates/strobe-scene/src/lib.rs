@@ -46,8 +46,9 @@
 //! - [`synesthesia`] finds the person's own Synesthesia install and the
 //!   scene folders in its settings, for the `#include` path and the app's
 //!   library (D271).
+//! - [`replace`] puts a finished file in an old one's place, for every save.
 //!
-//! Nothing here touches GL, the filesystem beyond [`load`], the
+//! Nothing here touches GL, the filesystem beyond [`load`], [`replace`], the
 //! [`mod@include`] it runs, and the folder checks and settings files
 //! [`synesthesia`] reads, or a clock:
 //! `dt` is passed in. That is what lets every rule above be tested on any
@@ -73,6 +74,7 @@ pub mod names;
 pub mod pin;
 pub mod preset;
 pub mod promote;
+pub mod replace;
 pub mod scene;
 pub mod synesthesia;
 pub mod synthetic;

@@ -384,6 +384,11 @@ impl ApplicationHandler<UserEvent> for App {
         // The frame loop is alive: one counter bump for the stall watchdog
         // (R-13).
         strobe_diag::stall::beat(strobe_diag::stall::Phase::Housekeeping);
+        if strobe_diag::session_end::requested() {
+            // Windows waits a few seconds for the exit, and then does not.
+            event_loop.exit();
+            return;
+        }
         if let Some(running) = self.running.as_mut() {
             let wake = running.schedule(event_loop);
             event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
@@ -1132,6 +1137,8 @@ struct Running {
     /// The `--output-monitor` that was not connected at launch, carried out
     /// when it appears (D451).
     awaited_monitor: crate::output_monitor::Awaited,
+    /// The monitor a fullscreen output is on, or waits for (D1292).
+    fullscreen_on: crate::output_monitor::Fullscreen,
     last_monitor_refresh: Instant,
     /// The focus winit last reported for each window, for the foreground
     /// watch (D453).
@@ -1984,6 +1991,7 @@ impl Running {
             monitor_ids: Vec::new(),
             output_monitor: crate::output_monitor::Chosen::default(),
             awaited_monitor: crate::output_monitor::Awaited::default(),
+            fullscreen_on: crate::output_monitor::Fullscreen::default(),
             last_monitor_refresh: now,
             output_focused: false,
             control_focused: false,
@@ -2111,8 +2119,9 @@ impl Running {
         }
         let playlist = match cli.playlist.as_deref() {
             Some(path) => {
+                let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
                 running.playlist_ui.path = path.display().to_string();
-                running.load_playlist(path);
+                running.load_playlist(&path);
                 if running.stack.show.is_some() {
                     LaunchPlaylist::Loaded
                 } else {
@@ -2147,6 +2156,10 @@ impl Running {
             running.say(Tone::Warning, text);
         } else if previous.streak > 0 && cli.scene.is_none() && cli.screenshot.is_none() {
             running.say_unclean_start(&previous, name.as_deref());
+        } else if cli.screenshot.is_none()
+            && let Some(kept) = crate::session_end::told(&running.data_dir)
+        {
+            running.say(Tone::Warning, kept);
         }
         match chosen.zip(name) {
             Some((index, name)) => {
@@ -2258,17 +2271,46 @@ impl Running {
     fn shutdown(mut self) {
         // A half-loaded scene's programs go while their context is current.
         self.cancel_loading();
-        // Drop the phones and stop accepting browser requests before the
-        // windows go.
-        self.lan.stop_and_wait();
-        drop(self.listener);
+        // Windows ends the process a few seconds into a shutdown (D1291), so
+        // what must reach the disk goes first.
+        let session_ends = strobe_diag::session_end::requested();
         if let Some(show) = self.stack.show.as_ref() {
             show::autosave::keep(show, self.playlist_ui.dirty);
+        }
+        if session_ends {
+            let kept = crate::session_end::keep(
+                &self.data_dir,
+                &editor::backup_root(),
+                self.editor_doc.as_ref(),
+                self.stack
+                    .show
+                    .as_ref()
+                    .filter(|_| self.playlist_ui.dirty)
+                    .map(|show| crate::session_end::Unsaved {
+                        playlist: show.playlist(),
+                        source: show.source(),
+                    }),
+            );
+            if let Some(file) = kept {
+                self.ui_state.remember_playlist(&file.display().to_string());
+                self.ui_state.save_now();
+            }
         }
         // Write the layout if a change is still waiting, off the UI thread.
         self.ui_state.finish();
         // Likewise the mappings and macros, and stop the MIDI and OSC workers.
         self.remote.finish();
+        if session_ends {
+            // The rest may be cut short, and is no crash if it is.
+            self.run_marker.clean_exit();
+            strobe_diag::crash::say_goodbye();
+            self.stack.release();
+            return;
+        }
+        // Drop the phones and stop accepting browser requests before the
+        // windows go.
+        self.lan.stop_and_wait();
+        drop(self.listener);
         self.stack.release();
         // Reaching here is a clean exit: the next start reopens the scene.
         self.run_marker.clean_exit();
@@ -4306,6 +4348,59 @@ impl Running {
                 self.toggle_fullscreen();
             }
         }
+        self.follow_fullscreen();
+    }
+
+    /// Takes a fullscreen output off the operator's screen when its own
+    /// monitor goes, and puts it back when that returns (D1292).
+    fn follow_fullscreen(&mut self) {
+        use crate::output_monitor::Step;
+        let window = self.stack.output.window();
+        let covers = if self.output_visible && window.fullscreen().is_some() {
+            let on = window.current_monitor();
+            let at = self.monitors.iter().position(|m| Some(m) == on.as_ref());
+            if at.is_none() {
+                // Its monitor went and Windows has not moved it yet: the
+                // next refresh sees where it lands.
+                return;
+            }
+            at
+        } else {
+            None
+        };
+        match self.fullscreen_on.follow(&self.monitor_ids, covers) {
+            Step::Stay => {}
+            Step::Leave => {
+                window.set_fullscreen(None);
+                // The size it had as a window may belong to the monitor that
+                // went, so it is put where it can be seen.
+                if let Some(corner) = covers
+                    .and_then(|at| self.monitors.get(at))
+                    .map(MonitorHandle::position)
+                {
+                    window.set_outer_position(PhysicalPosition::new(
+                        corner.x + MONITOR_INSET,
+                        corner.y + MONITOR_INSET,
+                    ));
+                }
+                self.stack.control.window().focus_window();
+                self.say(
+                    Tone::Warning,
+                    "The output's monitor is gone, so the output is in a window here. It goes \
+                     back to fullscreen when the monitor does.",
+                );
+            }
+            Step::Return(at) => {
+                if let Some(monitor) = self.monitors.get(at).cloned() {
+                    window.set_fullscreen(Some(Fullscreen::Borderless(Some(monitor))));
+                    self.stack.control.window().focus_window();
+                    self.say(
+                        Tone::Info,
+                        "The output's monitor is back: fullscreen on it again.",
+                    );
+                }
+            }
+        }
     }
 
     // --------------------------------------------------------------- events
@@ -4327,6 +4422,7 @@ impl Running {
             let facts = self.close_facts(on_output);
             if !closing_quits(facts) {
                 log::info!("output window closed: hiding it (close the control window to quit)");
+                self.fullscreen_on.forget();
                 self.set_output_visible(false);
             } else {
                 if on_output {
@@ -6416,10 +6512,15 @@ impl Running {
             }
             return;
         }
+        let folder = if folder.trim().is_empty() {
+            String::new()
+        } else {
+            whole_folder(folder)
+        };
         // Apply on the folder already watched keeps the watch, and with it
         // whatever is arriving there now (a new watch takes all as seen).
         // Compared as typed: nothing here asks the file system (D857).
-        let wanted = Path::new(folder.trim());
+        let wanted = Path::new(&folder);
         if self
             .watch
             .as_ref()
@@ -6438,7 +6539,7 @@ impl Running {
             return;
         }
         let mut trial = crate::ui::state::DropFolderState {
-            folder: folder.trim().to_string(),
+            folder: folder.clone(),
             enabled: true,
             ..crate::ui::state::DropFolderState::default()
         };
@@ -9016,8 +9117,8 @@ impl Running {
         let Some(tab) = doc.tabs.get_mut(doc.active) else {
             return;
         };
-        match editor::latest_backup(&editor::backup_root(), &doc.name, &tab.file) {
-            Some(text) => tab.text = text,
+        match editor::latest_backup(&editor::backup_root(), &doc.dir, &tab.file) {
+            Some(text) => tab.text = strobe_scene::load::clean(text),
             None => {
                 let message = format!(
                     "{} has no backup yet: one is taken before its first save.",
@@ -9153,13 +9254,7 @@ impl Running {
             }
         }
         let backups = editor::backup_root();
-        match generate::save_into(
-            &written,
-            &source,
-            &backups,
-            &summary.scene,
-            self.generate_since,
-        ) {
+        match generate::save_into(&written, &source, &backups, self.generate_since) {
             Ok(files) => {
                 log::info!(
                     "generated controls saved into {}: {}",
@@ -9580,7 +9675,11 @@ impl Running {
                         self.say(Tone::Info, "That cue cannot be queued: it is playing, failed, or no playlist is running.");
                     }
                 }
-                Action::LoadPlaylist(text) => self.load_playlist(Path::new(&text)),
+                // Whole, for the Recent list: a relative one is another file,
+                // or none, when Strobe starts in another folder (D1293).
+                Action::LoadPlaylist(text) => {
+                    self.load_playlist(Path::new(&crate::trusted::whole_path(&text)));
+                }
                 Action::UnloadPlaylist => self.unload_show("it was unloaded"),
                 Action::GeneratePreview => self.generate_preview(),
                 Action::GenerateCommit => self.generate_commit(),
@@ -9673,15 +9772,20 @@ impl Running {
                         }
                     );
                 }
-                Action::SetOutputVisible(visible) => self.set_output_visible(visible),
+                Action::SetOutputVisible(visible) => {
+                    self.fullscreen_on.forget();
+                    self.set_output_visible(visible);
+                }
                 Action::ToggleFullscreen => {
                     // The operator placed the output; a late projector
                     // no longer takes it (D451).
                     self.awaited_monitor.cancel();
+                    self.fullscreen_on.forget();
                     self.toggle_fullscreen();
                 }
                 Action::MoveToMonitor(index) => {
                     self.awaited_monitor.cancel();
+                    self.fullscreen_on.forget();
                     self.move_to_monitor(index);
                 }
                 Action::ClearConsole => self.console.clear(),
@@ -9725,7 +9829,18 @@ impl Running {
                 Action::Browse(purpose) => {
                     let start = match purpose {
                         crate::picker::Purpose::Playlist | crate::picker::Purpose::SavePlaylist => {
-                            Some(PathBuf::from("playlists"))
+                            // Where the open one is; none ships with Strobe.
+                            self.stack
+                                .show
+                                .as_ref()
+                                .and_then(|show| show.source()?.parent())
+                                .map(Path::to_path_buf)
+                                .or_else(|| {
+                                    let last = self.ui_state.recent_playlists.first()?;
+                                    Path::new(last).parent().map(Path::to_path_buf)
+                                })
+                                .filter(|dir| dir.is_dir())
+                                .or_else(|| Some(PathBuf::from("playlists")))
                         }
                         crate::picker::Purpose::Shadertoy
                         | crate::picker::Purpose::SceneFolder
@@ -12689,6 +12804,22 @@ fn start_watch(
     }
 }
 
+/// A folder typed or pasted in Settings, as it is saved: without the quotes
+/// of Explorer's "Copy as path", and whole, so that it is the same folder
+/// when Strobe is started from another one (D1293). Strobe's own
+/// `user-scenes` keeps its bare name: it is wherever this Strobe is.
+fn whole_folder(typed: &str) -> String {
+    let clean = crate::trusted::clean_path(typed);
+    if clean.is_empty() || clean == crate::prefs::SceneFoldersPref::DEFAULT {
+        return clean.to_string();
+    }
+    let found = crate::library::resolve(Path::new(clean));
+    std::path::absolute(&found)
+        .unwrap_or(found)
+        .display()
+        .to_string()
+}
+
 /// Settings' Add (D538): adds `typed`, trimmed, to the scene folders when
 /// it is a folder that is neither the library nor listed already, and
 /// clears the field; otherwise says why in `state.refusal` and changes
@@ -12698,7 +12829,7 @@ fn add_scene_folder(
     state: &mut crate::ui::state::SceneFoldersState,
     library: &Path,
 ) -> bool {
-    let typed = typed.trim();
+    let typed = &whole_folder(typed);
     let dir = crate::library::resolve(Path::new(typed));
     if let Err(why) = intake::check_scene_folder(&dir, library) {
         state.refusal = why;
@@ -13406,6 +13537,39 @@ mod tests {
             before,
             "Synesthesia's own file is byte for byte unchanged"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_pasted_folder_is_saved_whole_and_without_quotes() -> Result<()> {
+        let scratch = crate::library::fake::Scratch::new("pasted folder, é & 100%")?;
+        let library = scratch.0.join("scenes");
+        let mine = scratch.0.join("my [scenes]");
+        std::fs::create_dir_all(&library)?;
+        std::fs::create_dir_all(&mine)?;
+        let mut state = crate::ui::state::SceneFoldersState::default();
+        state.folders.clear();
+        assert!(
+            add_scene_folder(&format!("\"{}\"", mine.display()), &mut state, &library),
+            "as Explorer's Copy as path gives it: {}",
+            state.refusal
+        );
+        assert_eq!(state.folders, [mine.display().to_string()], "no quotes");
+        // The tests run in the crate's folder; the next start may not.
+        assert!(
+            add_scene_folder("src", &mut state, &library),
+            "a relative folder: {}",
+            state.refusal
+        );
+        assert!(
+            state
+                .folders
+                .last()
+                .is_some_and(|saved| Path::new(saved).is_absolute() && saved.ends_with("src")),
+            "saved whole: {:?}",
+            state.folders
+        );
+        assert_eq!(whole_folder(" user-scenes "), "user-scenes", "Strobe's own");
         Ok(())
     }
 
