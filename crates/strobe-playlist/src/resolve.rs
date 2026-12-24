@@ -11,9 +11,9 @@
 //!
 //! [`resolve`] walks a [`Playlist`] and produces, for every cue, a
 //! [`ResolvedCue`] in which nothing is optional: duration, advance mode,
-//! transition and meta values have each been taken from the nearest level
-//! that set them (cue, then section, then playlist, then the built-ins
-//! below). Everything downstream (timeline, clock, UI) reads resolved cues
+//! transition, palette and meta values have each been taken from the
+//! nearest level that set them (cue, then section, then playlist, then the
+//! built-ins below). Everything downstream (timeline, clock, UI) reads resolved cues
 //! and never repeats the inheritance rules.
 //!
 //! The resolved cue also records *which level* each setting came from
@@ -69,6 +69,8 @@ pub struct SettingOrigins {
     pub transition: Origin,
     /// Most specific origin of any meta value.
     pub meta: Origin,
+    /// Origin of the palette.
+    pub palette: Origin,
 }
 
 /// A cue with every inheritable field decided.
@@ -96,6 +98,9 @@ pub struct ResolvedCue {
     pub transition: TransitionSpec,
     /// Meta-control values, merged down the levels.
     pub meta: MetaOverrides,
+    /// The palette the output is put into, by name, if any level names one
+    /// (D1272).
+    pub palette: Option<String>,
     /// Scene control values set by the cue itself.
     pub overrides: BTreeMap<String, ControlValue>,
     /// The control moves the cue replays, if any (D1300).
@@ -140,6 +145,11 @@ pub fn resolve_cue(playlist: &Playlist, section: usize, cue: usize) -> Option<Re
     let (transition, transition_origin) = first_set(&levels, |s| s.transition.clone())
         .unwrap_or_else(|| (builtin_transition(), Origin::Builtin));
 
+    let (palette, palette_origin) = first_set(&levels, |s| s.palette.clone())
+        .map_or((None, Origin::Builtin), |(name, origin)| {
+            (Some(name), origin)
+        });
+
     // Meta merges from the top down, so the more specific level wins a
     // clash and keeps the keys it did not mention.
     let mut meta = MetaOverrides::default();
@@ -166,6 +176,7 @@ pub fn resolve_cue(playlist: &Playlist, section: usize, cue: usize) -> Option<Re
         advance,
         transition,
         meta,
+        palette,
         overrides: cue_ref.overrides.clone(),
         moves: cue_ref.moves.clone(),
         origins: SettingOrigins {
@@ -173,6 +184,7 @@ pub fn resolve_cue(playlist: &Playlist, section: usize, cue: usize) -> Option<Re
             advance: advance_origin,
             transition: transition_origin,
             meta: meta_origin,
+            palette: palette_origin,
         },
     })
 }
@@ -448,6 +460,25 @@ mod tests {
             Origin::Cue,
             "the most specific contributor"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_palette_is_the_nearest_levels_and_none_anywhere_is_none() -> Result<()> {
+        let mut playlist = one_cue_playlist();
+        let cue = resolved(&playlist)?;
+        assert_eq!(cue.palette, None, "nobody names one");
+        assert_eq!(cue.origins.palette, Origin::Builtin, "so it is nobody's");
+        playlist.defaults.palette = Some("Ember".into());
+        let cue = resolved(&playlist)?;
+        assert_eq!(cue.palette.as_deref(), Some("Ember"), "the playlist's");
+        assert_eq!(cue.origins.palette, Origin::Playlist, "and says so");
+        set_cue(&mut playlist, |cue| {
+            cue.settings.palette = Some("none".into());
+        })?;
+        let cue = resolved(&playlist)?;
+        assert_eq!(cue.palette.as_deref(), Some("none"), "the cue turns it off");
+        assert_eq!(cue.origins.palette, Origin::Cue, "itself");
         Ok(())
     }
 

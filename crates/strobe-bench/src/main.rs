@@ -150,7 +150,8 @@ struct Cli {
     filter: Option<String>,
     /// Meta control values to draw each saved frame through, as
     /// `name=value` pairs separated by commas, with a colour as three
-    /// values joined by `:` (`hue=0.75,vert_mirror=1,low_color=1:0:0`). The
+    /// values joined by `:` (`hue=0.75,vert_mirror=1,low_color=1:0:0`), and
+    /// `palette=Ember` for a built-in palette. The
     /// values are the stored ones, `0..1` (D578). Only the saved PNG goes
     /// through the meta stage; the timings stay the scene's own. For
     /// comparing a scene's look with Synesthesia's (S9).
@@ -785,10 +786,20 @@ fn parse_size(text: &str) -> Result<[i32; 2]> {
 /// values `spec` names (see `--meta`), top row first.
 fn meta_frame(gl: &Gl, caps: &Caps, player: &ScenePlayer, spec: &str) -> Result<Vec<u8>> {
     let mut bank = strobe_scene::meta::bank()?;
+    let mut palette = None;
     for pair in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
         let (name, value) = pair
             .split_once('=')
             .ok_or_else(|| anyhow!("`{pair}` is not name=value"))?;
+        if name.trim() == "palette" {
+            palette = strobe_scene::palette::Library::default()
+                .find(value)
+                .and_then(|found| strobe_scene::palette::Ramp::new(found.colours()));
+            if palette.is_none() {
+                return Err(anyhow!("no built-in palette `{value}`"));
+            }
+            continue;
+        }
         let values = value
             .split(':')
             .map(|v| v.trim().parse::<f32>())
@@ -800,7 +811,7 @@ fn meta_frame(gl: &Gl, caps: &Caps, player: &ScenePlayer, spec: &str) -> Result<
         bank.set(index, None, &values);
     }
     bank.tick(1.0);
-    let values = strobe_scene::meta::MetaValues::read(&bank);
+    let values = strobe_scene::meta::MetaValues::read(&bank).with_palette(palette);
     let mut post = strobe_gfx::Post::new(gl, caps, player.render_size())
         .map_err(|e| anyhow!("post stage: {e}"))?;
     post.render(player.output_texture(), &values)

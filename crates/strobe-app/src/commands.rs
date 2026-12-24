@@ -285,11 +285,14 @@ pub enum CommandId {
     EjectStaged,
     /// Stage the library's next scene (U-32).
     StageNext,
+    /// Put the output into the next palette, and into none after the last
+    /// (D1270).
+    NextPalette,
 }
 
 impl CommandId {
     /// Every command, in the order the help text lists them.
-    pub const ALL: [CommandId; 29] = [
+    pub const ALL: [CommandId; 30] = [
         Self::PrevScene,
         Self::NextScene,
         Self::BackToScene,
@@ -319,6 +322,7 @@ impl CommandId {
         Self::StageNext,
         Self::TakeStaged,
         Self::EjectStaged,
+        Self::NextPalette,
     ];
 
     /// The command's stable id, the name mappings, OSC addresses
@@ -355,6 +359,7 @@ impl CommandId {
             Self::TakeStaged => "take_staged",
             Self::EjectStaged => "eject_staged",
             Self::StageNext => "stage_next",
+            Self::NextPalette => "next_palette",
         }
     }
 
@@ -400,7 +405,8 @@ impl CommandId {
             | Self::ToggleTestCard
             | Self::TakeStaged
             | Self::EjectStaged
-            | Self::StageNext => true,
+            | Self::StageNext
+            | Self::NextPalette => true,
         }
     }
 
@@ -436,6 +442,7 @@ impl CommandId {
             Self::TakeStaged => "Take the staged scene",
             Self::EjectStaged => "Eject the staged scene",
             Self::StageNext => "Stage the next scene",
+            Self::NextPalette => "Next colour palette",
         }
     }
 
@@ -467,7 +474,7 @@ impl CommandId {
             | Self::OpenPalette
             | Self::ToggleControlsView => Category::Navigation,
             Self::ToggleFullscreen => Category::Window,
-            Self::GenerateControls | Self::UndoControls => Category::Scene,
+            Self::GenerateControls | Self::UndoControls | Self::NextPalette => Category::Scene,
         }
     }
 
@@ -507,6 +514,7 @@ impl CommandId {
             | Self::TakeStaged
             | Self::EjectStaged
             | Self::StageNext
+            | Self::NextPalette
             | Self::GenerateControls => {
                 return None;
             }
@@ -549,7 +557,8 @@ impl CommandId {
             | Self::ToggleTestCard
             | Self::TakeStaged
             | Self::EjectStaged
-            | Self::StageNext => None,
+            | Self::StageNext
+            | Self::NextPalette => None,
         }
     }
 
@@ -582,7 +591,8 @@ impl CommandId {
             | Self::ToggleTestCard
             | Self::TakeStaged
             | Self::EjectStaged
-            | Self::StageNext => false,
+            | Self::StageNext
+            | Self::NextPalette => false,
         }
     }
 }
@@ -971,7 +981,8 @@ mod tests {
                 "generate_controls",
                 "stage_next",
                 "take_staged",
-                "eject_staged"
+                "eject_staged",
+                "next_palette"
             ],
             "which"
         );

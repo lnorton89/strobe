@@ -118,6 +118,7 @@ use crate::arriving::{Arrival, Arriving};
 use crate::audio::AudioInput;
 use crate::behind::{self, Behind};
 use crate::cli::{AudioArg, Cli};
+use crate::colour_palettes::{Act, Palettes};
 use crate::commands::{self, Bindings, CommandId, Focus};
 use crate::console::Console;
 use crate::editor;
@@ -1079,6 +1080,8 @@ struct Running {
     control_drive: ControlDrive,
     /// What the file hovering over a window would do if dropped (D218).
     drop_hint: Option<String>,
+    /// The palettes the output can be put into (D1270).
+    palettes: Palettes,
     /// A Shadertoy import that becomes a cue after this one when it lands
     /// (D229, D752).
     pending_cue_import: CueImport,
@@ -1765,6 +1768,7 @@ impl Running {
         let now = Instant::now();
         let recovery = Recovery::new(cli.gl.choice(), stack.gfx.backend());
         let data_dir = strobe_diag::paths::base_dir();
+        let palettes = Palettes::load(data_dir.join(crate::colour_palettes::FILE));
         let import = import::Service::start(import::WorkerConfig {
             library: imports_dir.clone(),
             data_dir: data_dir.clone(),
@@ -1960,6 +1964,7 @@ impl Running {
             swap_policy: SwapPolicy::new(finish_mode()),
             control_drive: ControlDrive::default(),
             drop_hint: None,
+            palettes,
             pending_cue_import: CueImport::default(),
             pack: None,
             pending_drops: Vec::new(),
@@ -2308,6 +2313,7 @@ impl Running {
         self.ui_state.finish();
         // Likewise the mappings and macros, and stop the MIDI and OSC workers.
         self.remote.finish();
+        self.palettes.settle();
         if session_ends {
             // The rest may be cut short, and is no crash if it is.
             self.run_marker.clean_exit();
@@ -3921,6 +3927,10 @@ impl Running {
         self.store_pictures();
         self.poll_generate();
         self.take_preset_outcomes();
+        if let Some(problem) = self.palettes.poll() {
+            log::warn!("{problem}");
+            self.say(Tone::Warning, problem);
+        }
         // A load goes on at the output's rate, not at that of a control window
         // nobody sees: twice a second behind a fullscreen output.
         if now >= self.next_output && self.loading.is_some() {
@@ -4503,7 +4513,11 @@ impl Running {
         }
         if let WindowEvent::HoveredFile(path) = &event {
             self.import_state.drop_hover = true;
-            self.drop_hint = Some(intake::hint(&intake::classify(path)));
+            self.drop_hint = Some(if self.drops_on_palettes(path) {
+                "Drop to take a palette from this picture".to_string()
+            } else {
+                intake::hint(&intake::classify(path))
+            });
         } else if matches!(event, WindowEvent::HoveredFileCancelled) {
             self.import_state.drop_hover = false;
             self.drop_hint = None;
@@ -5215,7 +5229,9 @@ impl Running {
             .unwrap_or("");
         crate::ui::DeckPanel {
             mix: self.deck.mix(),
+            mode: self.ui_state.deck_mode,
             taking: self.deck.taking(),
+            held: self.deck.whole() && self.stack.show.is_some(),
             controls_staged: self.controls_staged,
             can_mix: self.deck_usable(),
             playlist: self.stack.show.is_some(),
@@ -5263,18 +5279,37 @@ impl Running {
         }
     }
 
-    /// Builds the deck's own mixer, with its idle-size target, as soon as a
-    /// scene is staged over a playlist, so the program compiles then and the
-    /// first move of the fader compiles nothing (U-33, D975). Once.
+    /// Builds what the deck draws with as soon as a scene is staged, so the
+    /// programs compile then and neither the first move of the fader nor a
+    /// change of mode compiles anything: the layered modes' program (D1325),
+    /// and over a playlist the deck's own mixer with its idle-size target
+    /// (U-33, D975). Once each.
     fn prepare_deck_mix(&mut self) {
         let stack = &mut self.stack;
-        if stack.deck_mix.is_some() || stack.preview.is_none() || stack.show.is_none() {
+        if stack.preview.is_none() {
             return;
         }
-        match Compositor::new(stack.gfx.gl(), stack.gfx.caps(), DECK_IDLE_SIZE) {
-            Ok(made) => stack.deck_mix = Some(made),
-            Err(error) => log::warn!("the deck's mixer could not start: {error}"),
+        if stack.deck_mix.is_none() && stack.show.is_some() {
+            match Compositor::new(stack.gfx.gl(), stack.gfx.caps(), DECK_IDLE_SIZE) {
+                Ok(made) => stack.deck_mix = Some(made),
+                Err(error) => log::warn!("the deck's mixer could not start: {error}"),
+            }
         }
+        for mixer in std::iter::once(&mut stack.compositor).chain(stack.deck_mix.as_mut()) {
+            if let Err(error) = mixer.prepare_layers() {
+                log::warn!("the deck's blend modes are off, it crossfades instead: {error}");
+            }
+        }
+    }
+
+    /// Changes how the staged scene is laid over the live one (D1325). Left
+    /// alone, as the fader is, while nothing is staged or a Take runs.
+    fn set_deck_mode(&mut self, mode: crate::deck::DeckMode) {
+        if self.stack.preview.is_none() || self.deck.taking() || self.ui_state.deck_mode == mode {
+            return;
+        }
+        self.ui_state.deck_mode = mode;
+        self.deck.mode_changed();
     }
 
     /// Mixes the staged scene into the output by the deck's number (U-32,
@@ -5296,15 +5331,16 @@ impl Running {
             }
             return;
         }
+        let mode = self.ui_state.deck_mode;
         if let Some(mix) = self.stage_mix.take() {
-            self.deck.set(mix);
+            self.deck.set(mix, mode);
         }
         let over_show = self.stack.show.is_some();
-        let mut done = self.deck.step(dt);
+        let mut done = self.deck.step(dt, mode);
         if done && over_show {
             // Held at the staged scene: nothing is installed, the fader
             // stays at 1 and the hand can bring it back.
-            self.deck.set(1.0);
+            self.deck.set(1.0, mode);
             done = false;
         }
         if !self.deck.mixing() {
@@ -5342,7 +5378,20 @@ impl Running {
             return;
         }
         let blend = crate::deck::blend(self.ui_state.manual_change);
-        let mix = self.deck.mix();
+        let deck = self.deck;
+        let draw = |mixer: &Compositor, live: &strobe_gfx::gl::Texture, staged: &Session| {
+            let staged = staged.player.output_texture();
+            match mode.layer() {
+                None => mixer.render(live, staged, blend, deck.mix()),
+                Some(layer) => mixer.render_layer(
+                    live,
+                    staged,
+                    layer,
+                    deck.amount(),
+                    strobe_gfx::weights(blend, deck.taken()),
+                ),
+            }
+        };
         let stack = &mut self.stack;
         let Some(staged) = stack.preview.as_ref() else {
             return;
@@ -5376,7 +5425,7 @@ impl Running {
             } else {
                 live.player.output_texture()
             };
-            target.render(base, staged.player.output_texture(), blend, mix);
+            draw(target, base, staged);
             stack.deck_over = true;
         } else {
             let Some(live) = stack.session.as_ref() else {
@@ -5387,12 +5436,7 @@ impl Running {
                 self.deck_release();
                 return;
             }
-            stack.compositor.render(
-                live.player.output_texture(),
-                staged.player.output_texture(),
-                blend,
-                mix,
-            );
+            draw(&stack.compositor, live.player.output_texture(), staged);
         }
         self.deck_drawn = true;
     }
@@ -5434,7 +5478,7 @@ impl Running {
         }
         let seconds =
             crate::deck::take_seconds(self.ui_state.manual_change, self.ui_state.manual_seconds);
-        self.deck.take(seconds);
+        self.deck.take(seconds, self.ui_state.deck_mode);
     }
 
     /// Drops a load still with the driver, with the context current so its
@@ -5493,6 +5537,7 @@ impl Running {
             if taken > 0 {
                 log::info!("meta: {taken} output setting(s) carried over");
             }
+            session.palette.carry_from(&old.palette);
         }
         let old_stamp = std::mem::replace(&mut self.live_stamp, stamp);
         // What this load replaces, for Ctrl+Z (U-20, D968).
@@ -7740,6 +7785,10 @@ impl Running {
                 self.ui_state.panes.open(Pane::Playlist);
                 self.load_playlist(path);
             }
+            // The open picker's: its colours are wanted, not the picture.
+            intake::Dropped::Media if self.drops_on_palettes(path) => {
+                self.palettes.read_picture(path);
+            }
             intake::Dropped::Media => self.set_media(Some(path.to_path_buf())),
             intake::Dropped::Scene(dir) => self.dropped_scene(&dir),
             intake::Dropped::Pack(scenes) => {
@@ -7757,6 +7806,12 @@ impl Running {
                 self.say(Tone::Warning, why);
             }
         }
+    }
+
+    /// Whether a file dropped now is for the palette picker (D1273): it is a
+    /// picture, and the picker's list is on screen.
+    fn drops_on_palettes(&self, path: &Path) -> bool {
+        self.palettes.on_screen && crate::colour_palettes::is_picture(path)
     }
 
     /// Acts on the files dropped since the last frame (D712): two or more
@@ -9690,8 +9745,12 @@ impl Running {
                 Action::ClosePreview => self.close_preview(),
                 Action::DeckMix(value) => {
                     if self.deck_usable() {
-                        self.deck.set(value);
+                        self.deck.set(value, self.ui_state.deck_mode);
                     }
+                }
+                Action::DeckMode(mode) => self.set_deck_mode(mode),
+                Action::DeckModePick(pick) => {
+                    self.set_deck_mode(self.ui_state.deck_mode.picked(pick));
                 }
                 Action::DeckControls(on) => {
                     self.controls_staged = on && self.stack.preview.is_some();
@@ -9937,6 +9996,12 @@ impl Running {
                 }
                 Action::TapTempo => self.audio.tap(),
                 Action::NewSong => self.song.ask(),
+                Action::Palette(act) => {
+                    let chosen = self.stack.session.as_mut().map(|s| &mut s.palette);
+                    if let Some(problem) = self.palettes.act(act, chosen) {
+                        self.say(Tone::Warning, problem);
+                    }
+                }
                 Action::UndoControls => self.undo_controls(),
                 Action::BackToScene => {
                     if !self.back_to_scene() {
@@ -9965,7 +10030,8 @@ impl Running {
                         crate::picker::Purpose::Shadertoy
                         | crate::picker::Purpose::SceneFolder
                         | crate::picker::Purpose::DropFolder
-                        | crate::picker::Purpose::TrustFile => None,
+                        | crate::picker::Purpose::TrustFile
+                        | crate::picker::Purpose::PalettePicture => None,
                     };
                     if purpose == crate::picker::Purpose::SavePlaylist && !self.picker.busy() {
                         self.save_asked.open();
@@ -10160,7 +10226,10 @@ impl Running {
             now,
             session.map(|s| &s.controls),
             session.map(|s| &s.meta),
-            self.deck.mix(),
+            strobe_io::midi_feedback::DeckState {
+                mix: self.deck.mix(),
+                mode: self.ui_state.deck_mode.position(),
+            },
         );
     }
 
@@ -11217,10 +11286,13 @@ impl Running {
     /// reading the live session's meta controls. Returns whether it drew:
     /// at neutral it does nothing and the frame is used as it stands (D180).
     fn apply_post(&mut self, composited: bool) -> bool {
-        let Some(session) = self.stack.session.as_ref() else {
+        let Some(session) = self.stack.session.as_mut() else {
             return false;
         };
-        let values = MetaValues::read(&session.meta);
+        if let Some(missing) = session.palette.resolve(self.palettes.library()) {
+            log::warn!("there is no palette called \"{missing}\": the output is drawn without one");
+        }
+        let values = session.meta_values();
         if values.post_is_neutral() {
             return false;
         }
@@ -11399,7 +11471,7 @@ impl Running {
             .as_ref()
             .filter(|_| !composited && vr.immersive());
         // The eyes get the output's look too: master, colour, mirrors.
-        let meta = live.map(|session| MetaValues::read(&session.meta));
+        let meta = live.map(Session::meta_values);
         let changed = vr.frame(
             &mut stack.vr,
             stack.gfx.gl(),
@@ -11818,6 +11890,7 @@ impl Running {
             scene_title,
             controls,
             meta,
+            chosen_palette,
             script,
             scene_time,
             presets,
@@ -11833,6 +11906,7 @@ impl Running {
                     parts.title,
                     Some(parts.controls),
                     Some(parts.meta),
+                    parts.palette,
                     parts.script,
                     time,
                     parts.presets,
@@ -11841,7 +11915,7 @@ impl Running {
                     Some(media),
                 )
             }
-            None => ("", None, None, None, 0.0, &[][..], None, None, None),
+            None => ("", None, None, None, None, 0.0, &[][..], None, None, None),
         };
         let entries = &self.library.entries;
         let name_of =
@@ -11876,6 +11950,8 @@ impl Running {
             .lan
             .desktop()
             .is_some_and(|desktop| desktop.controls_wanted());
+        // Set again by the picker if its list is drawn.
+        self.palettes.on_screen = false;
         let mut model = Model {
             ui: &mut self.ui_state,
             library: &self.library,
@@ -11895,6 +11971,8 @@ impl Running {
             ),
             media,
             meta,
+            palettes: &mut self.palettes,
+            palette: chosen_palette,
             preview,
             preview_paused,
             remote_controlled: self.lan.desktop_controlled(),
@@ -12247,6 +12325,7 @@ fn output_actions(outputs: &mut Vec<Output>) -> Vec<Action> {
             Output::DeckMix(position) => {
                 actions.push(Action::DeckMix(f32::from(position) / f32::from(u16::MAX)));
             }
+            Output::DeckMode(pick) => actions.push(Action::DeckModePick(pick)),
         }
     }
     actions
@@ -12775,6 +12854,7 @@ fn command_action(command: CommandId, blackout: bool) -> Option<Action> {
         CommandId::ToggleFullscreen => Some(Action::ToggleFullscreen),
         CommandId::TapTempo => Some(Action::TapTempo),
         CommandId::NewSong => Some(Action::NewSong),
+        CommandId::NextPalette => Some(Action::Palette(Act::Next)),
         CommandId::ToggleTestCard => Some(Action::ToggleTestCard),
         CommandId::UndoControls => Some(Action::UndoControls),
         CommandId::BackToScene => Some(Action::BackToScene),
@@ -13071,6 +13151,9 @@ fn apply_ui_flags(cli: &Cli, ui_state: &mut UiState) {
     if cli.no_adaptive {
         ui_state.output.adaptive = false;
     }
+    if let Some(mode) = cli.stage_mode {
+        ui_state.deck_mode = mode;
+    }
     if let Some(percent) = cli.interface_size {
         ui_state.set_interface_size(percent);
     }
@@ -13219,6 +13302,7 @@ impl Running {
                 self.desktop_controller.trust_path = text;
                 self.desktop_controller.use_trust = true;
             }
+            crate::picker::Purpose::PalettePicture => self.palettes.read_picture(path),
         }
     }
 }
@@ -13610,6 +13694,46 @@ mod tests {
             "the ends of the controller's travel are the ends of the fader"
         );
         assert!(outputs.is_empty(), "they were taken");
+        Ok(())
+    }
+
+    #[test]
+    fn the_stage_mode_flag_is_one_of_those_laid_over_the_saved_settings() -> Result<()> {
+        use clap::Parser as _;
+        let cli = Cli::try_parse_from(["strobe", "--stage-mode", "add"])?;
+        let mut state = UiState::ephemeral();
+        apply_ui_flags(&cli, &mut state);
+        assert_eq!(state.deck_mode, crate::deck::DeckMode::Add, "in effect");
+        Ok(())
+    }
+
+    #[test]
+    fn a_mapped_blend_mode_picks_from_the_mode_the_deck_is_in() -> Result<()> {
+        use crate::deck::DeckMode;
+        use strobe_io::Pick;
+        let mut outputs = vec![
+            Output::DeckMode(Pick::At(u16::MAX)),
+            Output::DeckMode(Pick::Step(1)),
+        ];
+        let actions = output_actions(&mut outputs);
+        assert_eq!(
+            actions,
+            vec![
+                Action::DeckModePick(Pick::At(u16::MAX)),
+                Action::DeckModePick(Pick::Step(1)),
+            ],
+            "the app resolves both, since the list of modes is its own"
+        );
+        assert_eq!(
+            DeckMode::Screen.picked(Pick::At(u16::MAX)),
+            DeckMode::Mask,
+            "the top of a fader is the last mode"
+        );
+        assert_eq!(
+            DeckMode::Mask.picked(Pick::Step(1)),
+            DeckMode::Mix,
+            "a press past the last is the first"
+        );
         Ok(())
     }
 

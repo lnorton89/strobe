@@ -2,7 +2,8 @@
 // Module:       strobe_gfx::post
 // Description:  The output post stage: Synesthesia's meta pass (mirrors,
 //               Limit Colors, invert, hue, saturation, contrast, gamma,
-//               brightness, master), applied once to the finished frame.
+//               brightness, master) and Strobe's palettes, applied once to
+//               the finished frame.
 //
 // Dependencies: crate::gl, crate::caps; strobe-scene (meta values, assemble)
 // ============================================================================
@@ -43,14 +44,18 @@
 //! 2. **Limit Colors**, when on: the square root of the luminance
 //!    (Rec. 709 weights) runs over black, Low Color, High Color and white in
 //!    three equal steps.
-//! 3. **Invert**: `1 - c`.
-//! 4. **Hue and saturation**, in HSV on the colour clamped to `0..1`: the
+//! 3. **Palette**, when one is chosen (Strobe's own, D1271): the same root
+//!    luminance runs over black and the palette's colours, darkest first, in
+//!    equal steps, so the brightest the picture gets is the palette's last
+//!    colour. The result is mixed over the picture by the amount.
+//! 4. **Invert**: `1 - c`.
+//! 5. **Hue and saturation**, in HSV on the colour clamped to `0..1`: the
 //!    hue's turns added to H, S multiplied by the saturation factor. Skipped
 //!    when both are neutral, so a neutral pass stays exact.
-//! 5. **Contrast**: `(c - 0.5) * k + 0.5`.
-//! 6. **Gamma**: `c ^ (1 / g)`.
-//! 7. **Brightness**: `c * b`, then a clamp to `0..1`.
-//! 8. **Master**: `c * m`, last, so `0` is black whatever else is set. Alpha
+//! 6. **Contrast**: `(c - 0.5) * k + 0.5`.
+//! 7. **Gamma**: `c ^ (1 / g)`.
+//! 8. **Brightness**: `c * b`, then a clamp to `0..1`.
+//! 9. **Master**: `c * m`, last, so `0` is black whatever else is set. Alpha
 //!    passes through untouched.
 //!
 //! Which luminance weights Limit Colors uses is not in R16; Rec. 709 is
@@ -66,6 +71,7 @@ use crate::caps::Caps;
 use crate::gl::{Format, Framebuffer, Gl, Program, Sampling, Stage, Texture, VertexArray};
 use strobe_scene::assemble::{self, Dialect};
 use strobe_scene::meta::MetaValues;
+use strobe_scene::palette::MAX_COLOURS;
 
 /// Why the post stage could not be built or resized.
 #[derive(Debug, thiserror::Error)]
@@ -91,6 +97,8 @@ struct Locations {
     invert: Option<glow::UniformLocation>,
     limit_low: Option<glow::UniformLocation>,
     limit_high: Option<glow::UniformLocation>,
+    palette: Option<glow::UniformLocation>,
+    stops: [Option<glow::UniformLocation>; MAX_COLOURS],
 }
 
 /// The post program and the target it renders into.
@@ -131,6 +139,10 @@ impl Post {
             invert: gl.uniform_location(&program, "u_invert"),
             limit_low: gl.uniform_location(&program, "u_limit_low"),
             limit_high: gl.uniform_location(&program, "u_limit_high"),
+            palette: gl.uniform_location(&program, "u_palette"),
+            stops: std::array::from_fn(|index| {
+                gl.uniform_location(&program, &format!("u_stops[{index}]"))
+            }),
         };
         let vao = gl.vertex_array().map_err(PostError::Resource)?;
         let (target, fbo) = new_target(gl, size)?;
@@ -218,6 +230,19 @@ impl Post {
             let [r, g, b] = values.high_color;
             gl.uniform_vec4(loc, [r, g, b, 0.0]);
         }
+        let palette = values.drawn_palette();
+        if let Some(loc) = &self.at.palette {
+            let (amount, count) =
+                palette.map_or((0.0, 0.0), |(ramp, amount)| (amount, ramp.count() as f32));
+            gl.uniform_vec2(loc, [amount, count]);
+        }
+        if let Some((ramp, _)) = palette {
+            for (loc, stop) in self.at.stops.iter().zip(ramp.stops()) {
+                if let Some(loc) = loc {
+                    gl.uniform_vec3(loc, *stop);
+                }
+            }
+        }
         gl.draw_fullscreen_triangle();
         gl.bind_framebuffer(None);
         Ok(())
@@ -291,6 +316,8 @@ uniform vec4 u_tone;
 uniform float u_invert;
 uniform vec4 u_limit_low;
 uniform vec4 u_limit_high;
+uniform vec2 u_palette;
+uniform vec3 u_stops[5];
 out vec4 frag;
 vec3 rgb_to_hsv(vec3 c) {
     vec4 k = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
@@ -316,6 +343,12 @@ void main() {
         if (t < 1.0) c = mix(vec3(0.0), u_limit_low.rgb, t);
         else if (t < 2.0) c = mix(u_limit_low.rgb, u_limit_high.rgb, t - 1.0);
         else c = mix(u_limit_high.rgb, vec3(1.0), min(t - 2.0, 1.0));
+    }
+    if (u_palette.x > 0.0) {
+        float t = u_palette.y * sqrt(clamp(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0));
+        int i = int(min(floor(t), u_palette.y - 1.0));
+        vec3 from = i == 0 ? vec3(0.0) : u_stops[max(i - 1, 0)];
+        c = mix(c, mix(from, u_stops[i], t - float(i)), u_palette.x);
     }
     if (u_invert > 0.5) c = 1.0 - c;
     if (u_hs.x != 0.0 || u_hs.y != 1.0) {

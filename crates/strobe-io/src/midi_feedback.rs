@@ -65,6 +65,15 @@ pub struct MidiOut {
     pub bytes: [u8; 3],
 }
 
+/// What the staged deck shows, for a controller mapped to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeckState {
+    /// The fader, 0 live to 1 staged.
+    pub mix: f32,
+    /// The blend mode's place along the modes, 0 the first to 1 the last.
+    pub mode: f32,
+}
+
 /// Works out what to send (see the module docs).
 #[derive(Debug, Default)]
 pub struct MidiDiffer {
@@ -108,7 +117,7 @@ impl MidiDiffer {
         mappings: &[Mapping],
         macros: &MacroSet,
         banks: (Option<&ControlBank>, Option<&ControlBank>),
-        deck: Option<f32>,
+        deck: Option<DeckState>,
         out: &mut Vec<MidiOut>,
     ) {
         out.clear();
@@ -180,14 +189,16 @@ fn message_for(
     mapping: &Mapping,
     macros: &MacroSet,
     banks: (Option<&ControlBank>, Option<&ControlBank>),
-    deck: Option<f32>,
+    deck: Option<DeckState>,
 ) -> Option<[u8; 3]> {
     let (scene, meta) = banks;
     let flat = flatten(&mapping.target, macros).ok()?;
     let position = match flat.target {
         Target::Control { .. } | Target::Meta { .. } => control_position(&flat, scene, meta)?,
         // The deck fader's mix, as a fraction of its travel (U-32).
-        Target::Deck => deck?,
+        Target::Deck => deck?.mix,
+        // Its blend mode, as a dropdown's choice is sent (D1327).
+        Target::DeckMode => deck?.mode,
         Target::Command { .. }
         | Target::Cue { .. }
         | Target::FavSlot { .. }
@@ -473,6 +484,17 @@ mod tests {
         mappings: &[Mapping],
         mix: f32,
     ) -> Result<Vec<MidiOut>> {
+        run_deck_mode(differ, now, mappings, mix, 0.0)
+    }
+
+    /// One collect with the deck at `mix` in the mode at `mode`.
+    fn run_deck_mode(
+        differ: &mut MidiDiffer,
+        now: Instant,
+        mappings: &[Mapping],
+        mix: f32,
+        mode: f32,
+    ) -> Result<Vec<MidiOut>> {
         let scene = scene()?;
         let mut out = Vec::new();
         differ.collect(
@@ -480,7 +502,7 @@ mod tests {
             mappings,
             &MacroSet::default(),
             (Some(&scene), None),
-            Some(mix),
+            Some(DeckState { mix, mode }),
             &mut out,
         );
         Ok(out)
@@ -524,6 +546,25 @@ mod tests {
             out.first().map(|m| m.bytes[2]),
             Some(64),
             "a fader limited to half the mix, with the mix at a quarter, is half way: {out:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_decks_blend_mode_is_sent_back_as_its_place_among_the_modes() -> Result<()> {
+        let mappings = vec![cc(Some("faders"), 10, Target::DeckMode)];
+        let mut differ = MidiDiffer::default();
+        let start = Instant::now();
+        let out = run_deck_mode(&mut differ, start, &mappings, 0.3, 0.5)?;
+        assert_eq!(
+            out.first().map(|m| m.bytes[2]),
+            Some(64),
+            "the middle mode is the middle of the travel, wherever the fader is: {out:?}"
+        );
+        let later = start + Duration::from_secs(1);
+        assert!(
+            run_deck_mode(&mut differ, later, &mappings, 0.9, 0.5)?.is_empty(),
+            "moving the fader does not send the mode again"
         );
         Ok(())
     }

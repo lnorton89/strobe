@@ -1745,6 +1745,7 @@ fn add_rows(
             AddKind::Preset,
             AddKind::Macro,
             AddKind::Deck,
+            AddKind::DeckMode,
         ];
         let options: Vec<(AddKind, &str)> = kinds.into_iter().map(|k| (k, kind_label(k))).collect();
         let mut kind = form.kind;
@@ -1764,7 +1765,11 @@ fn add_rows(
         AddKind::Preset => "A preset of the playing scene, by name.",
         AddKind::Macro => "One of the macros above.",
         AddKind::Deck => {
-            "How much of the staged scene the output shows. Ignored while a playlist is loaded."
+            "How much of the staged scene the output shows. Ignored while nothing is staged."
+        }
+        AddKind::DeckMode => {
+            "Mix, Screen, Add, Multiply or Mask. A fader runs through them, a pad steps to the \
+             next."
         }
     };
     rows.row(Row::new("Target").description(hint), |ui| match form.kind {
@@ -1841,6 +1846,9 @@ fn add_rows(
         AddKind::Deck => {
             ui.label("The staged deck's fader");
         }
+        AddKind::DeckMode => {
+            ui.label("The staged deck's blend mode");
+        }
         AddKind::Macro => {
             let labels: Vec<(String, String)> = remote
                 .engine
@@ -1872,7 +1880,8 @@ fn add_rows(
         | AddKind::Fav
         | AddKind::Preset
         | AddKind::Macro
-        | AddKind::Deck => None,
+        | AddKind::Deck
+        | AddKind::DeckMode => None,
     };
     if let Some(dims) = components(bank, form) {
         rows.row(
@@ -1969,7 +1978,8 @@ fn kind_label(kind: AddKind) -> &'static str {
         AddKind::Fav => "Fav slot",
         AddKind::Preset => "Preset",
         AddKind::Macro => "Macro",
-        AddKind::Deck => "staged deck fader",
+        AddKind::Deck => "Staged deck fader",
+        AddKind::DeckMode => "Staged deck blend mode",
     }
 }
 
@@ -2028,6 +2038,9 @@ fn form_target(form: &super::model::AddForm, targets: &Targets<'_>) -> Option<Ta
     if form.kind == AddKind::Deck {
         return Some(Target::Deck);
     }
+    if form.kind == AddKind::DeckMode {
+        return Some(Target::DeckMode);
+    }
     let text = form.text.trim();
     if text.is_empty() {
         return None;
@@ -2060,6 +2073,7 @@ fn form_target(form: &super::model::AddForm, targets: &Targets<'_>) -> Option<Ta
         }),
         AddKind::Macro => text.parse().ok().map(|id| Target::Macro { id }),
         AddKind::Deck => Some(Target::Deck),
+        AddKind::DeckMode => Some(Target::DeckMode),
     }
 }
 
@@ -2076,6 +2090,7 @@ pub(super) fn learn_name(target: &Target) -> String {
         | Target::FavSlot { .. }
         | Target::Preset { .. }
         | Target::Deck
+        | Target::DeckMode
         | Target::Macro { .. }
         | Target::Action(_) => target.label(),
     }
@@ -2092,7 +2107,7 @@ fn default_macro_name(target: &Target) -> String {
         Target::Cue { number } => format!("Cue {number}"),
         Target::FavSlot { slot } => format!("Fav {slot}"),
         Target::Macro { id } => format!("Macro {id}"),
-        Target::Action(_) | Target::Deck => target.label(),
+        Target::Action(_) | Target::Deck | Target::DeckMode => target.label(),
     }
 }
 

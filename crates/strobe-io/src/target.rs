@@ -91,6 +91,10 @@ pub enum Target {
     /// (U-32, D974). Continuous; the app ignores it while a playlist is
     /// loaded.
     Deck,
+    /// How the staged deck's picture is laid over the live one: mix, screen,
+    /// add, multiply or mask (D1327). It answers as a dropdown does: a fader
+    /// is a position along the choices, a button the next one.
+    DeckMode,
     /// Synesthesia's default and random actions on a bank, a group of it
     /// or one control (C-06, D247).
     Action(ControlAction),
@@ -213,9 +217,11 @@ impl Target {
             Self::Control { .. } => "SCENE",
             Self::Meta { .. } => "META",
             Self::Cue { .. } => "PLAYLIST",
-            Self::Command { .. } | Self::FavSlot { .. } | Self::Preset { .. } | Self::Deck => {
-                "SYSTEM"
-            }
+            Self::Command { .. }
+            | Self::FavSlot { .. }
+            | Self::Preset { .. }
+            | Self::Deck
+            | Self::DeckMode => "SYSTEM",
             Self::Macro { .. } => "MACRO",
             Self::Action(action) => match action.bank {
                 ActionBank::Scene => "SCENE",
@@ -239,6 +245,7 @@ impl Target {
             Self::Preset { name } => format!("preset: {name}"),
             Self::Macro { id } => format!("macro #{id}"),
             Self::Deck => "deck: mix".to_string(),
+            Self::DeckMode => "deck: blend mode".to_string(),
             Self::Action(action) => action.label(),
         }
     }
@@ -505,6 +512,7 @@ pub fn locate_control(
         Target::Command { .. }
         | Target::Cue { .. }
         | Target::Deck
+        | Target::DeckMode
         | Target::FavSlot { .. }
         | Target::Preset { .. }
         | Target::Macro { .. }
@@ -605,7 +613,7 @@ pub fn resolve(target: &Target, scope: &Scope<'_>) -> Resolution {
         }
         // Whether a staged scene exists or a playlist runs is the app's to
         // say (it ignores the fader then); the mapping itself is sound.
-        Target::Deck => Resolution::resolved(),
+        Target::Deck | Target::DeckMode => Resolution::resolved(),
         Target::Macro { .. } => Resolution::broken("a macro cannot point at a macro"),
         Target::Action(action) => {
             let bank = match action.bank {

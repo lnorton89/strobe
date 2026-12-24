@@ -461,6 +461,36 @@ recording device.
   turned on, and says so if it is missing. NDI® is a registered trademark of
   Vizrt NDI AB.
 
+### Palettes
+
+A palette puts the whole output into up to five colours of your choosing: the
+dark parts of the picture take the palette's dark colours and the bright parts
+its light ones, over black. It works on any scene and is off until you choose
+one.
+
+- In the output controls, under **Palette**, click the row that says which
+  palette is on. A list opens under it: **None**, ten built-in palettes, then
+  your own. Click them one after another and watch the output. **Palette
+  Amount** mixes the palette with the scene's own colours. **Reset output**
+  turns the palette off with the rest.
+- **From a picture...** takes five colours out of a PNG or JPEG: a poster, a
+  record sleeve, a photo of the room. While the list is open you can also drop
+  the picture on the window. Give the colours a name and press **Save and
+  use**. To remove one of yours, choose it and press **Delete** twice.
+- **On a controller:** map Palette Amount like any other control, or make it
+  react to the music. The command `next_palette` steps through the palettes
+  and then to none; give it a pad, a key or `/strobe/cmd/next_palette`.
+- **In a preset:** saving a preset saves the palette with the other output
+  settings.
+- **In a playlist:** set it on a cue's card, or write `palette = "Ember"` on a
+  cue, in a section's `defaults` or in the playlist's. `palette = "none"` turns
+  it off. A cue that names none keeps the one that is on.
+
+Your palettes are in `palettes.toml` in the settings folder, as names and
+`#RRGGBB` colours, so you can edit them or copy them to another computer. If a
+playlist names one that is not there, the scene plays in its own colours, and
+the log and the Palette row say so.
+
 ## Media behind a scene
 
 Scenes that read `syn_Media` show a picture, a looping folder of
@@ -543,7 +573,7 @@ repository) shows the format.
   you want and press **New playlist from these**. Or use a card's **...**
   menu: *New playlist from this scene*, then *Add to playlist* on each of the
   others. It starts playing at once. **Save** asks where to keep it.
-- Select a cue to change its length, transition, preset or media; the
+- Select a cue to change its length, transition, preset, media or palette; the
   card says where each setting comes from: *Overridden* on the cue,
   *Inherited* (from the section or the playlist), or *Mixed* when the
   selected cues differ. *Inherit* hands a field back to what it inherits.

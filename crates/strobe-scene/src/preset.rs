@@ -39,6 +39,11 @@
 //! then names that picture or folder. The host applies it, since a preset
 //! knows nothing of the renderer.
 //!
+//! **A palette is part of the meta channel** (D1272): `"palette": "Ember"`
+//! names the one the output was drawn in, `"none"` says there was none, and
+//! a preset from before palettes says nothing and leaves it alone. Like
+//! media it is a name the host applies: [`Preset::palette_to_apply`].
+//!
 //! **Applying is by name** (the same normalised match the script API uses),
 //! so a preset keeps working when a scene gains or reorders controls. A name
 //! the scene no longer has is *reported and skipped*, never an error: the
@@ -189,6 +194,11 @@ pub struct Preset {
     /// Meta controls by name.
     #[serde(default)]
     pub meta: BTreeMap<String, Value>,
+    /// The palette the output was drawn in, by name, or
+    /// [`crate::palette::NONE`]; absent in a file from before palettes
+    /// (D1272).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette: Option<String>,
     /// The picture or folder behind `syn_Media` when the media channel is
     /// on: relative to the scene folder when it is inside it, else as it
     /// was chosen (D223).
@@ -251,10 +261,28 @@ impl Preset {
             } else {
                 BTreeMap::new()
             },
+            palette: None,
             media: None,
             reactions: channels.scene.then(|| reactions_of(scene)),
             meta_reactions: channels.meta.then(|| reactions_of(meta)),
         }
+    }
+
+    /// This preset with the palette the output is drawn in, `None` for none,
+    /// if it covers the meta controls (D1272).
+    #[must_use]
+    pub fn with_palette(mut self, name: Option<&str>) -> Self {
+        self.palette = self
+            .channels
+            .meta
+            .then(|| name.unwrap_or(crate::palette::NONE).to_string());
+        self
+    }
+
+    /// The palette name to apply, [`crate::palette::NONE`] included; `None`
+    /// when the preset says nothing about it.
+    pub fn palette_to_apply(&self) -> Option<&str> {
+        self.palette.as_deref().filter(|_| self.channels.meta)
     }
 
     /// This preset with `media` (what `syn_Media` showed when it was saved)
@@ -895,6 +923,30 @@ mod tests {
         assert_eq!(value(&other, "on")?, vec![1.0], "toggle");
         assert_eq!(value(&other_meta, "hue")?, vec![0.5], "meta");
         assert_eq!(value(&other_meta, "master")?, vec![1.0], "master untouched");
+        Ok(())
+    }
+
+    #[test]
+    fn a_palette_goes_through_the_file_and_an_old_file_says_nothing_of_one() -> Result<()> {
+        let (scene, meta) = (scene_bank()?, crate::meta::bank()?);
+        let capture =
+            |channels, name| Preset::capture("look", &scene, &meta, channels).with_palette(name);
+        for (name, expected) in [(Some("Ember"), "Ember"), (None, crate::palette::NONE)] {
+            let text = serde_json::to_string(&capture(Channels::default(), name))?;
+            let back: Preset = serde_json::from_str(&text)?;
+            assert_eq!(back.palette_to_apply(), Some(expected), "from {text}");
+        }
+        let without = Channels {
+            meta: false,
+            ..Channels::default()
+        };
+        let text = serde_json::to_string(&capture(without, Some("Ember")))?;
+        assert!(
+            !text.contains("palette"),
+            "a preset with no meta channel has no palette: {text}"
+        );
+        let old: Preset = serde_json::from_str(r#"{ "name": "old", "scene": {} }"#)?;
+        assert_eq!(old.palette_to_apply(), None, "it leaves the palette alone");
         Ok(())
     }
 

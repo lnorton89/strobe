@@ -14,12 +14,14 @@
 //! the output, and the way to finish or undo that must not depend on the
 //! page. With nothing staged every view is the view it always was. The
 //! picture is the staged scene's own output texture; the words say what is not yet on the output and
-//! how far the fader has brought it in. The fader and Take act on the
+//! how far the fader has brought it in. The blend mode (D1325) is picked at
+//! the end of the name's line, or in the fader's own line in a short window. The fader and Take act on the
 //! output; Eject throws the staged scene away.
 
 use super::model::{Action, Model};
 use super::theme::{self, SPACE_MD, SPACE_SM, SPACE_XS};
 use super::widgets;
+use crate::deck::DeckMode;
 use crate::icon::Icon;
 use crate::palette::Palette;
 use egui::{CornerRadius, Sense, Stroke, Ui, Vec2};
@@ -43,6 +45,13 @@ const WITH_PICTURE: f32 = 560.0;
 
 /// Below this width Eject is its icon alone.
 const WITH_WORDS: f32 = 400.0;
+
+/// The mode picker's width, which its longest label fits.
+const MODE_WIDTH: f32 = 116.0;
+
+/// Below this width the short strip leaves the mode picker out: the fader and
+/// the verbs come first.
+const SHORT_WITH_MODE: f32 = 520.0;
 
 /// What the fader's end says it is: the live scene.
 const LIVE_END: &str = "LIVE";
@@ -78,7 +87,8 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
         )
         .show(ui, |ui| {
             if short {
-                fader_row(ui, model, theme, actions, staged.index);
+                let picker = ui.available_width() >= SHORT_WITH_MODE;
+                fader_row(ui, model, theme, actions, staged.index, picker);
                 return;
             }
             ui.horizontal(|ui| {
@@ -88,8 +98,20 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
                 }
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        widgets::chip(ui, "STAGED", theme.info, theme.text_on_accent);
-                        ui.label(egui::RichText::new(staged.name).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            mode_picker(ui, &deck, actions);
+                            // The chip and the name take what is left, the
+                            // name cut short.
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    let (fill, ink) = (theme.info, theme.text_on_accent);
+                                    widgets::chip(ui, "STAGED", fill, ink);
+                                    let name = egui::RichText::new(staged.name).strong();
+                                    ui.add(egui::Label::new(name).truncate());
+                                },
+                            );
+                        });
                     });
                     // One line, or it would push the fader out of the strip.
                     let status = egui::RichText::new(status_line(&deck))
@@ -97,10 +119,45 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
                         .color(theme::rgb(theme.text_muted));
                     ui.add(egui::Label::new(status).truncate());
                     ui.add_space(SPACE_XS);
-                    fader_row(ui, model, theme, actions, staged.index);
+                    fader_row(ui, model, theme, actions, staged.index, false);
                 });
             });
         });
+}
+
+/// How the staged scene is laid over the live one (D1325). Off while a Take
+/// runs, as the fader is.
+fn mode_picker(ui: &mut Ui, deck: &super::model::DeckPanel, actions: &mut Vec<Action>) {
+    let options = DeckMode::ALL.map(|mode| (mode, mode.label()));
+    let mut chosen = deck.mode;
+    let response = ui
+        .add_enabled_ui(!deck.taking, |ui| {
+            widgets::select(
+                ui,
+                "deck-mode",
+                "Blend mode",
+                &mut chosen,
+                &options,
+                MODE_WIDTH,
+            )
+        })
+        .inner
+        .on_hover_text(mode_hint(deck.mode))
+        .on_disabled_hover_text("Taking");
+    if response.changed() && chosen != deck.mode {
+        actions.push(Action::DeckMode(chosen));
+    }
+}
+
+/// What the mode does to the picture.
+const fn mode_hint(mode: DeckMode) -> &'static str {
+    match mode {
+        DeckMode::Mix => "Mix: from the live scene to the staged one",
+        DeckMode::Screen => "Screen: the staged scene lightens the live one",
+        DeckMode::Add => "Add: the staged scene's light on top of the live one's",
+        DeckMode::Multiply => "Multiply: the staged scene darkens and tints the live one",
+        DeckMode::Mask => "Mask: the live scene shows where the staged one is bright",
+    }
 }
 
 /// The staged scene's own output, at the strip's height.
@@ -121,12 +178,15 @@ fn picture(ui: &mut Ui, theme: &Palette, image: super::model::Preview) {
 
 /// What the strip says about the staged scene and the output.
 fn status_line(deck: &super::model::DeckPanel) -> &'static str {
-    if deck.mix >= 1.0 && deck.playlist {
-        "Held over the playlist, which keeps running. Move the fader back to return to it."
-    } else if deck.mix >= 1.0 {
-        "Taken."
-    } else if deck.taking {
+    let layered = deck.mode != DeckMode::Mix;
+    if deck.taking {
         "Taking..."
+    } else if deck.held {
+        "Held over the playlist, which keeps running. Move the fader back to return to it."
+    } else if deck.mix >= 1.0 && layered {
+        "Laid over the live scene. Take leaves the staged scene alone on the output."
+    } else if deck.mix >= 1.0 {
+        "All of it is on the output. Take makes it the live scene."
     } else if deck.mix > 0.0 {
         "Part of it is on the output."
     } else if deck.can_mix {
@@ -136,19 +196,25 @@ fn status_line(deck: &super::model::DeckPanel) -> &'static str {
     }
 }
 
-/// The fader and the verbs beside it.
+/// The fader and the verbs beside it, after the mode picker when `picker`.
 fn fader_row(
     ui: &mut Ui,
     model: &mut Model<'_>,
     theme: &Palette,
     actions: &mut Vec<Action>,
     index: usize,
+    picker: bool,
 ) {
     let deck = model.deck;
+    let room = ui.available_width() - if picker { MODE_WIDTH + SPACE_MD } else { 0.0 };
     // The end labels go first when the strip is narrow.
-    let labelled = ui.available_width() >= 460.0;
-    let worded = ui.available_width() >= WITH_WORDS;
+    let labelled = room >= 460.0;
+    let worded = room >= WITH_WORDS;
     ui.horizontal(|ui| {
+        if picker {
+            mode_picker(ui, &deck, actions);
+            ui.add_space(SPACE_XS);
+        }
         if labelled {
             ui.label(
                 egui::RichText::new(LIVE_END)
@@ -171,7 +237,11 @@ fn fader_row(
                 deck.can_mix && !deck.taking,
                 egui::Slider::new(&mut value, 0.0..=1.0).show_value(false),
             )
-            .on_hover_text("Mix the staged scene into the output. Full is a take.")
+            .on_hover_text(if deck.mode == DeckMode::Mix {
+                "Mix the staged scene into the output. Full is a take."
+            } else {
+                "How much of the staged scene is laid over the live one"
+            })
             .on_disabled_hover_text(if deck.taking { "Taking" } else { deck.reason });
         widgets::describe_slider(
             &response,
