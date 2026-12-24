@@ -11423,6 +11423,11 @@ impl Running {
             log::warn!("there is no palette called \"{missing}\": the output is drawn without one");
         }
         let values = session.meta_values();
+        // Colours being changed in the picker are seen on the output (D1347).
+        let values = match self.palettes.tried() {
+            Some(ramp) => values.with_palette(Some(ramp)),
+            None => values,
+        };
         let mut drawn = self.crossing.step(change, values.drawn_palette());
         if let Some((staged, share)) = staged {
             let ramp = staged.ramp_after(&session.palette);

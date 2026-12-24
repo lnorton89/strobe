@@ -34,7 +34,7 @@
 use crate::worker::Worker;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use strobe_scene::palette::{self, Choice, Library, Palette, Rgb8};
+use strobe_scene::palette::{self, Choice, Library, Palette, Ramp, Rgb8};
 
 /// The file in the settings folder.
 pub const FILE: &str = "palettes.toml";
@@ -52,13 +52,17 @@ const LOOK_AT: u32 = 256;
 /// The file extensions the picker offers and a drop is taken for.
 pub const PICTURES: [&str; 3] = ["png", "jpg", "jpeg"];
 
-/// Colours taken from a picture, waiting for a name.
+/// Colours taken from a picture, or a palette being changed, waiting to be
+/// saved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
     /// The name to save them under, as typed; starts as the picture's.
     pub name: String,
     /// The colours, darkest first.
     pub colours: Vec<Rgb8>,
+    /// Being changed by hand: the output is drawn in these colours while
+    /// they are on screen (D1347).
+    pub tried: bool,
 }
 
 /// What the picker asked for.
@@ -68,6 +72,8 @@ pub enum Act {
     Choose(Option<String>),
     /// The palette after the one in force, and none after the last.
     Next,
+    /// Change the colours of the palette called this, as a draft.
+    Edit(String),
     /// Save the draft under its name and use it.
     SaveDraft,
     /// Delete the operator's palette called this.
@@ -283,7 +289,11 @@ impl Palettes {
                 self.reading = false;
                 match colours {
                     Ok(colours) => {
-                        self.draft = Some(Draft { name, colours });
+                        self.draft = Some(Draft {
+                            name,
+                            colours,
+                            tried: false,
+                        });
                         None
                     }
                     Err(why) => Some(format!("No palette from that picture: {why}.")),
@@ -292,6 +302,15 @@ impl Palettes {
             Done::Written(Ok(())) => None,
             Done::Written(Err(why)) => Some(format!("The palettes were not saved: {why}.")),
         }
+    }
+
+    /// The colours being changed by hand, to draw the output in while the
+    /// editor is on screen.
+    pub fn tried(&self) -> Option<Ramp> {
+        let draft = self.draft.as_ref()?;
+        (draft.tried && self.on_screen)
+            .then(|| Ramp::new(&draft.colours))
+            .flatten()
     }
 
     /// Does what the picker asked, for the session whose palette is
@@ -310,6 +329,22 @@ impl Palettes {
                 let next = self.library.after(chosen.name()).map(Palette::name);
                 log::info!("palette: {}", next.unwrap_or(palette::NONE));
                 chosen.set(next);
+                None
+            }
+            Act::Edit(name) => {
+                let palette = self.library.find(&name)?;
+                let colours = palette.colours().to_vec();
+                // A built-in one stays as it is: its colours start a new one.
+                let name = if self.library.is_built_in(&name) {
+                    self.free_name(&name)
+                } else {
+                    palette.name().to_string()
+                };
+                self.draft = Some(Draft {
+                    name,
+                    colours,
+                    tried: true,
+                });
                 None
             }
             Act::SaveDraft => {
@@ -468,6 +503,7 @@ mod tests {
         palettes.draft = Some(Draft {
             name: "New".into(),
             colours: vec![[1, 2, 3]],
+            tried: false,
         });
         assert_eq!(palettes.act(Act::SaveDraft, None), None, "saved");
         assert_eq!(finish(&mut palettes), None, "written");
@@ -476,6 +512,44 @@ mod tests {
         let (now, problems) = parse(&std::fs::read_to_string(&file)?);
         assert_eq!(now.len(), 2, "Good and New");
         assert!(problems.is_empty(), "and it reads: {problems:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_edit_changes_ones_own_and_copies_a_built_in() -> Result<()> {
+        let mut palettes = Palettes::default();
+        let mut chosen = Choice::default();
+        chosen.set(Some("Ember"));
+        let act = |palettes: &mut Palettes, act: Act, chosen: &mut Choice| {
+            assert_eq!(palettes.act(act, Some(chosen)), None, "nothing went wrong");
+        };
+        act(&mut palettes, Act::Edit("Ember".into()), &mut chosen);
+        assert_eq!(palettes.tried(), None, "not while the editor is hidden");
+        palettes.on_screen = true;
+        let draft = palettes.draft.as_mut().ok_or_else(|| anyhow!("a draft"))?;
+        assert_eq!(draft.name, "Ember 2", "a built-in is not written over");
+        draft.colours = vec![[10, 20, 30]];
+        assert_eq!(
+            palettes.tried(),
+            Ramp::new(&[[10, 20, 30]]),
+            "the output shows the change before it is saved"
+        );
+        act(&mut palettes, Act::SaveDraft, &mut chosen);
+        assert_eq!(chosen.name(), Some("Ember 2"), "saved and used");
+        assert_eq!(palettes.tried(), None, "and the draft is gone");
+
+        act(&mut palettes, Act::Edit("Ember 2".into()), &mut chosen);
+        let draft = palettes.draft.as_mut().ok_or_else(|| anyhow!("a draft"))?;
+        assert_eq!(draft.name, "Ember 2", "one's own keeps its name");
+        draft.colours.push([200, 100, 0]);
+        act(&mut palettes, Act::SaveDraft, &mut chosen);
+        assert_eq!(palettes.library().own().len(), 1, "changed, not added");
+        chosen.resolve(palettes.library());
+        assert_eq!(
+            chosen.ramp(),
+            Ramp::new(&[[10, 20, 30], [200, 100, 0]]),
+            "the output follows the saved change"
+        );
         Ok(())
     }
 
@@ -523,6 +597,7 @@ mod tests {
             draft: Some(Draft {
                 name: "Ember".into(),
                 colours: vec![[0, 0, 0]],
+                tried: false,
             }),
             ..Palettes::default()
         };

@@ -1352,6 +1352,8 @@ mod kept_tests {
             // Until the show, whose resume file names it, or a preset keeps it.
             Action::Palette(Act::Choose(_) | Act::Next) => ThisRun("D1272"),
             Action::Palette(Act::SaveDraft | Act::Delete(_)) => OwnFile,
+            // It opens a draft, which SaveDraft keeps.
+            Action::Palette(Act::Edit(_)) => Once,
             Action::SetDesktopAccess(_) => ThisRun("D275"),
             Action::Preview(_)
             | Action::ClosePreview

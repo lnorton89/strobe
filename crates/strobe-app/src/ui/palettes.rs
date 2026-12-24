@@ -14,7 +14,7 @@
 //! Palette   Ember ▇▇▇▇▇  v     the one in force; a click opens the list
 //!   None        Ember  ▇▇▇▇▇
 //!   Deep water  Dusk   ▇▇▇▇▇
-//! [From a picture...]  [Delete]
+//! [From a picture...]  [Edit...]  [Delete]
 //! ```
 //!
 //! It is the first row of the output controls' Palette group, above the
@@ -24,14 +24,17 @@
 //! picture dropped on the window is taken for its colours instead of being
 //! put behind `syn_Media`.
 //!
+//! *Edit...* opens the chosen palette's colours as a draft, and the output is
+//! drawn in the draft while it is on screen (D1347).
+//!
 //! The picker only asks: [`Panel::asked`] goes back to the app, which owns
 //! the session, the file and the worker that reads pictures.
 
-use super::controls::Scale;
+use super::controls::{self, Scale};
 use super::model::Action;
 use super::theme::{self, SPACE_SM, SPACE_XS};
 use super::{form, icon as icons, widgets};
-use crate::colour_palettes::{Act, Palettes};
+use crate::colour_palettes::{Act, Draft, Palettes};
 use crate::icon::Icon;
 use crate::palette::Palette;
 use egui::{CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2};
@@ -297,6 +300,20 @@ fn footer(ui: &mut Ui, theme: &Palette, panel: &mut Panel<'_>) {
         {
             panel.asked = Some(Action::Browse(crate::picker::Purpose::PalettePicture));
         }
+        if let Some(name) = panel
+            .chosen
+            .filter(|name| panel.palettes.library().find(name).is_some())
+        {
+            let edit = widgets::button(ui, theme, None, "Edit...");
+            if super::help::hovered(
+                edit,
+                "Change its colours, seen on the output as you do. A built-in one is copied",
+            )
+            .clicked()
+            {
+                panel.asked = Some(Action::Palette(Act::Edit(name.to_string())));
+            }
+        }
         if let Some(name) = own {
             let armed = panel.palettes.deleting.as_deref() == Some(name.as_str());
             let label = if armed { "Click to delete" } else { "Delete" };
@@ -314,7 +331,8 @@ fn footer(ui: &mut Ui, theme: &Palette, panel: &mut Panel<'_>) {
     });
 }
 
-/// The colours just taken from a picture, their name, Save and Discard.
+/// The colours just taken from a picture or being changed, their name, Save
+/// and Discard.
 fn draft(ui: &mut Ui, theme: &Palette, panel: &mut Panel<'_>) {
     let Some(mut draft) = panel.palettes.draft.take() else {
         return;
@@ -334,6 +352,8 @@ fn draft(ui: &mut Ui, theme: &Palette, panel: &mut Panel<'_>) {
     let (rect, _) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), STRIP * 2.0), Sense::hover());
     strip(ui, theme, rect.shrink(1.0), &draft.colours);
+    ui.add_space(SPACE_XS);
+    colours(ui, theme, &mut draft);
     ui.add_space(SPACE_XS);
     let width = ui.available_width();
     form::field(
@@ -366,4 +386,49 @@ fn draft(ui: &mut Ui, theme: &Palette, panel: &mut Panel<'_>) {
     if !discard {
         panel.palettes.draft = Some(draft);
     }
+}
+
+/// A swatch for each of the draft's colours, which opens a colour picker,
+/// with a cross to take it out, and a plus while there is room for one more.
+/// A change by hand is tried on the output from then on.
+fn colours(ui: &mut Ui, theme: &Palette, draft: &mut Draft) {
+    const SWATCH: Vec2 = Vec2::new(32.0, 22.0);
+    let count = draft.colours.len();
+    let mut gone = None;
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        for (index, one) in draft.colours.iter_mut().enumerate() {
+            let before = one.map(|c| f32::from(c) / 255.0);
+            let mut rgb = before;
+            let response = controls::swatch(ui, theme, &mut rgb, SWATCH);
+            widgets::name_control(ui, response.id, format_args!("Colour {}", index + 1));
+            if rgb != before {
+                *one = rgb.map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8);
+                changed = true;
+            }
+            if count > 1
+                && widgets::icon_button(
+                    ui,
+                    theme,
+                    Icon::Close,
+                    &format!("Take out colour {}", index + 1),
+                )
+                .clicked()
+            {
+                gone = Some(index);
+            }
+        }
+        if count < palette::MAX_COLOURS
+            && widgets::icon_button(ui, theme, Icon::Plus, "Add a colour").clicked()
+        {
+            let last = draft.colours.last().copied().unwrap_or([255; 3]);
+            draft.colours.push(last);
+            changed = true;
+        }
+    });
+    if let Some(index) = gone {
+        draft.colours.remove(index);
+        changed = true;
+    }
+    draft.tried |= changed;
 }

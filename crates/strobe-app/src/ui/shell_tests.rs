@@ -979,11 +979,13 @@ fn sample_palettes(open: bool) -> crate::colour_palettes::Palettes {
         palettes.draft = Some(Draft {
             name: "Back room".to_string(),
             colours: vec![[24, 28, 40], [178, 74, 52], [240, 214, 160]],
+            tried: false,
         });
         palettes.act(Act::SaveDraft, None);
         palettes.draft = Some(Draft {
             name: "Poster wall".to_string(),
             colours: vec![[12, 40, 60], [40, 150, 130], [250, 200, 90]],
+            tried: false,
         });
         palettes.open = true;
     }
@@ -7933,6 +7935,31 @@ impl Drive {
         self.then(tap(key));
     }
 
+    /// Where the widget a screen reader calls `name` is: an icon's or a
+    /// swatch's, which paints no words.
+    fn named(&self, name: &str) -> Result<Option<egui::Pos2>> {
+        let drawn = self.drawn()?;
+        let tree = drawn.tree.as_ref();
+        let found = tree.and_then(|tree| {
+            let mut nodes = tree.nodes.iter().map(|(_, node)| node);
+            nodes.find(|node| node.label() == Some(name))
+        });
+        Ok(found.and_then(|node| node.bounds()).map(|at| {
+            egui::pos2(
+                f64::midpoint(at.x0, at.x1) as f32,
+                f64::midpoint(at.y0, at.y1) as f32,
+            )
+        }))
+    }
+
+    fn click_named(&mut self, name: &str) -> Result<()> {
+        let at = self
+            .named(name)?
+            .ok_or_else(|| anyhow::anyhow!("nothing is called {name:?}"))?;
+        self.then(click_at(at));
+        Ok(())
+    }
+
     fn has(&self, line: &str) -> Result<bool> {
         Ok(texts(&self.drawn()?)
             .iter()
@@ -8075,6 +8102,25 @@ fn the_palette_picker_opens_chooses_saves_and_resets() -> Result<()> {
     assert!(!window.has("Delete")?, "a built-in one has no Delete");
     window.click("Save and use")?;
     assert_eq!(asked(&window)?, [Act::SaveDraft], "the draft is saved");
+
+    // The chosen palette can be changed, and the draft's colours are there to
+    // change, take out and add to (D1347).
+    let mut window = tall();
+    window.scenario.palettes_open = true;
+    for name in ["Colour 1", "Colour 3", "Take out colour 3", "Add a colour"] {
+        assert!(window.named(name)?.is_some(), "the draft has {name:?}");
+    }
+    assert!(window.named("Colour 4")?.is_none(), "three colours");
+    window.click_named("Add a colour")?;
+    assert!(window.named("Colour 4")?.is_some(), "one more");
+    window.click_named("Take out colour 1")?;
+    assert!(window.named("Colour 4")?.is_none(), "and one less");
+    window.click("Edit...")?;
+    assert_eq!(
+        asked(&window)?,
+        [Act::Edit("Ember".into())],
+        "the one in force"
+    );
 
     let mut window = tall();
     window.scenario.palettes_open = true;
