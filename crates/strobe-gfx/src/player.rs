@@ -269,6 +269,11 @@ pub struct ScenePlayer {
     /// The size the final pass is pinned to, decided once from the scene's
     /// passes and shader ([`strobe_scene::pin`], D280).
     pinned: Option<[i32; 2]>,
+    /// The scene's own full-frame size when the render scale may shrink it,
+    /// decided with `pinned` ([`strobe_scene::pin::scalable_frame`], D1240).
+    frame: Option<[i32; 2]>,
+    /// The fraction of `frame` it is drawn at, 0 to 1; 1 without a frame.
+    frame_scale: f32,
     vao: VertexArray,
     black: Texture,
     spectrum: Texture,
@@ -595,6 +600,7 @@ impl ScenePlayer {
             def,
             requested,
             pinned,
+            frame: strobe_scene::pin::scalable_frame(scene),
             render_size,
             options,
             extras: extras.to_vec(),
@@ -824,6 +830,8 @@ impl ScenePlayer {
             render_size,
             requested,
             pinned,
+            frame: pending.frame,
+            frame_scale: 1.0,
             vao,
             black,
             spectrum,
@@ -1303,9 +1311,58 @@ impl ScenePlayer {
     }
 
     /// The size the scene pins its final pass to, if it does (D280). The
-    /// render scale then changes nothing this scene draws.
+    /// render scale then changes what this scene draws only through
+    /// [`Self::resize_at`], and nothing at all when [`Self::ignores_scale`].
     pub fn pinned_size(&self) -> Option<[i32; 2]> {
         self.pinned
+    }
+
+    /// The size this scene draws at whatever the render scale, when that is
+    /// so: its final pass is pinned (D280) and its frame counts on its own
+    /// pixels (D1240).
+    pub fn ignores_scale(&self) -> Option<[i32; 2]> {
+        self.pinned.filter(|_| self.frame.is_none())
+    }
+
+    /// Whether the player is already sized for `render_size` with the
+    /// scene's own frame at `scale`: what [`Self::resize_at`] would find
+    /// nothing to do for.
+    pub fn is_sized(&self, render_size: [i32; 2], scale: f32) -> bool {
+        self.requested == render_size && self.frame_scale == self.usable_scale(scale)
+    }
+
+    /// `scale` as this scene can use it: never above its own frame's size,
+    /// and always 1 for a scene without a frame that scales.
+    fn usable_scale(&self, scale: f32) -> f32 {
+        if self.frame.is_some() && scale.is_finite() {
+            scale.clamp(MIN_FRAME_SCALE, 1.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// The final pass's size for a `requested` render size, with the scene's
+    /// frame at the scale in force.
+    fn final_size(&self, requested: [i32; 2]) -> [i32; 2] {
+        final_size(self.pinned.map(|size| self.in_frame(size)), requested)
+    }
+
+    /// An absolute size at the scale in force: the scene's frame follows it
+    /// (D1240), every other absolute size is what it says (D194).
+    fn in_frame(&self, size: [i32; 2]) -> [i32; 2] {
+        if self.frame == Some(size) {
+            size.map(|edge| ((edge as f32 * self.frame_scale).round() as i32).max(1))
+        } else {
+            size
+        }
+    }
+
+    /// `pass`'s size at `render_size` with the scale in force.
+    fn pass_size(&self, pass: &PassDef, render_size: [i32; 2], extra: f32) -> [i32; 2] {
+        match pass.fixed {
+            Some(size) => self.in_frame(size),
+            None => pass_size(pass, render_size, texture_limit(&self.caps), extra),
+        }
     }
 
     /// Changes the render resolution. Pass contents restart from black,
@@ -1318,15 +1375,38 @@ impl ScenePlayer {
     /// size whatever it is asked, so for it this only records the request.
     /// On failure the player is unchanged.
     pub fn resize(&mut self, render_size: [i32; 2]) -> Result<(), PlayerError> {
+        self.resize_at(render_size, self.frame_scale)
+    }
+
+    /// [`Self::resize`] with the scene's own frame at `scale` (D1240): a
+    /// root-sized literal pass, and a final pass pinned to it, are drawn at
+    /// that fraction of their size, so the render scale lightens a scene that
+    /// names its pixels. `render_size` already has the scale in it, for
+    /// everything that follows the output. A scene without such a frame, or
+    /// that counts on its size, ignores `scale`.
+    pub fn resize_at(&mut self, render_size: [i32; 2], scale: f32) -> Result<(), PlayerError> {
+        let before = self.frame_scale;
+        self.frame_scale = self.usable_scale(scale);
+        let resized = self.resize_in_frame(render_size, before);
+        if resized.is_err() {
+            self.frame_scale = before;
+        }
+        resized
+    }
+
+    /// The work of [`Self::resize_at`]: the new scale is in force, `before`
+    /// is the one the targets were made at.
+    fn resize_in_frame(&mut self, render_size: [i32; 2], before: f32) -> Result<(), PlayerError> {
         if self.starved.is_some() {
             return self.reallocate(render_size);
         }
         let requested = [render_size[0].max(1), render_size[1].max(1)];
-        if requested == self.requested {
+        let rescaled = before != self.frame_scale;
+        if requested == self.requested && !rescaled {
             return Ok(());
         }
-        let render_size = final_size(self.pinned, requested);
-        if render_size == self.render_size {
+        let render_size = self.final_size(requested);
+        if render_size == self.render_size && !rescaled {
             self.requested = requested;
             return Ok(());
         }
@@ -1355,7 +1435,7 @@ impl ScenePlayer {
     /// targets are freed before the new are made (C-16); on failure the
     /// player is as it was, restarted from black.
     pub fn restart(&mut self) -> Result<(), PlayerError> {
-        self.rebuild_targets(self.render_size)
+        self.rebuild_targets(self.render_size, self.frame_scale)
     }
 
     /// Replaces every pass target and the readback with fresh ones at
@@ -1366,8 +1446,9 @@ impl ScenePlayer {
     /// have left it), so the player stays usable; the error says the new
     /// size failed. When even that fails the passes keep their programs and
     /// no targets, so they draw nothing until a later rebuild or resize, of
-    /// any size, finds the memory again.
-    fn rebuild_targets(&mut self, size: [i32; 2]) -> Result<(), PlayerError> {
+    /// any size, finds the memory again. `old_scale` is the frame scale the
+    /// old size was made at (D1240), the new one being in force already.
+    fn rebuild_targets(&mut self, size: [i32; 2], old_scale: f32) -> Result<(), PlayerError> {
         let old_size = self.render_size;
         let had_readback = self.starved.unwrap_or(self.readback.is_some());
         let programs: Vec<_> = self.passes.iter().map(|p| Rc::clone(&p.program)).collect();
@@ -1386,6 +1467,7 @@ impl ScenePlayer {
                 Ok(())
             }
             Err(error) => {
+                self.frame_scale = old_scale;
                 match self.build_targets(&programs, old_size, had_readback) {
                     Ok((finals, passes, readback)) => {
                         self.finals = finals;
@@ -1447,9 +1529,17 @@ impl ScenePlayer {
     /// then allocate them all again. On failure the player is as it was, restarted
     /// from black (see `rebuild_targets`).
     pub fn reallocate(&mut self, render_size: [i32; 2]) -> Result<(), PlayerError> {
+        self.reallocate_at(render_size, self.frame_scale)
+    }
+
+    /// [`Self::reallocate`] with the scene's own frame at `scale`, as
+    /// [`Self::resize_at`] takes it.
+    pub fn reallocate_at(&mut self, render_size: [i32; 2], scale: f32) -> Result<(), PlayerError> {
         let requested = [render_size[0].max(1), render_size[1].max(1)];
-        let size = final_size(self.pinned, requested);
-        self.rebuild_targets(size)?;
+        let before = self.frame_scale;
+        self.frame_scale = self.usable_scale(scale);
+        let size = self.final_size(requested);
+        self.rebuild_targets(size, before)?;
         self.requested = requested;
         self.render_size = size;
         Ok(())
@@ -1492,8 +1582,7 @@ impl ScenePlayer {
     /// per resize.
     fn passes_to_restart(&self, render_size: [i32; 2]) -> Vec<bool> {
         let last = self.def.final_pass();
-        let max_edge = texture_limit(&self.caps);
-        let extra = oversize_share(&self.def, render_size, max_edge);
+        let extra = oversize_share(&self.def, render_size, texture_limit(&self.caps));
         let mut restart: Vec<bool> = self
             .def
             .passes
@@ -1501,7 +1590,7 @@ impl ScenePlayer {
             .zip(&self.passes)
             .enumerate()
             .map(|(index, (pass, state))| {
-                index == last || pass_size(pass, render_size, max_edge, extra) != state.size
+                index == last || self.pass_size(pass, render_size, extra) != state.size
             })
             .collect();
         loop {
@@ -1585,13 +1674,35 @@ impl ScenePlayer {
     /// compiled; only textures are allocated. On failure the player is
     /// unchanged.
     pub fn resize_keeping(&mut self, render_size: [i32; 2]) -> Result<(), PlayerError> {
+        self.resize_keeping_at(render_size, self.frame_scale)
+    }
+
+    /// [`Self::resize_keeping`] with the scene's own frame at `scale`, as
+    /// [`Self::resize_at`] takes it.
+    pub fn resize_keeping_at(
+        &mut self,
+        render_size: [i32; 2],
+        scale: f32,
+    ) -> Result<(), PlayerError> {
+        let before = self.frame_scale;
+        self.frame_scale = self.usable_scale(scale);
+        let resized = self.keep_in_frame(render_size, before);
+        if resized.is_err() {
+            self.frame_scale = before;
+        }
+        resized
+    }
+
+    /// The work of [`Self::resize_keeping_at`]: the new scale is in force,
+    /// `before` is the one the targets were made at.
+    fn keep_in_frame(&mut self, render_size: [i32; 2], before: f32) -> Result<(), PlayerError> {
         if self.starved.is_some() {
             // There is nothing drawn to keep.
             return self.reallocate(render_size);
         }
         let requested = [render_size[0].max(1), render_size[1].max(1)];
-        let render_size = final_size(self.pinned, requested);
-        if render_size == self.render_size {
+        let render_size = self.final_size(requested);
+        if render_size == self.render_size && before == self.frame_scale {
             // A pinned scene (D280) draws the same whatever it is asked.
             self.requested = requested;
             return Ok(());
@@ -1809,8 +1920,7 @@ impl ScenePlayer {
         let size = if matches!(making, Making::Step { probe: true }) {
             [1, 1]
         } else {
-            let max_edge = texture_limit(&self.caps);
-            let extra = oversize_share(&self.def, render_size, max_edge);
+            let extra = oversize_share(&self.def, render_size, texture_limit(&self.caps));
             if extra < 1.0 && index == 0 {
                 log::warn!(
                     "{}: passes larger than the picture would take more than {} MiB of video \
@@ -1821,7 +1931,7 @@ impl ScenePlayer {
                     render_size[1]
                 );
             }
-            pass_size(pass, render_size, max_edge, extra)
+            self.pass_size(pass, render_size, extra)
         };
         // A pass the resize leaves at the same size keeps its texture,
         // framebuffer and contents (D287): a one-texel clock pass or a
@@ -2380,6 +2490,10 @@ fn oversize_share(def: &SceneDef, render_size: [i32; 2], max_edge: i32) -> f32 {
     low
 }
 
+/// The least fraction of its own size a scene's frame is drawn at (D1240):
+/// low enough for any host's render scale, and never no pixels.
+const MIN_FRAME_SCALE: f32 = 0.05;
+
 /// The most passes a scene may have: each is a program of its own.
 const MAX_PASSES: usize = 64;
 
@@ -2493,6 +2607,7 @@ pub struct PendingPlayer {
     def: SceneDef,
     requested: [i32; 2],
     pinned: Option<[i32; 2]>,
+    frame: Option<[i32; 2]>,
     render_size: [i32; 2],
     options: Options,
     extras: Vec<(String, ExtraType)>,

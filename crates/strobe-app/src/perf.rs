@@ -29,9 +29,11 @@
 //!   about the old one's, and its first frames pay for compiling and
 //!   allocating.
 //! - **Every change is logged**, with the GPU time that caused it.
-//! - **A scene that pins its final pass is left at the ceiling (D280).**
-//!   Its passes are absolute pixels, so the render scale changes nothing it
-//!   draws; lowering it would cut nothing and cost sharpness elsewhere.
+//! - **A scene that draws the same at every scale is left at the ceiling
+//!   (D280).** It pins its final pass to a frame that counts on its own
+//!   pixels, so lowering the scale would cut nothing. A frame that does not
+//!   count on them shrinks with the scale (D1240) and is governed like any
+//!   other scene.
 //!   The load says so once, and the controller does not run for it.
 //! - **A drop that cuts nothing is undone (D280).** When a scene's cost is
 //!   not its resolution for some other reason, the controller notices that

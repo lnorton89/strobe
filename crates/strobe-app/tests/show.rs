@@ -153,6 +153,7 @@ impl<'a> Rig<'a> {
             compositor: &mut self.compositor,
             audio: &mut self.audio,
             full_size: SIZE,
+            scale: 1.0,
             start_time: 0.0,
             mouse: Mouse::default(),
             date: [2026.0, 9.0, self.day, self.seconds_of_day],
@@ -1619,7 +1620,7 @@ fn a_scale_change_during_a_warm_up_keeps_what_the_warm_up_drew() -> Result<()> {
             rig.frame(&mut show);
         }
         assert_eq!(show.warming_cue(), Some(1), "{api:?}: the counter warms");
-        show.resize(SCALED, &mut rig.compositor);
+        show.resize(SCALED, 1.0, &mut rig.compositor);
         let mut first_live = None;
         for _ in 0..90 {
             rig.frame(&mut show);
@@ -1684,7 +1685,7 @@ fn a_scale_change_during_a_crossfade_keeps_the_outgoing_picture() -> Result<()> 
             return Err(anyhow!("{api:?}: the crossfade never started"));
         }
         let before = rig.centre_of_output(&show)?[0];
-        show.resize(SCALED, &mut rig.compositor);
+        show.resize(SCALED, 1.0, &mut rig.compositor);
         rig.frame(&mut show);
         let after = rig.centre_of_output(&show)?[0];
         // One frame on, the outgoing weight has dropped by 1/120. A wiped

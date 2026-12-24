@@ -707,8 +707,9 @@ which backend proved a claim.
   that size, and a shader that reads it with `texelFetch` draws its final
   pass at that size (2 of Synesthesia's 90: `neon_city`, which now shows the
   whole city at every scale, and `entombed_silicon_dreams`). The nine that
-  sample such a pass by uv keep the render-scale lever. Adaptive resolution
-  leaves a pinned scene at the ceiling, and for every scene undoes a drop
+  sample such a pass by uv keep the render-scale lever. Since D1240 the frame
+  itself shrinks with the render scale, so adaptive resolution governs these
+  scenes too, unless they count on its pixels. For every scene it undoes a drop
   that cut under 15% of GPU time per halving; two such verdicts in a row
   lock lowering for 30 s (doubling on each re-lock) or until the next scene.
   Open: the RX 580 re-run (AMD.md).
