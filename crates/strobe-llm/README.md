@@ -54,5 +54,7 @@ IDs given here; a gap with no ID is by design, with its decision named.
 - **No real API has answered these clients.** The three first providers are
   backlog I-07; the OpenRouter, Ollama and custom presets and the model lists
   are backlog I-17.
-- A cancelled request whose answer had not started is left on its own thread
-  until it times out (at most the five-minute idle limit), by design (D1285).
+- A cancel returns at once, but the connection closes only at the server's next
+  byte, or at ureq's own timeout (five minutes for an answer that has not
+  started, twenty for one that has), so a server that has gone quiet may go on
+  generating until then, by design (D1285).
