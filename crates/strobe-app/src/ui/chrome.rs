@@ -248,8 +248,10 @@ impl Readouts {
 /// is hearing anything.
 fn audio_text(model: &Model<'_>) -> String {
     let audio = &model.audio;
-    if audio.live && audio.playing {
+    if audio.live && audio.playing && audio.bpm > 0.0 {
         format!("Audio live  {:.0} BPM", audio.bpm)
+    } else if audio.live && audio.playing {
+        "Audio live".to_string()
     } else if audio.live {
         "Listening, no music".to_string()
     } else if audio.can_capture {

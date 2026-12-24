@@ -412,8 +412,8 @@ device as loopback) through `cpal` into a lock-free queue. `strobe-audio` runs a
 their levels, hits and presence, a tempo estimate between 50 and 220 BPM, beat and
 bar timing, breakdown and drop events, and the `syn_Spectrum` and `syn_LevelTrail`
 textures. It does no I/O and has no clock, so tests feed it synthetic signals. With
-no device it serves silence and retries every two seconds, or falls back to a
-built-in 120 BPM pattern, and the title bar says so.
+no device it serves silence and retries every two seconds, and the title bar says
+so.
 
 **One thread owns the GPU.** Audio, MIDI, OSC, OSC feedback, the import listener,
 the remote and its discovery, webcams, file dialogs, file saving and the crash

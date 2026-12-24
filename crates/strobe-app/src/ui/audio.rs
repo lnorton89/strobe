@@ -279,7 +279,11 @@ pub fn show(
                 }
             },
         );
-        let tempo = format!("{:.1} BPM", audio.bpm);
+        let tempo = if audio.bpm > 0.0 {
+            format!("{:.1} BPM", audio.bpm)
+        } else {
+            "No tempo yet".to_string()
+        };
         group.row(
             Row::new(TEMPO)
                 .status(Icon::Audio, &tempo, theme.text_muted)

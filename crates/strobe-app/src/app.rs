@@ -10153,7 +10153,7 @@ impl Running {
             show_transport(show, playing, 0.0, self.blackout).cue
         });
         let cue = cue.flatten();
-        let bpm = self.audio.bpm();
+        let bpm = self.audio.known_bpm();
         self.lan.publish_live(strobe_remote::show::LiveState {
             cue: cue.and_then(|c| u32::try_from(c.index).ok()),
             scene: self.playing.and_then(|i| u32::try_from(i).ok()),

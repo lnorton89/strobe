@@ -1080,6 +1080,19 @@ impl AudioInput {
             .unwrap_or_default()
     }
 
+    /// The tempo to show a person: 0 until music, a tap or a clock has given
+    /// one, since the 120 BPM the analyser starts at is nobody's (D1227).
+    pub fn known_bpm(&self) -> f32 {
+        let bpm = self.bpm();
+        let started_at = (bpm - strobe_audio::BPM_DEFAULT).abs() < f32::EPSILON;
+        let unsure = self.frame.scalar("syn_BPMConfidence").unwrap_or(0.0) <= 0.0;
+        if self.source != Source::Synthetic && started_at && unsure {
+            0.0
+        } else {
+            bpm
+        }
+    }
+
     // ------------------------------------------------------------ settings
 
     /// Switches the capture device. The analyser reopens on its next pass.
@@ -1220,7 +1233,7 @@ impl AudioInput {
 
     /// What the audio panel shows and edits this frame.
     pub fn panel(&mut self) -> AudioPanel<'_> {
-        let bpm = self.bpm();
+        let bpm = self.known_bpm();
         AudioPanel {
             source: &self.label,
             live: self.source == Source::Live,
@@ -1391,6 +1404,7 @@ mod tests {
             let now = clocks(&input);
             assert_eq!(clocks_at.get_or_insert_with(|| now.clone()), &now, "clocks");
         }
+        assert_eq!(input.known_bpm(), 0.0, "and no tempo is shown for it");
         Ok(())
     }
 

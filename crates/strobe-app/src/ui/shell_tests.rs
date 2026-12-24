@@ -3066,7 +3066,7 @@ fn every_row_settings_search_finds_is_drawn_on_its_page() -> Result<()> {
             panes: &[Pane::Settings],
             ..BASE
         };
-        let drawn = draw(scenario, (1600.0, 3600.0), 4)?;
+        let drawn = draw(scenario, (1600.0, 4200.0), 4)?;
         let lines: Vec<String> = texts(&drawn)
             .into_iter()
             .map(|(_, line, _)| line.trim().to_string())
