@@ -1073,7 +1073,7 @@ pub struct EditorPanel<'a> {
 
 impl EditorPanel<'_> {
     /// Every pin's text and place, oldest first, for whatever sends them
-    /// to a model (D1284). Places the pins first, so an edit made this
+    /// to a model (D1328). Places the pins first, so an edit made this
     /// frame is taken in.
     pub fn excerpts(&mut self) -> Vec<crate::editor::pins::Excerpt> {
         let Some(doc) = self.doc.as_deref_mut() else {

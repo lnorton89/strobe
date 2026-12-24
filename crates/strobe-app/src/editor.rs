@@ -53,7 +53,7 @@
 //!
 //! ## Pinned ranges
 //!
-//! A document carries the ranges the operator pinned ([`pins`], D1284).
+//! A document carries the ranges the operator pinned ([`pins`], D1328).
 //! [`Doc::sync_pins`] keeps them on their text; the Editor calls it each
 //! frame, which costs a comparison when nothing changed.
 
@@ -142,7 +142,7 @@ pub struct Doc {
     /// Why the last Save and reload was refused: `scene.json` did not
     /// parse (D263). Cleared when that file is edited or reverted.
     pub invalid: Option<Invalid>,
-    /// The pinned ranges (D1284).
+    /// The pinned ranges (D1328).
     pub pins: Pins,
 }
 

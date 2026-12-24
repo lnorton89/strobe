@@ -80,7 +80,7 @@ which backend proved a claim.
   microseconds a frame on the RX 580 desktop and none costs nothing. Verified there with
   synthetic audio through the real window, and in both GL dialects on Mesa.
   Left: a listen with real music, the remotes, a reaction per cue (U-35).
-- **Pinned code in the Editor (D1284, D1285, U-37).** Several parts of a
+- **Pinned code in the Editor (D1328, D1329, U-37).** Several parts of a
   scene's code can be pinned, by button or Ctrl+Shift+P, and the code has line
   numbers. This is what the planned assistant will refer to. Verified headless
   on Mesa only; not yet tried on Windows.

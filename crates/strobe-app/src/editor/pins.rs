@@ -7,7 +7,7 @@
 // Dependencies: std only
 // ============================================================================
 
-//! Pinned ranges (D1284).
+//! Pinned ranges (D1328).
 //!
 //! egui's text field holds one selection, and drops it when the text is
 //! clicked elsewhere. A [`Pins`] list is our own: any number of byte ranges

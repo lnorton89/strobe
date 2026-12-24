@@ -20,13 +20,13 @@
 //! reloads, Ctrl+Shift+P pins the selection. Every other shortcut is off
 //! while typing (the focus rule in [`crate::commands`]).
 //!
-//! Pinned ranges (D1284) are tinted behind the code and listed as chips
+//! Pinned ranges (D1328) are tinted behind the code and listed as chips
 //! above the tabs, each of which jumps to its pin or removes it. The text
 //! field's selection is remembered in [`EditorUi`] while the field has
 //! focus, so it can still be pinned after a click elsewhere. Pinning
 //! changes no file, so a read-only scene's code can be pinned too. Line
 //! numbers stand in a gutter left of the code, which scrolls with it up
-//! and down but not sideways (D1285).
+//! and down but not sideways (D1329).
 //!
 //! An error's button goes to its line and, when the compiler gave one, its
 //! column. A Save and reload refused because `scene.json` does not parse
@@ -47,7 +47,7 @@
 //! the usual action was nor what state the files were in.
 
 use super::model::{Action, Model};
-use super::theme::{self, SPACE_SM, SPACE_XS};
+use super::theme::{self, SPACE_LG, SPACE_SM, SPACE_XS};
 use super::widgets::{self, Tone};
 use crate::editor::pins::{Pin, PinId};
 use crate::editor::{self, Location, Token, error_location, location_offset};
@@ -58,6 +58,7 @@ use egui::text::{CCursor, CCursorRange, CharIndex, LayoutJob, TextFormat};
 use egui::{Key, Modifiers, Ui};
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// What the Editor keeps between frames that is not a document.
 #[derive(Debug, Default)]
@@ -68,10 +69,25 @@ pub struct EditorUi {
     /// The last highlight, keyed by the text's hash, so typing re-colours
     /// once per change rather than once per frame.
     cache: Option<(u64, LayoutJob)>,
-    /// The last selection the code field had (D1284).
+    /// The last selection the code field had (D1328).
     selection: Option<Selection>,
-    /// The gutter's numbers, keyed like `cache` by what they are made of.
-    gutter: Option<(u64, LayoutJob)>,
+    /// The gutter's numbers as last laid out.
+    gutter: Option<Gutter>,
+}
+
+/// The line numbers, ready to paint.
+#[derive(Debug)]
+struct Gutter {
+    lines: usize,
+    font: egui::FontId,
+    colour: egui::Color32,
+    /// Rebuilt only when the three above change.
+    job: LayoutJob,
+    /// The code's galley when `galley` was laid out. egui hands the same
+    /// one back until it drops its layouts, as it does when it rebuilds the
+    /// font atlas, so a new one says `galley` may no longer draw (D800).
+    code: Arc<egui::Galley>,
+    galley: Arc<egui::Galley>,
 }
 
 /// A selection remembered after the field loses focus.
@@ -79,8 +95,12 @@ pub struct EditorUi {
 struct Selection {
     dir: PathBuf,
     file: String,
+    /// In chars, as the field counts.
+    chars: Range<usize>,
     /// In bytes.
     range: Range<usize>,
+    /// The length of the whole text then.
+    text_len: usize,
     /// What was selected, so that a text changed since is not pinned by
     /// position alone.
     text: String,
@@ -240,15 +260,9 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
             {
                 actions.push(Action::EditorSaveReload);
             }
-            ui.add_enabled_ui(can_pin, |ui| {
-                if widgets::button(ui, theme, None, PIN_LABEL)
-                    .on_hover_text("Keep the selected code to refer to (Ctrl+Shift+P)")
-                    .on_disabled_hover_text("Select some code first")
-                    .clicked()
-                {
-                    pin_now = true;
-                }
-            });
+            if pin_button(ui, theme, can_pin) {
+                pin_now = true;
+            }
             // The name and its chips get what the actions leave. A chip
             // with no room is left out (the more important status first),
             // and the name gives way to the chips it has room for.
@@ -369,7 +383,9 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
     // The gutter takes the pane's left edge, outside the scroll area, so it
     // does not scroll sideways. Its width follows the line count.
     let font = egui::TextStyle::Monospace.resolve(ui.style());
-    let lines = 1 + tab.text.bytes().filter(|byte| *byte == b'\n').count();
+    // The count the last frame laid out: an edit that adds a digit widens
+    // the gutter a frame later.
+    let lines = gutter_cache.as_ref().map_or(1, |gutter| gutter.lines);
     let digit = ui.fonts_mut(|fonts| fonts.glyph_width(&font, '0'));
     let digits = lines.checked_ilog10().map_or(1, |power| power + 1).max(2);
     #[expect(
@@ -427,7 +443,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
                 if output.response.has_focus()
                     && let Some(cursor) = output.cursor_range
                 {
-                    remember(selection, dir, tab, cursor);
+                    remember(selection, dir, tab, cursor, output.response.changed());
                 }
 
                 if let Some((line, column)) = goto {
@@ -445,22 +461,18 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
                     state.store(ui.ctx(), output.response.id);
                     output.response.request_focus();
                 }
-                output.galley_pos.y
+                (output.galley_pos.y, output.galley)
             })
     });
 
-    let top = drawn.inner.inner;
+    let (top, code_galley) = drawn.inner.inner;
     let view = drawn.inner.inner_rect;
-    let numbers = numbers(gutter_cache, lines, &font, theme::rgb(theme.text_faint));
-    let numbers = ui.fonts_mut(|fonts| fonts.layout_job(numbers));
+    let colour = theme::rgb(theme.text_faint);
+    let numbers = numbers(ui, gutter_cache, &code_galley, font, colour);
     // The numbers are right-aligned, so their job's origin is its right edge.
     ui.painter()
         .with_clip_rect(gutter.with_min_y(view.top()).with_max_y(view.bottom()))
-        .galley(
-            egui::pos2(gutter.right(), top),
-            numbers,
-            theme::rgb(theme.text_faint),
-        );
+        .galley(egui::pos2(gutter.right(), top), numbers, colour);
 }
 
 /// The Pin button's text.
@@ -484,22 +496,14 @@ fn pin_strip(
         .auto_shrink([false, true])
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                // Each cross sits against its own chip, apart from the next.
-                super::cache::spacing_x(ui, 0.0);
                 for pin in doc.pins.list() {
-                    ui.push_id(pin.id, |ui| {
-                        if widgets::button(ui, theme, None, &pin.label)
-                            .on_hover_text("Go to the pinned code")
-                            .clicked()
-                        {
-                            jump = Some(pin.id);
-                        }
-                        if widgets::icon_button(ui, theme, Icon::Close, &pin.remove_label).clicked()
-                        {
-                            remove = Some(pin.id);
-                        }
-                    });
-                    ui.add_space(SPACE_SM);
+                    let (go, cross) = pin_chip(ui, theme, pin);
+                    if go {
+                        jump = Some(pin.id);
+                    }
+                    if cross {
+                        remove = Some(pin.id);
+                    }
                 }
             });
         });
@@ -520,6 +524,104 @@ fn pin_strip(
     ui.add_space(SPACE_XS);
 }
 
+/// The header's Pin button, an outlined pill like Save beside it. Painted
+/// for the reason [`pin_chip`] is. Returns whether it was clicked.
+fn pin_button(ui: &mut Ui, theme: &Palette, enabled: bool) -> bool {
+    const HEIGHT: f32 = 32.0;
+    let colour = theme::rgb(if enabled {
+        theme.text
+    } else {
+        theme.text_faint
+    });
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let label = ui
+        .painter()
+        .layout_no_wrap(PIN_LABEL.to_owned(), font, colour);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let size = egui::vec2(label.size().x + SPACE_LG * 1.2, HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    let radius = egui::CornerRadius::same(16);
+    let painter = ui.painter();
+    if enabled && response.hovered() {
+        painter.rect_filled(rect, radius, theme::rgb(theme.hover));
+    }
+    painter.rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(1.0, theme::rgb(theme.border_strong)),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(rect.center() - label.size() / 2.0, label, colour);
+    widgets::describe(&response, egui::Role::Button, enabled, PIN_LABEL, None);
+    widgets::focus_ring(ui, &response, radius);
+    let tip = if enabled {
+        "Keep the selected code to refer to (Ctrl+Shift+P)"
+    } else {
+        "Select some code first"
+    };
+    super::help::tooltip(response, tip).clicked()
+}
+
+/// One pin's chip: its label, which goes to it, and a cross, which removes
+/// it. Returns which was clicked. Painted here rather than two library
+/// buttons, which made some thirty allocations a frame each pin (D800).
+fn pin_chip(ui: &mut Ui, theme: &Palette, pin: &Pin) -> (bool, bool) {
+    const HEIGHT: f32 = 28.0;
+    const CROSS: f32 = 28.0;
+    let text = theme::rgb(theme.text);
+    let label = ui
+        .painter()
+        .layout_no_wrap(pin.label.clone(), theme::description_font(), text);
+    let size = egui::vec2(label.size().x + SPACE_SM * 2.0 + CROSS, HEIGHT);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let split = rect.right() - CROSS;
+    let id = egui::Id::unique(("editor-pin", pin.id));
+    let go = ui.interact(rect.with_max_x(split), id.with("go"), egui::Sense::click());
+    let cross = ui.interact(
+        rect.with_min_x(split),
+        id.with("remove"),
+        egui::Sense::click(),
+    );
+    let radius = egui::CornerRadius::same(theme::RADIUS);
+    let painter = ui.painter();
+    painter.rect_filled(rect, radius, theme::rgb(theme.raised));
+    for part in [&go, &cross] {
+        if part.hovered() {
+            painter.rect_filled(part.rect, radius, theme::rgb(theme.hover));
+        }
+    }
+    painter.galley(
+        egui::pos2(
+            rect.left() + SPACE_SM,
+            rect.center().y - label.size().y / 2.0,
+        ),
+        label,
+        text,
+    );
+    super::icon::paint(
+        painter,
+        egui::Rect::from_center_size(cross.rect.center(), egui::Vec2::splat(14.0)),
+        Icon::Close,
+        theme::rgb(theme.text_muted),
+    );
+    widgets::accessible(ui, &go, egui::Role::Button, &pin.label, None, radius);
+    widgets::accessible(
+        ui,
+        &cross,
+        egui::Role::Button,
+        &pin.remove_label,
+        None,
+        radius,
+    );
+    let go = super::help::tooltip(go, "Go to the pinned code");
+    let cross = super::help::tooltip(cross, &pin.remove_label);
+    (go.clicked(), cross.clicked())
+}
+
 /// Keeps `cursor`'s selection in `tab`, or forgets the last one when the
 /// cursor selects nothing. Copies the text only when the selection changes.
 fn remember(
@@ -527,30 +629,38 @@ fn remember(
     dir: &std::path::Path,
     tab: &editor::Tab,
     cursor: CCursorRange,
+    edited: bool,
 ) {
     let [from, to] = cursor.sorted_cursors();
-    let byte = |chars: usize| {
-        tab.text
-            .char_indices()
-            .nth(chars)
-            .map_or(tab.text.len(), |(at, _)| at)
-    };
-    let range = byte(from.index.0)..byte(to.index.0);
-    let Some(text) = tab.text.get(range.clone()).filter(|text| !text.is_empty()) else {
+    let chars = from.index.0..to.index.0;
+    if chars.is_empty() {
         *selection = None;
         return;
-    };
-    let same = selection.as_ref().is_some_and(|held| {
-        held.range == range && held.file == tab.file && held.dir == dir && held.text == text
-    });
-    if !same {
-        *selection = Some(Selection {
-            dir: dir.to_path_buf(),
-            file: tab.file.clone(),
-            range,
-            text: text.to_owned(),
-        });
     }
+    // Finding the bytes of a char range walks the text, so only when the
+    // selection or the text is not what it was.
+    let same = selection.as_ref().is_some_and(|held| {
+        !edited
+            && held.chars == chars
+            && held.text_len == tab.text.len()
+            && held.file == tab.file
+            && held.dir == dir
+            && tab.text.get(held.range.clone()) == Some(held.text.as_str())
+    });
+    if same {
+        return;
+    }
+    let mut at = tab.text.char_indices().map(|(at, _)| at);
+    let start = at.nth(chars.start).unwrap_or(tab.text.len());
+    let end = at.nth(chars.len() - 1).unwrap_or(tab.text.len());
+    *selection = tab.text.get(start..end).map(|text| Selection {
+        dir: dir.to_path_buf(),
+        file: tab.file.clone(),
+        chars,
+        range: start..end,
+        text_len: tab.text.len(),
+        text: text.to_owned(),
+    });
 }
 
 /// How strongly a pinned range is tinted, of 255. The theme's warning colour
@@ -606,34 +716,51 @@ fn tint(
     }
 }
 
-/// The numbers 1 to `lines`, one a line, right-aligned; the last result
-/// again when the count, font and colour are the same.
+/// The numbers of `code`'s rows, one a line (code is not wrapped),
+/// right-aligned. The last galley again unless the line count, font or
+/// colour changed, or egui dropped its layouts.
 fn numbers(
-    cache: &mut Option<(u64, LayoutJob)>,
-    lines: usize,
-    font: &egui::FontId,
+    ui: &Ui,
+    cache: &mut Option<Gutter>,
+    code: &Arc<egui::Galley>,
+    font: egui::FontId,
     colour: egui::Color32,
-) -> LayoutJob {
+) -> Arc<egui::Galley> {
     use std::fmt::Write as _;
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (lines, font, colour).hash(&mut hasher);
-    let key = hasher.finish();
-    if let Some((cached, job)) = cache.as_ref()
-        && *cached == key
-    {
-        return job.clone();
-    }
-    let mut text = String::new();
-    for line in 1..=lines {
-        let end = if line == lines { "" } else { "\n" };
-        // Writing to a String cannot fail.
-        let _ = write!(text, "{line}{end}");
-    }
-    let mut job = LayoutJob::simple(text, font.clone(), colour, f32::INFINITY);
-    job.halign = egui::Align::RIGHT;
-    *cache = Some((key, job.clone()));
-    job
+    let lines = code.rows.len();
+    let held = cache.take();
+    let same_text = held
+        .as_ref()
+        .is_some_and(|g| g.lines == lines && g.font == font && g.colour == colour);
+    let job = match held {
+        Some(gutter) if same_text && Arc::ptr_eq(&gutter.code, code) => {
+            let galley = Arc::clone(&gutter.galley);
+            *cache = Some(gutter);
+            return galley;
+        }
+        Some(gutter) if same_text => gutter.job,
+        Some(_) | None => {
+            let mut text = String::new();
+            for line in 1..=lines {
+                let end = if line == lines { "" } else { "\n" };
+                // Writing to a String cannot fail.
+                let _ = write!(text, "{line}{end}");
+            }
+            let mut job = LayoutJob::simple(text, font.clone(), colour, f32::INFINITY);
+            job.halign = egui::Align::RIGHT;
+            job
+        }
+    };
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job.clone()));
+    *cache = Some(Gutter {
+        lines,
+        font,
+        colour,
+        job,
+        code: Arc::clone(code),
+        galley: Arc::clone(&galley),
+    });
+    galley
 }
 
 /// An error banner with a button to its place, when the place is a file

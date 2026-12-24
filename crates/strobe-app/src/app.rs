@@ -9031,7 +9031,7 @@ impl Running {
     fn reopen_editor(&mut self, dir: &std::path::Path, name: &str) {
         match editor::Doc::open(dir, name) {
             Ok(mut doc) => {
-                // The same scene's files again: the pins stay (D1284).
+                // The same scene's files again: the pins stay (D1328).
                 if let Some(old) = self.editor_doc.as_mut().filter(|old| old.dir == doc.dir) {
                     doc.keep_pins(old);
                 }

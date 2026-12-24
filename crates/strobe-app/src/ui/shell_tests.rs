@@ -164,7 +164,7 @@ struct Scenario {
     editor_invalid: bool,
     /// The Editor pane is open with nothing in it, while a scene plays.
     editor_empty: bool,
-    /// The Editor's scene has code pinned in two of its files (D1284).
+    /// The Editor's scene has code pinned in two of its files (D1328).
     pinned: bool,
     /// Tag fields are open: the Inspector's for the playing scene, the
     /// browser's for its selected scene (the third) and the Import pane's
@@ -2209,7 +2209,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 5] = [
             mapped: true,
             ..BASE
         },
-        1245,
+        1170,
     ),
 ];
 
