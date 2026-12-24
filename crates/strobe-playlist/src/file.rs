@@ -193,7 +193,7 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), PlaylistError> {
 
 /// Renames `temp` over `path`, trying again for a moment while Windows says
 /// that somebody has it open: a virus scanner, OneDrive or a backup reads a
-/// file just written, and lets it go a few milliseconds later (D1280).
+/// file just written, and lets it go a few milliseconds later (D1290).
 fn replace(temp: &Path, path: &Path) -> std::io::Result<()> {
     /// `ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION`, `ERROR_LOCK_VIOLATION`.
     const HELD: [i32; 3] = [5, 32, 33];

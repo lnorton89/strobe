@@ -6,7 +6,7 @@
 // Dependencies: strobe-playlist (Playlist, file); crate::editor (Doc)
 // ============================================================================
 
-//! Unsaved work at a shutdown (D1281).
+//! Unsaved work at a shutdown (D1291).
 //!
 //! A close of the window asks about unsaved work (D1204). The end of the
 //! Windows session gives five seconds and nobody to ask, so the work is kept

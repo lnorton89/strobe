@@ -1063,7 +1063,7 @@ impl UiState {
     /// Drops `path`, which did not load, from the recent playlists if it is
     /// gone: its folder is there and it is not. A drive that is not plugged
     /// in and a typo made in Notepad both pass, and the list is the way back
-    /// (D1283).
+    /// (D1293).
     pub fn forget_playlist(&mut self, path: &str) {
         let file = std::path::Path::new(path);
         let gone = matches!(file.try_exists(), Ok(false))

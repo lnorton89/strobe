@@ -633,7 +633,7 @@ pub fn open_in_system(path: &Path) -> io::Result<()> {
 /// Explorer reads its command line itself: an unquoted comma or equals sign
 /// ends the path there, and it opens Documents instead of
 /// `C:\Users\Smith,Jo\...`. The usual quoting only quotes for spaces, so the
-/// quotes are written here (D1280). A Windows path cannot hold a quote.
+/// quotes are written here (D1290). A Windows path cannot hold a quote.
 #[cfg(windows)]
 fn opener(path: &Path) -> std::process::Command {
     use std::os::windows::process::CommandExt as _;

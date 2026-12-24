@@ -197,7 +197,7 @@ fn message_box(text: &str, icon: Icon) -> std::io::Result<std::process::Child> {
 }
 
 /// The PowerShell that raises the box. Its console window is never made: it
-/// flashed over the show, and over a crash notice's box (D1280).
+/// flashed over the show, and over a crash notice's box (D1290).
 fn box_command(text: &str, icon: Icon) -> std::process::Command {
     let mut command = std::process::Command::new("powershell");
     command
@@ -233,7 +233,7 @@ mod tests {
             assert_eq!(
                 code.matches("process::no_console(").count(),
                 started,
-                "{file}: each goes through no_console, or it flashes over the show (D1280)"
+                "{file}: each goes through no_console, or it flashes over the show (D1290)"
             );
         }
     }

@@ -7,7 +7,7 @@
 //               (D1167), the priority of the calling thread,
 //               the error mode of a helper, the console control handler
 //               of a console-less release build, and the hidden window that
-//               hears the Windows session end (D1281).
+//               hears the Windows session end (D1291).
 //
 // Dependencies: crash-handler; windows-sys (Windows); crate::console,
 //               crate::display_power, crate::session_end
@@ -29,7 +29,7 @@
 //! `PowerSettingRegisterNotification`, `WTSQuerySessionInformationW` and
 //! `SendInput` find a display that is off and wake it (D1167,
 //! [`crate::display_power`]). `RegisterClassW` and the four calls after it
-//! make the window that hears a shutdown (D1281, [`crate::session_end`]).
+//! make the window that hears a shutdown (D1291, [`crate::session_end`]).
 //!
 //! This file follows the same leaf rules as `strobe-gfx/src/gl/`: one
 //! named, private-to-the-crate, **safe** function per unsafe operation;

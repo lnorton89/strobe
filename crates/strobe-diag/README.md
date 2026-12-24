@@ -49,7 +49,7 @@ and the `--diagnose` system report.
 | `paths` | `base_dir()`, `logs_dir()`, `crashes_dir()`, `sockets_dir()`. |
 | `accessibility` | `reduced_motion()`: whether the system asks for less motion (Windows' "Show animations" setting; `defaults` on macOS and `gsettings` on Linux, D986; D715). |
 | `power` | `AwakeRequest`: keeps the system and display awake while held (D556). |
-| `session_end` | `watch()` and `requested()`: a hidden window that hears a shutdown or a log-off and holds Windows for the seconds a clean exit takes (D1281). |
+| `session_end` | `watch()` and `requested()`: a hidden window that hears a shutdown or a log-off and holds Windows for the seconds a clean exit takes (D1291). |
 | `display_power` | `DisplayWatch::state()`: whether the display is on, as Windows reports it; `session()`: whether it is locked or remote; `nudge()`: a mouse event that moves nothing, to wake a display (D1167). |
 | `report`, `clock`, `system` | The crash report's text and files, process uptime and UTC stamps, and the machine facts (OS, CPU, RAM) the reports carry. |
 | `buildinfo` | Version, git hash (from `build.rs`), dirty flag, target and profile. |

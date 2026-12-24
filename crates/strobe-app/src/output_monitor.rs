@@ -30,7 +30,7 @@
 //!   off and on is chosen again when it returns; choosing another monitor
 //!   replaces it.
 //!
-//! ## A fullscreen output whose monitor goes (D1282)
+//! ## A fullscreen output whose monitor goes (D1292)
 //!
 //! Windows moves the window to a monitor that is left, and winit then fits
 //! it to that one: the show covers the operator's controls, with nothing to

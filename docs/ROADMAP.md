@@ -45,7 +45,7 @@ which backend proved a claim.
 
 ### In flight
 
-- **The operating-system sweep (D1280 to D1283, 2026-12-23).** A shutdown or a
+- **The operating-system sweep (D1290 to D1293, 2026-12-23).** A shutdown or a
   log-off of Windows saves and closes like any exit; a fullscreen output whose
   projector goes leaves the operator's screen and returns with it; saves wait for
   a virus scanner or OneDrive; folders with commas open; the Editor keeps what

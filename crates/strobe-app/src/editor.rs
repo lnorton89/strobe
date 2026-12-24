@@ -37,7 +37,7 @@
 //! ## Another editor on the same file
 //!
 //! A file saved by another program since the Editor read it is not written
-//! over without a word (D1280): the first Save says so and writes nothing,
+//! over without a word (D1290): the first Save says so and writes nothing,
 //! the next one replaces it and keeps the other version as a backup, and
 //! Revert takes it. The text is edited with `\n` line ends and no byte-order
 //! mark, and written back with what the file had.
@@ -343,7 +343,7 @@ impl Doc {
 
     /// Puts the unsaved text of every edited tab in the backups, where
     /// Restore backup finds it: the session is ending, and nobody can be
-    /// asked (D1281). Returns how many were kept.
+    /// asked (D1291). Returns how many were kept.
     pub fn keep_unsaved(&self, backups: &Path) -> usize {
         self.tabs
             .iter()
@@ -379,7 +379,7 @@ pub fn backup_root() -> PathBuf {
 
 /// The folder holding `file`'s backups for the scene in `scene`: the scene's
 /// name and that of the folder it is in, so that two scenes of one name, one
-/// of them an import, keep their own (D1280). Not the whole path: a new
+/// of them an import, keep their own (D1290). Not the whole path: a new
 /// version unpacked elsewhere, or a library moved, still finds them.
 fn backup_dir(root: &Path, scene: &Path, file: &str) -> PathBuf {
     let name = strobe_scene::load::folder_title(scene);
@@ -392,7 +392,7 @@ fn backup_dir(root: &Path, scene: &Path, file: &str) -> PathBuf {
         .join(component(file))
 }
 
-/// Where backups were kept before D1280, for a name that was kept as it was.
+/// Where backups were kept before D1290, for a name that was kept as it was.
 /// One with other letters in it shared its folder with every name of the
 /// same length ("\u{65e5}\u{672c}" and "\u{6771}\u{4eac}" were both `__`), so what is there may be
 /// another scene's and is not offered.
@@ -924,7 +924,7 @@ mod tests {
             Some("long"),
             "a name longer than a folder's may be is cut, not refused"
         );
-        // Backups made before D1280 are still found, where they were sound.
+        // Backups made before D1290 are still found, where they were sound.
         std::fs::create_dir_all(scratch.0.join("old/passes_a.glsl"))?;
         std::fs::write(scratch.0.join("old/passes_a.glsl/000000000000001"), "then")?;
         assert_eq!(

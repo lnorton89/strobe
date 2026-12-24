@@ -1137,7 +1137,7 @@ struct Running {
     /// The `--output-monitor` that was not connected at launch, carried out
     /// when it appears (D451).
     awaited_monitor: crate::output_monitor::Awaited,
-    /// The monitor a fullscreen output is on, or waits for (D1282).
+    /// The monitor a fullscreen output is on, or waits for (D1292).
     fullscreen_on: crate::output_monitor::Fullscreen,
     last_monitor_refresh: Instant,
     /// The focus winit last reported for each window, for the foreground
@@ -2271,7 +2271,7 @@ impl Running {
     fn shutdown(mut self) {
         // A half-loaded scene's programs go while their context is current.
         self.cancel_loading();
-        // Windows ends the process a few seconds into a shutdown (D1281), so
+        // Windows ends the process a few seconds into a shutdown (D1291), so
         // what must reach the disk goes first.
         let session_ends = strobe_diag::session_end::requested();
         if let Some(show) = self.stack.show.as_ref() {
@@ -4352,7 +4352,7 @@ impl Running {
     }
 
     /// Takes a fullscreen output off the operator's screen when its own
-    /// monitor goes, and puts it back when that returns (D1282).
+    /// monitor goes, and puts it back when that returns (D1292).
     fn follow_fullscreen(&mut self) {
         use crate::output_monitor::Step;
         let window = self.stack.output.window();
@@ -9676,7 +9676,7 @@ impl Running {
                     }
                 }
                 // Whole, for the Recent list: a relative one is another file,
-                // or none, when Strobe starts in another folder (D1283).
+                // or none, when Strobe starts in another folder (D1293).
                 Action::LoadPlaylist(text) => {
                     self.load_playlist(Path::new(&crate::trusted::whole_path(&text)));
                 }
@@ -12806,7 +12806,7 @@ fn start_watch(
 
 /// A folder typed or pasted in Settings, as it is saved: without the quotes
 /// of Explorer's "Copy as path", and whole, so that it is the same folder
-/// when Strobe is started from another one (D1283). Strobe's own
+/// when Strobe is started from another one (D1293). Strobe's own
 /// `user-scenes` keeps its bare name: it is wherever this Strobe is.
 fn whole_folder(typed: &str) -> String {
     let clean = crate::trusted::clean_path(typed);

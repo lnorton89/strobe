@@ -1153,7 +1153,7 @@ impl Saver {
 fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write as _;
     /// How long the writer's own thread waits for a program that has the
-    /// file open: a cloud sync can take a second or two (D1280).
+    /// file open: a cloud sync can take a second or two (D1290).
     const PATIENCE: Duration = Duration::from_secs(3);
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)

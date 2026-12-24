@@ -6,7 +6,7 @@
 // Dependencies: crate::native (a hidden window of its own); std atomics
 // ============================================================================
 
-//! The end of the Windows session (D1281).
+//! The end of the Windows session (D1291).
 //!
 //! A shutdown, a restart and a log-off are not a close: Windows sends every
 //! top-level window `WM_QUERYENDSESSION` and then `WM_ENDSESSION`, and ends

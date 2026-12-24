@@ -30,7 +30,7 @@
 //!
 //! The look itself is [`Looker`]'s, on a thread of its own: a playlist on a
 //! network drive that stops answering, or a disk that has to spin up, would
-//! hold the frame loop for as long as the system waits for it (D1280).
+//! hold the frame loop for as long as the system waits for it (D1290).
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};

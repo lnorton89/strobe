@@ -6,7 +6,7 @@
 // Dependencies: std::fs
 // ============================================================================
 
-//! The rename that ends an atomic save (D1280).
+//! The rename that ends an atomic save (D1290).
 //!
 //! Every save writes a file beside the old one and renames it into place.
 //! On Windows that rename fails while another program has the old file open
@@ -64,7 +64,7 @@ pub fn replace(temporary: &Path, path: &Path, patience: Duration) -> std::io::Re
 
 /// Copies the file `from` to `to`, its bytes only. `std::fs::copy` takes the
 /// read-only mark along, so a scene copied from a disc, a USB stick or some
-/// archives could then not be tagged, edited or given a thumbnail (D1280).
+/// archives could then not be tagged, edited or given a thumbnail (D1290).
 ///
 /// # Errors
 ///
