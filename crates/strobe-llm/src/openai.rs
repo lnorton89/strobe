@@ -56,6 +56,8 @@ pub(crate) struct Flavour {
     who: &'static str,
     /// The name of the answer's token budget.
     budget: &'static str,
+    /// The budget itself.
+    max_tokens: u32,
     /// Whether usage is asked for with `stream_options`.
     usage_option: bool,
 }
@@ -64,6 +66,7 @@ pub(crate) struct Flavour {
 const OPENAI: Flavour = Flavour {
     who: "OpenAI",
     budget: "max_completion_tokens",
+    max_tokens: MAX_TOKENS,
     usage_option: true,
 };
 
@@ -75,16 +78,19 @@ const fn flavour(provider: Provider) -> Flavour {
         Provider::OpenRouter => Flavour {
             who: "OpenRouter",
             budget: "max_completion_tokens",
+            max_tokens: MAX_TOKENS,
             usage_option: false,
         },
         Provider::Ollama => Flavour {
             who: "Ollama",
             budget: "max_tokens",
+            max_tokens: MAX_TOKENS,
             usage_option: true,
         },
         Provider::Custom | Provider::Anthropic | Provider::Google => Flavour {
             who: "custom server",
             budget: "max_tokens",
+            max_tokens: MAX_TOKENS,
             usage_option: false,
         },
     }
@@ -118,7 +124,7 @@ impl OpenAi {
         if key.is_none() && provider.needs_key() {
             return Err(provider::no_key(provider));
         }
-        let base = provider::base_url(provider, base_url)?;
+        let base = provider::base_url(provider, base_url, key.is_some())?;
         Ok(Self {
             flavour: flavour(provider),
             key,
@@ -127,6 +133,14 @@ impl OpenAi {
             messages: Vec::new(),
             usage: Usage::default(),
         })
+    }
+
+    /// With room for `max_tokens` of answer, or the default for `None`.
+    pub fn with_max_tokens(mut self, max_tokens: Option<u32>) -> Result<Self, Error> {
+        if let Some(most) = provider::budget(max_tokens)? {
+            self.flavour.max_tokens = most;
+        }
+        Ok(self)
     }
 }
 
@@ -151,7 +165,7 @@ fn body(flavour: Flavour, model: &str, messages: &[Value]) -> Value {
         "stream": true,
     });
     if let Some(object) = body.as_object_mut() {
-        object.insert(flavour.budget.to_owned(), json!(MAX_TOKENS));
+        object.insert(flavour.budget.to_owned(), json!(flavour.max_tokens));
         if flavour.usage_option {
             object.insert(
                 "stream_options".to_owned(),
@@ -179,8 +193,8 @@ fn read_answer(
     match finish {
         Some("length") => {
             return Err(Error::Truncated(format!(
-                "the answer was cut off at {} ({MAX_TOKENS})",
-                flavour.budget
+                "the answer was cut off at {} ({})",
+                flavour.budget, flavour.max_tokens
             )));
         }
         Some("content_filter") => {

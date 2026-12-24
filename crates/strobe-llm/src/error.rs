@@ -15,6 +15,9 @@ pub enum Error {
     /// No key, or the provider refused it.
     #[error("{0}")]
     Auth(String),
+    /// The key would cross the network unencrypted, so nothing was sent.
+    #[error("{0}")]
+    Insecure(String),
     /// Too many requests, or the provider is overloaded.
     #[error("{0}")]
     RateLimited(String),
@@ -41,6 +44,7 @@ impl Error {
     fn text_mut(&mut self) -> Option<&mut String> {
         match self {
             Self::Auth(text)
+            | Self::Insecure(text)
             | Self::RateLimited(text)
             | Self::Refused(text)
             | Self::Truncated(text)

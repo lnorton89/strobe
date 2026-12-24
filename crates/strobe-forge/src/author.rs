@@ -85,6 +85,7 @@ pub(crate) fn from_env(provider: Provider, model: Option<&str>) -> Result<Box<dy
         key: Some(key),
         model: model.unwrap_or(provider.default_model()).to_owned(),
         base_url: None,
+        max_tokens: None,
     })?)
 }
 

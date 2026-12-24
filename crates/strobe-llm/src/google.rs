@@ -44,6 +44,7 @@ pub struct Google {
     key: ApiKey,
     model: String,
     url: String,
+    max_tokens: u32,
     system: String,
     contents: Vec<Value>,
     usage: Usage,
@@ -52,16 +53,25 @@ pub struct Google {
 impl Google {
     /// For `model` with `key`, at `base_url` or the Gemini API.
     pub fn new(key: ApiKey, model: &str, base_url: Option<&str>) -> Result<Self, Error> {
-        let base = provider::base_url(Provider::Google, base_url)?;
+        let base = provider::base_url(Provider::Google, base_url, true)?;
         let model = model_id(model)?;
         Ok(Self {
             key,
             model: model.to_owned(),
             url: stream_url(&base, model),
+            max_tokens: MAX_TOKENS,
             system: String::new(),
             contents: Vec::new(),
             usage: Usage::default(),
         })
+    }
+
+    /// With room for `max_tokens` of answer, or the default for `None`.
+    pub fn with_max_tokens(mut self, max_tokens: Option<u32>) -> Result<Self, Error> {
+        if let Some(most) = provider::budget(max_tokens)? {
+            self.max_tokens = most;
+        }
+        Ok(self)
     }
 }
 
@@ -94,11 +104,11 @@ fn parts(turn: &[Part]) -> Vec<Value> {
 }
 
 /// The request body.
-fn body(system: &str, contents: &[Value]) -> Value {
+fn body(max_tokens: u32, system: &str, contents: &[Value]) -> Value {
     json!({
         "systemInstruction": { "parts": [{ "text": system }] },
         "contents": contents,
-        "generationConfig": { "maxOutputTokens": MAX_TOKENS },
+        "generationConfig": { "maxOutputTokens": max_tokens },
     })
 }
 
@@ -114,6 +124,7 @@ fn read_answer(
     text: &str,
     finish: Option<&str>,
     block_reason: Option<&str>,
+    max_tokens: u32,
 ) -> Result<String, Error> {
     if let Some(reason) = block_reason {
         return Err(Error::Refused(format!(
@@ -123,7 +134,7 @@ fn read_answer(
     match finish {
         Some("MAX_TOKENS") => {
             return Err(Error::Truncated(format!(
-                "the answer was cut off at maxOutputTokens ({MAX_TOKENS})"
+                "the answer was cut off at maxOutputTokens ({max_tokens})"
             )));
         }
         Some(
@@ -226,7 +237,7 @@ impl Assembly {
     }
 
     /// The stream is over: the text, or why it is not usable.
-    fn finish(self) -> Result<String, Error> {
+    fn finish(self, max_tokens: u32) -> Result<String, Error> {
         // The stream has no sentinel: the last chunk carries `finishReason`
         // (or the prompt was blocked), and a body that ends without either
         // was cut.
@@ -241,6 +252,7 @@ impl Assembly {
             &self.text,
             self.finish.as_deref(),
             self.block_reason.as_deref(),
+            max_tokens,
         )
     }
 }
@@ -249,6 +261,7 @@ impl Assembly {
 fn read_stream(
     rx: &Receiver<stream::Msg>,
     limits: stream::Limits,
+    max_tokens: u32,
     sink: &mut Sink<'_>,
 ) -> Result<String, Error> {
     let mut assembly = Assembly::default();
@@ -260,7 +273,7 @@ fn read_stream(
     });
     sink.usage = assembly.usage;
     ran?;
-    assembly.finish()
+    assembly.finish(max_tokens)
 }
 
 impl Author for Google {
@@ -285,7 +298,8 @@ impl Author for Google {
     ) -> Result<String, Error> {
         self.contents
             .push(json!({ "role": "user", "parts": parts(&turn) }));
-        let body = body(&self.system, &self.contents);
+        let max_tokens = self.max_tokens;
+        let body = body(max_tokens, &self.system, &self.contents);
         let headers = [("x-goog-api-key", self.key.expose())];
         let request = stream::Request {
             url: &self.url,
@@ -295,7 +309,7 @@ impl Author for Google {
         };
         let mut sink = Sink::new("Google", cancel, on_update);
         let outcome = stream::open(&request, &mut sink)
-            .and_then(|rx| read_stream(&rx, stream::LIMITS, &mut sink));
+            .and_then(|rx| read_stream(&rx, stream::LIMITS, max_tokens, &mut sink));
         self.usage = self.usage.plus(sink.usage);
         match outcome {
             Ok(text) => {
@@ -328,7 +342,7 @@ mod tests {
             Part::Text("Make a scene.".to_owned()),
         ];
         let contents = vec![json!({ "role": "user", "parts": parts(&turn) })];
-        let body = body("the skill", &contents);
+        let body = body(MAX_TOKENS, "the skill", &contents);
         ensure!(
             body["systemInstruction"]["parts"][0]["text"] == "the skill",
             "system: {body}"
@@ -354,7 +368,7 @@ mod tests {
 
     fn read(body: &str, size: usize) -> Result<String> {
         let (_tx, rx) = stream::canned(body, size, true);
-        Ok(stream::quietly(|sink| read_stream(&rx, stream::LIMITS, sink)).0?)
+        Ok(stream::quietly(|sink| read_stream(&rx, stream::LIMITS, MAX_TOKENS, sink)).0?)
     }
 
     fn normal() -> String {
@@ -465,7 +479,7 @@ mod tests {
             total: std::time::Duration::from_secs(30),
             ..stream::LIMITS
         };
-        let got = stream::quietly(|sink| read_stream(&rx, limits, sink)).0;
+        let got = stream::quietly(|sink| read_stream(&rx, limits, MAX_TOKENS, sink)).0;
         ensure!(
             got.as_ref()
                 .err()
@@ -532,7 +546,8 @@ mod tests {
     fn usage_is_read_with_thinking_counted_as_output() -> Result<()> {
         let body = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"x\"}]},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":800,\"candidatesTokenCount\":30,\"thoughtsTokenCount\":200,\"totalTokenCount\":1030}}\r\n\r\n";
         let (_tx, rx) = stream::canned(body, 50, true);
-        let (read, usage) = stream::quietly(|sink| read_stream(&rx, stream::LIMITS, sink));
+        let (read, usage) =
+            stream::quietly(|sink| read_stream(&rx, stream::LIMITS, MAX_TOKENS, sink));
         read?;
         ensure!(
             usage

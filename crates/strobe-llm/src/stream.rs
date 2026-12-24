@@ -480,7 +480,7 @@ pub(crate) fn open_within(
     sink: &mut Sink<'_>,
 ) -> Result<Receiver<Msg>, Error> {
     let who = sink.who;
-    let agent = crate::http::agent(limits);
+    let agent = crate::http::agent(limits, request.url);
     let body = request.body.to_string();
     let mut retry = 0;
     let reader = loop {

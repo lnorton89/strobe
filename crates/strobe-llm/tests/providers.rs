@@ -188,6 +188,7 @@ fn author(provider: Provider, base: &str) -> Result<Box<dyn Author>> {
         },
         model: "a-model".to_owned(),
         base_url: Some(base.to_owned()),
+        max_tokens: None,
     })?;
     author.start("the system prompt");
     Ok(author)
@@ -382,6 +383,7 @@ fn a_cut_answer_a_refusal_and_a_dead_port_are_typed() -> Result<()> {
             Ok(_)
             | Err(
                 Error::Auth(_)
+                | Error::Insecure(_)
                 | Error::RateLimited(_)
                 | Error::Network(_)
                 | Error::Cancelled
@@ -416,6 +418,7 @@ fn a_missing_key_or_base_url_is_refused_before_anything_is_sent() -> Result<()> 
         key: None,
         model: "m".to_owned(),
         base_url: base_url.map(str::to_owned),
+        max_tokens: None,
     };
     for provider in Provider::ALL.into_iter().filter(|p| p.needs_key()) {
         let got = connect(config(provider, None)).err();
@@ -423,6 +426,62 @@ fn a_missing_key_or_base_url_is_refused_before_anything_is_sent() -> Result<()> 
     }
     let got = connect(config(Provider::Custom, None)).err();
     ensure!(got.is_some(), "a custom server has no default address");
+    Ok(())
+}
+
+#[test]
+fn the_budget_given_is_the_one_each_provider_is_sent() -> Result<()> {
+    for provider in Provider::ALL {
+        let (base, seen) = serve(vec![Answer::ok(reply(provider))])?;
+        let config = |max_tokens| Config {
+            provider,
+            key: ApiKey::new(KEY),
+            model: "a-model".to_owned(),
+            base_url: Some(base.clone()),
+            max_tokens,
+        };
+        ensure!(connect(config(Some(0))).is_err(), "{provider:?}: zero");
+        let mut author = connect(config(Some(4_096)))?;
+        author.start("s");
+        let (got, _, _) = send(author.as_mut(), &CancelToken::new());
+        got?;
+        let body = seen.recv_timeout(Duration::from_secs(5))?.json()?;
+        let at = match provider {
+            Provider::Google => "/generationConfig/maxOutputTokens",
+            Provider::OpenAi | Provider::OpenRouter => "/max_completion_tokens",
+            Provider::Anthropic | Provider::Ollama | Provider::Custom => "/max_tokens",
+        };
+        ensure!(
+            body.pointer(at).and_then(Value::as_u64) == Some(4_096),
+            "{provider:?}: {body}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_key_is_never_sent_over_plain_http_to_another_machine() -> Result<()> {
+    let remote = "http://llm.example.com/v1";
+    for provider in Provider::ALL {
+        let got = connect(Config {
+            provider,
+            key: ApiKey::new(KEY),
+            model: "a-model".to_owned(),
+            base_url: Some(remote.to_owned()),
+            max_tokens: None,
+        })
+        .err();
+        ensure!(
+            matches!(got, Some(Error::Insecure(_))),
+            "{provider:?}: {got:?}"
+        );
+        let key = ApiKey::new(KEY).context("a key")?;
+        let listed = list_models(provider, Some(&key), Some(remote), &CancelToken::new());
+        ensure!(
+            matches!(listed, Err(Error::Insecure(_))),
+            "{provider:?}: {listed:?}"
+        );
+    }
     Ok(())
 }
 

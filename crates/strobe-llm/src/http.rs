@@ -27,16 +27,22 @@ use serde_json::Value;
 /// `cookie` on the way to another host, so a 301, 302 or 303 would hand the
 /// `x-api-key` or `x-goog-api-key` header to wherever it pointed. No provider
 /// redirects these endpoints, so a 3xx is an answer like any other refusal.
-pub(crate) fn agent(limits: crate::stream::Limits) -> ureq::Agent {
-    let config = ureq::Agent::config_builder()
+///
+/// Plain `http` to this machine goes through no proxy: ureq takes one from
+/// `HTTP_PROXY` or `ALL_PROXY` for `localhost` too unless `NO_PROXY` says
+/// not, which would carry the key off the machine in clear text.
+pub(crate) fn agent(limits: crate::stream::Limits, url: &str) -> ureq::Agent {
+    let mut config = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
         .timeout_connect(Some(std::time::Duration::from_secs(30)))
         .timeout_recv_response(Some(limits.idle))
         .timeout_recv_body(Some(limits.total))
-        .user_agent(concat!("strobe-llm/", env!("CARGO_PKG_VERSION")))
-        .build();
-    ureq::Agent::new_with_config(config)
+        .user_agent(concat!("strobe-llm/", env!("CARGO_PKG_VERSION")));
+    if url.starts_with("http://") && crate::provider::is_loopback(url) {
+        config = config.proxy(None);
+    }
+    ureq::Agent::new_with_config(config.build())
 }
 
 /// The error for a non-200 answer: the provider's own error body as one
@@ -108,6 +114,16 @@ mod tests {
     use super::*;
     use anyhow::{Result, ensure};
     use serde_json::json;
+
+    #[test]
+    fn plain_http_to_this_machine_takes_no_proxy() -> Result<()> {
+        let agent = agent(crate::stream::LIMITS, "http://127.0.0.1:1/v1");
+        ensure!(
+            agent.config().proxy().is_none(),
+            "a proxy would see the key"
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_provider_error_message_is_bounded() -> Result<()> {

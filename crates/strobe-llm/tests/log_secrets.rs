@@ -146,6 +146,7 @@ fn the_loudest_log_filter_writes_no_key_from_a_header_or_an_address() -> Result<
             key: ApiKey::new(HEADER_KEY),
             model: "a-model".to_owned(),
             base_url: Some(base.to_owned()),
+            max_tokens: None,
         })?;
         author.start("system");
         let turn = vec![Part::Text("hello".to_owned())];

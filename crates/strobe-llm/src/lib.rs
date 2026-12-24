@@ -55,21 +55,20 @@ pub fn connect(config: Config) -> Result<Box<dyn Author>, Error> {
         key,
         model,
         base_url,
+        max_tokens,
     } = config;
     let base = base_url.as_deref();
     Ok(match provider {
-        Provider::Anthropic => Box::new(anthropic::Anthropic::new(
-            provider::required(provider, key)?,
-            &model,
-            base,
-        )?),
-        Provider::Google => Box::new(google::Google::new(
-            provider::required(provider, key)?,
-            &model,
-            base,
-        )?),
+        Provider::Anthropic => Box::new(
+            anthropic::Anthropic::new(provider::required(provider, key)?, &model, base)?
+                .with_max_tokens(max_tokens)?,
+        ),
+        Provider::Google => Box::new(
+            google::Google::new(provider::required(provider, key)?, &model, base)?
+                .with_max_tokens(max_tokens)?,
+        ),
         Provider::OpenAi | Provider::OpenRouter | Provider::Ollama | Provider::Custom => {
-            Box::new(openai::OpenAi::new(provider, key, &model, base)?)
+            Box::new(openai::OpenAi::new(provider, key, &model, base)?.with_max_tokens(max_tokens)?)
         }
     })
 }

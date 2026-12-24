@@ -42,7 +42,7 @@ pub fn list_models(
     if key.is_none() && provider.needs_key() {
         return Err(provider::no_key(provider));
     }
-    let base = provider::base_url(provider, base_url)?;
+    let base = provider::base_url(provider, base_url, key.is_some())?;
     pages(provider, key, &base, cancel).map_err(|error| error.redacted(key))
 }
 
@@ -97,7 +97,7 @@ fn get(
     cursor: Option<Cursor>,
     cancel: &CancelToken,
 ) -> Result<Value, Error> {
-    let mut request = http::agent(LIMITS).get(url);
+    let mut request = http::agent(LIMITS, url).get(url);
     for (name, value) in headers {
         request = request.header(*name, value);
     }

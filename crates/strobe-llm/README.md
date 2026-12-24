@@ -23,7 +23,7 @@ it (D1284).
 | `Author` | One append-only conversation: `start(system)`, `send(turn, cancel, on_update)`, `usage`. |
 | `Update` | What a running turn reports: the answer's text as it streams, progress, and a retry wait. |
 | `CancelToken` | Stops a turn while it waits, streams or backs off; the result is `Error::Cancelled`. |
-| `Error` | `Auth`, `RateLimited`, `Refused`, `Truncated`, `Network`, `Cancelled`, `Other`; each a sentence for a person. |
+| `Error` | `Auth`, `Insecure`, `RateLimited`, `Refused`, `Truncated`, `Network`, `Cancelled`, `Other`; each a sentence for a person. |
 | `ApiKey` | A key whose `Debug` shows nothing. |
 | `list_models` | The ids a key or a server offers, for a picker. |
 
@@ -39,7 +39,10 @@ it (D1284).
 | `Custom` | none, give one | optional | `max_tokens` | not asked: may read zero |
 
 A base URL is `http(s)://host[:port][/path]`; one with a user name, a query or
-a fragment is refused. No redirect is followed (D1195), and a request that may
+a fragment is refused. With a key, plain `http` is refused unless the host is
+this machine (`localhost`, `*.localhost`, `127.0.0.0/8`, `[::1]`), and such a
+request uses no proxy (D1286). `Config::max_tokens` sets an answer's budget;
+`None` is 32,000. No redirect is followed (D1195), and a request that may
 have been billed is never sent again (D1168).
 
 ## Status and known gaps
