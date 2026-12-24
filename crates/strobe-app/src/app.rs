@@ -1884,6 +1884,7 @@ impl Running {
                     osc_port: cli.osc_port,
                     osc_all_interfaces: cli.osc_all_interfaces,
                     no_midi: cli.no_midi || cli.screenshot.is_some(),
+                    no_gamepad: cli.no_gamepad || cli.screenshot.is_some(),
                     file: cli.show_control.clone(),
                     read_only: cli.screenshot.is_some(),
                 },
@@ -9981,6 +9982,8 @@ impl Running {
                 }
                 Action::SetMidiDevice(key, used) => self.remote.set_device_enabled(&key, used),
                 Action::RescanMidi => self.remote.rescan_midi(),
+                Action::SetPadsEnabled(enabled) => self.remote.set_pads_enabled(enabled),
+                Action::SetPad(key, used) => self.remote.set_pad_enabled(&key, used),
                 Action::SavePreset(name) => self.save_preset(&name),
                 Action::RecallPreset(name) => self.recall_preset(&name),
                 Action::DeletePreset(name) => self.delete_preset(&name),

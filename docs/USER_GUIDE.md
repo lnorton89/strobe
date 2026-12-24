@@ -117,7 +117,7 @@ screen until you ask.
   switches the main view: **Library** (the scene library, the default),
   **Controls** (the playing scene's controls at full size), **Import** (a
   Shadertoy shader), **Playlist**,
-  **Editor** (the scene's code), **Mappings** (MIDI, OSC, macros),
+  **Editor** (the scene's code), **Mappings** (MIDI, game controllers, OSC, macros),
   **Diagnostics** and **Settings**. In a narrow window the rail shows its
   icons only. The **panel**
   on the right stays whatever the view is: the live preview, a status strip
@@ -511,6 +511,7 @@ uses; each applies to this run only and none changes your saved settings.
 |---|---|
 | `--render-scale <0.25 to 1.0>` | Render at a fraction of the output's size (default: the one in Settings). Adaptive resolution may still move it; add `--no-adaptive` to keep it where you put it. |
 | `--no-midi` | Do not open MIDI input devices. |
+| `--no-gamepad` | Do not read game controllers. |
 | `--blackout` | Start with the output blacked out. |
 | `--listen` | Accept shaders from the "Send to Strobe" browser userscript, on this computer only (127.0.0.1). |
 | `--listen-port <port>` | The port `--listen` uses. |
@@ -559,11 +560,11 @@ repository) shows the format.
   or invalid), the log says why and the last scene you played (or the
   library's first) plays instead of a black output.
 
-## Controllers: MIDI and OSC
+## Controllers: MIDI, gamepads and OSC
 
-**Mappings** connects MIDI devices and OSC (off by default; turn it on and
-choose a port). *Learn* binds the next knob, fader, pad or OSC message to
-whatever you click. **Macros** are named controls that keep working across
+**Mappings** connects MIDI devices, game controllers and OSC (off by default;
+turn it on and choose a port). *Learn* binds the next knob, fader, pad, stick,
+button or OSC message to whatever you click. **Macros** are named controls that keep working across
 scenes; each can have a reach, a colour, a glide (smoothing) and a
 keyboard key that drives it while held. Drag a macro's row, or use its
 arrows, to change the order. Each row says which control it reaches in the
@@ -571,6 +572,31 @@ playing scene, or that the scene has none and it waits for one that does.
 Two macros that drive the same value are marked *Conflict*: both still
 move it, and the last one moved wins. A macro the file could not read is
 kept as *Broken* until you delete it.
+
+### Game controllers
+
+Plug in an Xbox, PlayStation or Switch controller, or pair it over Bluetooth in
+Windows, and it is listed under *Gamepads* in Mappings. To map it, right-click a
+control, choose *Map to MIDI, gamepad or OSC*, then push a stick, pull a trigger
+or press a button. For an XY control, push a stick: both directions are
+mapped at once.
+
+- **A stick pushes.** The control moves while you push, faster the further you
+  push, and stays where you let go. In the mapping's options, *Speed* sets how
+  fast, and *Stick* can be set to *Follow position* instead: the control is where
+  the stick is, and goes back when you let go.
+- **A trigger follows your finger**, and goes back when you let go.
+- **Buttons** flip a switch, fire a trigger, recall a favourite slot or run a
+  command such as Next scene.
+- **If a control drifts by itself**, raise the mapping's *Dead zone*.
+- **If it is unplugged**, what it was moving stops where it is. Plug it back in
+  and it carries on; its mappings are kept while it is away.
+
+**Windows sends a game controller only to the program in front**, so it works
+while a Strobe window has the focus. Game controllers are not read on Linux yet.
+**No real controller has been tried yet**; please report what you find.
+
+### OSC
 
 With OSC on, nothing needs mapping: `/strobe/control/<name>`,
 `/strobe/cmd/next_scene` and the like work at once. A TouchOSC layout
@@ -1082,7 +1108,7 @@ Everything Strobe writes lives in `%LOCALAPPDATA%\strobe`:
 | `logs\` | A log per session, newest last. |
 | `crashes\` | A report (`.txt`) and a minidump (`.dmp`) per crash. |
 | `ui.toml` | Window and pane layout, theme, density, favourites, and what Settings keeps: the output's scale and monitor, scene folders, fades, senders, audio, VR. |
-| `show-control.json` | MIDI and OSC settings, mappings, macros, keys. |
+| `show-control.json` | MIDI, game controller and OSC settings, mappings, macros, keys. |
 | `remote-clients.json` | Phones paired with the remote (no usable keys: only their fingerprints). Deleting it un-pairs every phone. |
 | `projectors.json` | Settings > Projectors: the projectors and the projector page. |
 | `resume.toml` | Where a playlist was, so it resumes after a close. |

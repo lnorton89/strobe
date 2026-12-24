@@ -1,6 +1,7 @@
 // ============================================================================
 // Module:       strobe_app::remote
-// Description:  Show control as the app holds it: the MIDI/OSC workers, the
+// Description:  Show control as the app holds it: the MIDI, OSC and game
+//               controller workers, the
 //               mapper with its mappings and macros, the fav slots, the
 //               activity log, and the saved file. Drained once per frame.
 //
@@ -13,7 +14,8 @@
 //! [`Remote`] owns everything `strobe-io` provides and the little the app
 //! adds to it:
 //!
-//! - **The workers**, started once. `--no-midi` leaves MIDI out; OSC is off
+//! - **The workers**, started once. `--no-midi` leaves MIDI out and
+//!   `--no-gamepad` the game controllers (D1320); OSC is off
 //!   until `--osc` or the MAP pane's switch turns it on.
 //! - **The drain.** [`Remote::drain`] runs once per scene frame, before the
 //!   scene advances (step 1 of the frame in `docs/ARCHITECTURE.md`). It takes
@@ -21,6 +23,8 @@
 //!   mapper (which writes the control banks directly) and returns the
 //!   non-control results as [`Output`]s for the app to carry out through the
 //!   same actions its buttons use.
+//!   Then every stick still pushed moves its control on by this frame's
+//!   time ([`Engine::tick`], D1322).
 //! - **The activity log**, the last [`LOG_LINES`] things heard and what each
 //!   did, for the MAP pane's monitor. A fader sweep is one line with a count,
 //!   not a hundred lines.
@@ -44,7 +48,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use strobe_io::config::{FILE, MidiSettings, OscSettings, ShowControl};
+use strobe_io::config::{FILE, MidiSettings, OscSettings, PadSettings, ShowControl};
 use strobe_io::mapping::conflicting;
 use strobe_io::target::{Resolution, Scope, State, resolve};
 use strobe_io::{
@@ -60,6 +64,10 @@ pub const MAX_PER_FRAME: usize = 256;
 
 /// Lines the activity monitor keeps.
 pub const LOG_LINES: usize = 64;
+
+/// The most time one frame moves a control a stick is pushing: after a
+/// stall (a scene compiling) it goes on from there instead of leaping.
+const LONGEST_PUSH: Duration = Duration::from_millis(100);
 
 /// How long to wait for the writer at shutdown.
 const FINISH_LIMIT: Duration = Duration::from_secs(2);
@@ -77,6 +85,8 @@ pub struct Overrides {
     pub osc_all_interfaces: bool,
     /// `--no-midi`.
     pub no_midi: bool,
+    /// `--no-gamepad`.
+    pub no_gamepad: bool,
     /// The file to read (and write, unless `read_only`), instead of the data
     /// directory's.
     pub file: Option<PathBuf>,
@@ -200,6 +210,10 @@ pub struct Remote {
     pub midi_saved: MidiSettings,
     /// MIDI as it is running (the saved settings plus `--no-midi`).
     pub midi: MidiSettings,
+    /// Game controllers as the operator saved them.
+    pub gamepad_saved: PadSettings,
+    /// Game controllers as they are running (plus `--no-gamepad`).
+    pub gamepad: PadSettings,
     /// The fav slots.
     pub favs: FavSlots,
     /// Keyboard shortcut overrides, by command id.
@@ -208,6 +222,10 @@ pub struct Remote {
     pub devices: Vec<DeviceInfo>,
     /// Why MIDI cannot run at all, if it cannot.
     pub midi_note: Option<String>,
+    /// Game controllers as the worker last listed them.
+    pub pads: Vec<DeviceInfo>,
+    /// Why no game controller can be heard at all, if none can.
+    pub pads_note: Option<String>,
     /// The OSC listener.
     pub osc_state: OscState,
     /// Messages dropped because the app did not drain fast enough.
@@ -223,6 +241,8 @@ pub struct Remote {
     /// MIDI feedback out (D257).
     pub midi_feedback: MidiFeedbackOut,
     started: Instant,
+    /// When the last drain was, for how long a stick has pushed since.
+    drained: Option<Instant>,
     path: Option<PathBuf>,
     snapshot: ShowControl,
     debounce: Debounce,
@@ -557,7 +577,11 @@ impl Remote {
         if overrides.no_midi {
             midi.enabled = false;
         }
-        let hub = overrides.workers.then(|| Hub::start(&midi, &osc));
+        let mut gamepad = config.gamepad.clone();
+        if overrides.no_gamepad {
+            gamepad.enabled = false;
+        }
+        let hub = overrides.workers.then(|| Hub::start(&midi, &osc, &gamepad));
         if osc.enabled && osc.all_interfaces {
             log::warn!(
                 "OSC will listen on every network interface (port {}). Anyone on the network can send it commands.",
@@ -588,10 +612,14 @@ impl Remote {
             osc,
             midi_saved: config.midi.clone(),
             midi,
+            gamepad_saved: config.gamepad.clone(),
+            gamepad,
             favs: config.favs.clone(),
             hotkeys: config.hotkeys.clone(),
             devices: Vec::new(),
             midi_note: None,
+            pads: Vec::new(),
+            pads_note: None,
             osc_state: OscState::Off,
             dropped: 0,
             problems: loaded.problems,
@@ -600,6 +628,7 @@ impl Remote {
             feedback,
             midi_feedback,
             started: now,
+            drained: None,
             saver,
             path: writes.then_some(path),
             snapshot: config,
@@ -667,6 +696,12 @@ impl Remote {
             }
         }
         self.events = events;
+        let since = self
+            .drained
+            .replace(now)
+            .map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
+        self.engine
+            .tick(since.min(LONGEST_PUSH).as_secs_f32(), banks, out);
     }
 
     fn input(
@@ -680,7 +715,7 @@ impl Remote {
         // (D234); anything else is one source and one signal.
         let split = match input {
             InputEvent::Osc(message) => self.engine.components(message),
-            InputEvent::Midi { .. } => None,
+            InputEvent::Midi { .. } | InputEvent::Pad { .. } => None,
         };
         if let Some(parts) = split {
             let mut last = None;
@@ -761,6 +796,25 @@ impl Remote {
                 }
                 self.midi_note = Some(why);
             }
+            Status::Pads(list) => {
+                self.pads = list;
+                self.pads_note = None;
+            }
+            Status::PadFound(key) => {
+                log::info!("game controller: {key} connected");
+                self.activity
+                    .note(at, format!("{key} connected"), String::new(), None);
+            }
+            Status::PadLost(key) => {
+                log::warn!("game controller: {key} disconnected");
+                self.engine.pad_lost(&key);
+                self.activity
+                    .note(at, format!("{key} disconnected"), String::new(), None);
+            }
+            Status::PadsUnavailable(why) => {
+                log::info!("game controllers unavailable: {why}");
+                self.pads_note = Some(why);
+            }
             Status::OscListening(addr) => {
                 log::info!("OSC: listening on {addr}");
                 self.osc_state = OscState::Listening(addr);
@@ -837,6 +891,31 @@ impl Remote {
         // lost (D1191).
         if !enabled {
             self.engine.device_lost(key);
+        }
+    }
+
+    /// Listens to game controllers, or stops.
+    pub fn set_pads_enabled(&mut self, enabled: bool) {
+        self.gamepad_saved.enabled = enabled;
+        self.gamepad = self.gamepad_saved.clone();
+        if let Some(hub) = &self.hub {
+            hub.set_pads(&self.gamepad);
+        }
+    }
+
+    /// Switches one game controller on or off.
+    pub fn set_pad_enabled(&mut self, key: &str, enabled: bool) {
+        for settings in [&mut self.gamepad_saved, &mut self.gamepad] {
+            settings.disabled_devices.retain(|d| d != key);
+            if !enabled {
+                settings.disabled_devices.push(key.to_string());
+            }
+        }
+        if let Some(hub) = &self.hub {
+            hub.set_pads(&self.gamepad);
+        }
+        if !enabled {
+            self.engine.pad_lost(key);
         }
     }
 
@@ -997,6 +1076,7 @@ impl Remote {
             version: self.snapshot.version,
             osc: self.osc_saved.clone(),
             midi: self.midi_saved.clone(),
+            gamepad: self.gamepad_saved.clone(),
             mappings: self.engine.mappings.clone(),
             macros: self.engine.macros.clone(),
             favs: self.favs.clone(),
@@ -1010,6 +1090,7 @@ impl Remote {
     fn changed(&self) -> bool {
         self.snapshot.osc != self.osc_saved
             || self.snapshot.midi != self.midi_saved
+            || self.snapshot.gamepad != self.gamepad_saved
             || self.snapshot.mappings != self.engine.mappings
             || self.snapshot.macros != self.engine.macros
             || self.snapshot.favs != self.favs
@@ -1462,6 +1543,10 @@ mod tests {
                 disabled_devices: vec!["Thru".to_string()],
                 feedback: true,
             },
+            gamepad: PadSettings {
+                enabled: false,
+                disabled_devices: vec!["DualSense".to_string()],
+            },
             mappings: vec![Mapping::new(
                 Source::Osc {
                     address: "/a".into(),
@@ -1488,15 +1573,20 @@ mod tests {
                 && wanted.osc.feedback_port != plain.osc.feedback_port
                 && wanted.midi.enabled != plain.midi.enabled
                 && wanted.midi.feedback != plain.midi.feedback
+                && wanted.gamepad.enabled != plain.gamepad.enabled
                 && wanted.macros != plain.macros
                 && wanted.favs != plain.favs,
             "nothing here is a default"
         );
         // One at a time: each alone is enough to be saved at the end.
         type Change = fn(&mut Remote, &ShowControl);
-        let changes: [Change; 6] = [
+        let changes: [Change; 7] = [
             |remote, wanted| remote.set_osc(wanted.osc.clone()),
             |remote, wanted| remote.set_midi(wanted.midi.clone()),
+            |remote, wanted| {
+                remote.set_pads_enabled(wanted.gamepad.enabled);
+                remote.set_pad_enabled("DualSense", false);
+            },
             |remote, wanted| remote.engine.mappings.clone_from(&wanted.mappings),
             |remote, wanted| remote.engine.macros.clone_from(&wanted.macros),
             |remote, wanted| remote.favs.clone_from(&wanted.favs),
@@ -1511,7 +1601,9 @@ mod tests {
         let read = remote.current();
         assert_eq!(read, wanted, "all of it is back");
         assert!(
-            remote.osc == wanted.osc && remote.midi == wanted.midi,
+            remote.osc == wanted.osc
+                && remote.midi == wanted.midi
+                && remote.gamepad == wanted.gamepad,
             "and in effect"
         );
         remote.finish();
@@ -1840,6 +1932,194 @@ mod tests {
             "with no scene none conflicts and none is dropped: {idle:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    /// A pad a test plays.
+    struct Script(std::sync::mpsc::Receiver<strobe_io::pad_worker::DriverEvent>);
+
+    impl strobe_io::pad_worker::Driver for Script {
+        fn next(&mut self, wait: Duration) -> Option<strobe_io::pad_worker::DriverEvent> {
+            self.0.recv_timeout(wait).ok()
+        }
+    }
+
+    /// Show control hearing a pad that `play` moves, from the file in `dir`.
+    fn with_pad(
+        dir: &Path,
+    ) -> (
+        Remote,
+        std::sync::mpsc::Sender<strobe_io::pad_worker::DriverEvent>,
+    ) {
+        let (play, script) = std::sync::mpsc::channel();
+        let mut script = Some(script);
+        let mut remote = Remote::new(dir, &quiet(), Instant::now());
+        let midi = MidiSettings {
+            enabled: false,
+            ..MidiSettings::default()
+        };
+        remote.hub = Some(Hub::start_with(
+            &midi,
+            &OscSettings::default(),
+            &PadSettings::default(),
+            Box::new(move || {
+                script
+                    .take()
+                    .map(|s| Box::new(Script(s)) as Box<dyn strobe_io::pad_worker::Driver>)
+                    .ok_or_else(|| "started twice".to_string())
+            }),
+        ));
+        (remote, play)
+    }
+
+    fn one_slider() -> Result<ControlBank> {
+        let raw: strobe_scene::json::RawControl =
+            serde_json::from_str(r#"{ "NAME": "speed", "TYPE": "slider", "MAX": 10 }"#)?;
+        let def = strobe_scene::control::ControlDef::from_raw(&raw)?;
+        Ok(ControlBank::new(vec![def])?)
+    }
+
+    /// Frames until `done`, a sixtieth of a second apart on a clock of
+    /// their own; an error after five real seconds.
+    fn frames(
+        remote: &mut Remote,
+        bank: &mut ControlBank,
+        clock: &mut Instant,
+        mut done: impl FnMut(&Remote, &ControlBank) -> bool,
+    ) -> Result<()> {
+        let limit = Instant::now() + Duration::from_secs(5);
+        while !done(remote, bank) {
+            if Instant::now() > limit {
+                return Err(anyhow!("it never came"));
+            }
+            *clock += Duration::from_micros(16_667);
+            let mut banks = strobe_io::Banks {
+                scene: Some(bank),
+                meta: None,
+            };
+            remote.drain(&mut banks, *clock, &mut Vec::new());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_pad_is_learned_saved_unplugged_and_works_again_when_it_is_back() -> Result<()> {
+        use strobe_io::pad_worker::DriverEvent;
+        use strobe_io::{PadAxis, PadButton};
+        let dir = dir("gamepad")?;
+        let (mut remote, play) = with_pad(&dir);
+        let mut bank = one_slider()?;
+        let mut clock = Instant::now();
+        let connect = |pad| DriverEvent::Connected {
+            pad,
+            name: "DualSense".to_string(),
+        };
+        let push = |pad, value| DriverEvent::Axis {
+            pad,
+            axis: PadAxis::LeftX,
+            value,
+        };
+        let target = |bank: &ControlBank| bank.target(0).map_or(-1.0, |v| v[0]);
+
+        // Learned by pushing the stick, which then moves the slider while it
+        // is held, though nothing more is said.
+        remote.engine.arm_new(Target::control("speed"));
+        play.send(connect(0))?;
+        play.send(push(0, 0.8))?;
+        frames(&mut remote, &mut bank, &mut clock, |r, _| {
+            r.learned.is_some()
+        })?;
+        assert_eq!(remote.pads.len(), 1, "listed: {:?}", remote.pads);
+        play.send(push(0, 1.0))?;
+        frames(&mut remote, &mut bank, &mut clock, |_, b| target(b) > 2.0)?;
+
+        // Pulled out while it is pushed: it stops there.
+        play.send(DriverEvent::Disconnected { pad: 0 })?;
+        frames(&mut remote, &mut bank, &mut clock, |r, _| r.pads.is_empty())?;
+        let at = target(&bank);
+        for _ in 0..30 {
+            frames(&mut remote, &mut bank, &mut clock, |_, _| true)?;
+            clock += Duration::from_millis(16);
+            let mut banks = strobe_io::Banks {
+                scene: Some(&mut bank),
+                meta: None,
+            };
+            remote.drain(&mut banks, clock, &mut Vec::new());
+        }
+        assert_eq!(target(&bank), at, "nothing runs on");
+        assert_eq!(remote.engine.mappings.len(), 1, "the mapping stays");
+
+        // Back in another socket, with nothing restarted.
+        play.send(connect(4))?;
+        play.send(push(4, -1.0))?;
+        frames(&mut remote, &mut bank, &mut clock, |_, b| target(b) < at)?;
+        play.send(DriverEvent::Button {
+            pad: 4,
+            button: PadButton::South,
+            down: true,
+        })?;
+        frames(&mut remote, &mut bank, &mut clock, |r, _| {
+            r.activity.lines().any(|l| l.text.contains("South"))
+        })?;
+
+        // The file it writes brings the mapping back with no pad there.
+        remote.finish();
+        let again = Remote::new(&dir, &quiet(), Instant::now());
+        assert!(again.problems.is_empty(), "{:?}", again.problems);
+        assert_eq!(again.engine.mappings.len(), 1, "saved");
+        assert_eq!(
+            again.engine.mappings[0].source,
+            Source::PadAxis {
+                device: Some("DualSense".into()),
+                axis: PadAxis::LeftX
+            },
+            "for this pad"
+        );
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_held_stick_costs_a_frame_no_allocation() -> Result<()> {
+        use strobe_io::{PadAxis, Signal};
+        let mut bank = one_slider()?;
+        let mut engine = Engine::default();
+        let source = Source::PadAxis {
+            device: None,
+            axis: PadAxis::LeftX,
+        };
+        let mut mapping = Mapping::new(source.clone(), Target::control("speed"));
+        mapping.speed = 0.01;
+        engine.mappings.push(mapping);
+        let mut banks = strobe_io::Banks {
+            scene: Some(&mut bank),
+            meta: None,
+        };
+        let mut out = Vec::new();
+        engine.handle(&source, Signal::Push(1.0), &mut banks, &mut out);
+        let counted = allocation_counter::measure(|| {
+            for _ in 0..1000 {
+                engine.tick(0.016, &mut banks, &mut out);
+            }
+        });
+        assert_eq!(counted.count_total, 0, "a thousand frames");
+        assert!(bank.target(0).is_some_and(|v| v[0] > 0.0), "and it moved");
+        Ok(())
+    }
+
+    #[test]
+    fn no_gamepad_on_the_command_line_is_not_saved() -> Result<()> {
+        let dir = dir("nogamepad")?;
+        let overrides = Overrides {
+            no_gamepad: true,
+            ..quiet()
+        };
+        let remote = Remote::new(&dir, &overrides, Instant::now());
+        assert!(!remote.gamepad.enabled, "off this run");
+        assert!(remote.current().gamepad.enabled, "on in the file");
+        remote.finish();
+        std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
 }

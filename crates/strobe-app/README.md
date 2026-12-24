@@ -141,6 +141,7 @@ Flags (from the clap `Cli`):
 | `--osc-port <n>` | `9000` | The UDP port, for this run. |
 | `--osc-all-interfaces` | off | Listen on every network interface, for this run only. OSC has no password (D172); never saved. |
 | `--no-midi` | off | Do not open MIDI input devices, for this run. |
+| `--no-gamepad` | off | Do not read game controllers, for this run (D1320). |
 | `--show-control <file>` | data dir's `show-control.json` | Read mappings, macros, fav slots and hotkeys from this file. |
 | `--screenshot <path>` | none | Render `--frames` frames, write `<path>-control.png` and `<path>-output.png`, exit. |
 | `--frames <n>` | `60` | Frames before the screenshot; requires `--screenshot`. |

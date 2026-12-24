@@ -331,6 +331,10 @@ pub enum Action {
     SetMidiDevice(String, bool),
     /// List the MIDI ports again now.
     RescanMidi,
+    /// Listen to game controllers, or stop.
+    SetPadsEnabled(bool),
+    /// Use the game controller with this key, or stop using it.
+    SetPad(String, bool),
     /// Save the controls as a preset of this name in the scene folder.
     SavePreset(String),
     /// Recall a preset of the playing scene.
@@ -1234,6 +1238,8 @@ mod kept_tests {
             | Action::SetMidiEnabled(_)
             | Action::SetMidiFeedback(_)
             | Action::SetMidiDevice(..)
+            | Action::SetPadsEnabled(_)
+            | Action::SetPad(..)
             | Action::StoreFav(_)
             | Action::ClearFav(_)
             | Action::RestoreFav { .. } => ShowControl,

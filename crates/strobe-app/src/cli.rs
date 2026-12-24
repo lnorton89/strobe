@@ -375,6 +375,9 @@ pub struct Cli {
     /// Do not open MIDI input devices.
     #[arg(long)]
     pub no_midi: bool,
+    /// Do not listen to game controllers.
+    #[arg(long)]
+    pub no_gamepad: bool,
     /// Read mappings, macros and fav slots from this file instead of
     /// `show-control.json` in the data directory.
     #[arg(long, value_name = "FILE")]
@@ -706,7 +709,7 @@ mod tests {
     fn osc_is_off_unless_asked_for_and_never_on_every_interface_by_default() -> Result<()> {
         let cli = Cli::try_parse_from(["strobe"])?;
         assert!(
-            !cli.osc && !cli.osc_all_interfaces && !cli.no_midi,
+            !cli.osc && !cli.osc_all_interfaces && !cli.no_midi && !cli.no_gamepad,
             "all off"
         );
         let cli = Cli::try_parse_from(["strobe", "--osc", "--osc-port", "9100"])?;
