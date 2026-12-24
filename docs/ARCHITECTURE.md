@@ -396,7 +396,9 @@ threads only ever hand values *to* it.
    With no playlist this step is absent and the live scene is advanced by step 4,
    with the mouse uniforms from the pointer over the output window (app::mouse;
    the show path takes them from its `Env`).
-4. Session::advance:
+4. Session::advance, skipped altogether while the scene is paused, when the
+   frame already drawn is presented again; a step runs it once at 1/60 s
+   (app::pause, D1342):
      a. scene clock += dt
      b. audio frame at that time: live snapshot (one atomic load + copy) or
         the synthetic track                                       (app::audio)

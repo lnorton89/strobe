@@ -45,6 +45,10 @@ which backend proved a claim.
 
 ### In flight
 
+- **Pause and step (D1342, D1343, 2026-12-24).** P stops a scene that runs by
+  itself on its frame (time, script, audio uniforms and feedback), O draws the
+  next one, and an Editor reload while paused comes back at the same instant.
+  A playlist keeps Hold. By tests on headless Mesa; the T480 check is U-38.
 - **One set of LLM clients for the forge and the app (D1284 to D1286,
   2026-12-24).** The forge's Anthropic, OpenAI and Google clients are now
   `strobe-llm`, with streamed text to a callback, cancel, typed errors,

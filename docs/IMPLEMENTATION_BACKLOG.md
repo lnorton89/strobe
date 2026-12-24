@@ -491,6 +491,14 @@
 - **Work:** mix the two ramps over a transition's progress; a palette list on the phone page; edit a palette's colours in the picker; time the stage on the T480 (UHD 620) and an HD 4000.
 - **Acceptance:** a render test that a frame half-way through a crossfade lies between the two palettes; the phone chooses one; the timings in BENCHMARKS.
 
+### U-38 Pause on a real machine
+- **Status:** Built (D1342, D1343, 2026-12-24): Pause and Step for one scene by itself, and a paused reload at the same moment. Session tests on headless Mesa, shell tests on the controls and keys. Not run on Windows or any real GPU.
+- **Priority:** P2.
+- **Evidence:** every run so far is llvmpipe or a test.
+- **Work:** on the T480, native and ANGLE-D3D11, with the output fullscreen on a second display: pause a feedback scene (07-reaction-diffusion) and watch it for a minute; step it; change the window size and resume; blackout and back while paused; Save and reload from the Editor while paused; load a playlist while paused.
+- **Acceptance:** the projector holds one unchanged frame without flicker, each step moves it once, the PAUSED mark is seen in every view, a playlist and another scene resume, recorded in `hardware/T480.md`.
+- **Dependencies:** the T480 and a second display.
+
 ## Epic C — SSF, scripting and shader compatibility
 
 ### C-01 Finish meta controls

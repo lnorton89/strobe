@@ -2410,3 +2410,17 @@ Mix costs what it did. The other four run one program with different numbers in
 it, so what differs between them here is the noise (their p95 says so): native
 Multiply and Mask, the quietest rows, cost what Mix costs. Not measured: the
 ThinkPad T480, and a quiet machine.
+
+## 2026-12-24: pause (D1342)
+
+A running scene takes the same path as before: one flag is read, and the
+advance is the same call. `cargo run --release -p strobe-bench -- --size
+1280x720` on llvmpipe in a cloud container, master at bbbbe80 against the
+branch: all 30 PNGs byte-identical; mean frame times differ by up to 22 % in
+both directions, which is this machine's noise. The bench does not run the
+app's frame loop. The pause button under the preview is one more icon button with a tooltip:
+a steady Perform frame makes 15 more allocations (974..983 on master at
+aa62ddf, 989..998 with it), so its ceiling (D800) went from 990 to 1005. The
+Editor state, added since, pays the same (1159..1168 without the button,
+1174..1183 with it): 1170 to 1190.
+Not measured: any real GPU.

@@ -129,6 +129,7 @@ pub fn draw(ctx: &Context, theme: &Palette, model: &mut Model<'_>, actions: &mut
         can_step: model.transport.can_step,
         playing: model.controls.is_some(),
         generating: model.generate.running.is_some(),
+        paused: model.transport.paused,
     };
     let sources = Sources {
         bindings: model.remote.bindings,

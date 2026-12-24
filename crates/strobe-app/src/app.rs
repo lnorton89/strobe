@@ -136,6 +136,7 @@ use crate::localtime::LocalDate;
 use crate::mouse::{Button, MouseTracker};
 use crate::onair::{OnAir, Told, recovered_text};
 use crate::outwindow::{Change, OutWindow};
+use crate::pause::{self, Pause};
 use crate::perf::{self, Performance};
 use crate::placement::{self, MONITOR_INSET, Place, Screen, Seen};
 use crate::prerender::FirstTime;
@@ -1298,6 +1299,8 @@ struct Running {
     scan_error: Option<String>,
     /// The output is blacked out (the shown output stays dark).
     blackout: bool,
+    /// The free-running scene is stopped on its last frame (D1342).
+    pause: Pause,
     /// The test card is on the output and the senders (M-11), and when it
     /// came on, which moves its bar.
     test_card_since: Option<Instant>,
@@ -1842,6 +1845,7 @@ impl Running {
             library_rev: 1,
             scan_error: scan_error.clone(),
             blackout: dark,
+            pause: Pause::default(),
             test_card_since: None,
             blackout_ramp: fade::Ramp::at(if dark { 1.0 } else { 0.0 }),
             blackout_once: None,
@@ -3486,6 +3490,8 @@ impl Running {
             deck_sized: false,
             deck_drawn: false,
             deck_commit: false,
+            // The frame it was stopped on went with the context (D1342).
+            pause: Pause::default(),
             pending_load: None,
             // Its programs died with the lost context.
             loading: None,
@@ -5134,6 +5140,41 @@ impl Running {
         }
     }
 
+    /// Lets a paused scene run again, saying `why` in the log.
+    fn resume(&mut self, why: &str) {
+        if self.pause.is_paused() {
+            self.pause.resume();
+            log::info!("pause ended: {why}");
+        }
+    }
+
+    /// What decides whether the scene may be paused, or stay so (D1342).
+    fn pause_situation(&self) -> pause::Situation {
+        pause::Situation {
+            scene: self.stack.session.is_some(),
+            playlist: self.stack.show.is_some(),
+            changing: self.stack.hand_fade.is_some(),
+            mixing: self.deck.mixing()
+                || self.deck.taking()
+                || self.stage_mix.is_some_and(|mix| mix > 0.0),
+        }
+    }
+
+    /// Pauses the scene, or lets it run. Says why where it cannot pause.
+    fn toggle_pause(&mut self) {
+        if self.pause.is_paused() {
+            self.resume("asked for");
+            return;
+        }
+        match pause::refusal(self.pause_situation()) {
+            Ok(()) => {
+                self.pause.pause();
+                log::info!("paused");
+            }
+            Err(why) => self.say(Tone::Info, why),
+        }
+    }
+
     /// Tells a show that just took over whether the output is blacked out, so
     /// its clock, and the position it saves, say so too (D1141).
     fn show_blackout(&mut self) {
@@ -5538,6 +5579,17 @@ impl Running {
                 log::info!("meta: {taken} output setting(s) carried over");
             }
             session.palette.carry_from(&old.palette);
+        }
+        // A paused scene reloaded keeps its moment and stays paused; any
+        // other scene runs (D1342, D1343).
+        match self
+            .stack
+            .session
+            .as_ref()
+            .filter(|old| self.pause.is_paused() && old.dir == session.dir)
+        {
+            Some(old) => session.resume_moment(old, &mut self.audio),
+            None => self.resume("another scene was loaded"),
         }
         let old_stamp = std::mem::replace(&mut self.live_stamp, stamp);
         // What this load replaces, for Ctrl+Z (U-20, D968).
@@ -9866,6 +9918,8 @@ impl Running {
                     );
                 }
                 Action::SetBlackout(on) => self.set_blackout(on),
+                Action::TogglePause => self.toggle_pause(),
+                Action::StepFrame => self.pause.step(),
                 Action::Quit => self.quit = true,
                 Action::SetCustomTitleBar(on) => {
                     self.ui_state.custom_title_bar = on;
@@ -10327,6 +10381,7 @@ impl Running {
             remaining,
             held,
             self.blackout,
+            self.pause.is_paused(),
             self.output_shown(),
             lan::audio_status(self.audio.is_live(), self.audio.can_capture()),
         );
@@ -10991,19 +11046,22 @@ impl Running {
         if !self.make_current(surface) {
             return;
         }
-        if !shown {
+        // A paused frame times nothing, so what the last frames measured is
+        // read here too, or the GPU watch would see work that never ends.
+        if !shown || self.pause.is_paused() {
             // Nothing is swapped, so nothing paces the CPU against the GPU:
             // read what has finished, and sit this frame out while the whole
             // timer ring is still waiting.
             if let Some(change) = self.stack.perf.poll(started) {
                 self.scale_changed(&change);
             }
-            if self.stack.perf.backlogged() {
+            if !shown && self.stack.perf.backlogged() {
                 return;
             }
         }
         let measured = self.stats.begin(started);
-        if shown {
+        // A paused frame draws nothing to judge the scale by (D1342).
+        if shown && !self.pause.is_paused() {
             // The interval since the last frame start, a CPU timestamp: not
             // quantised to the refresh, so the controller counts misses over
             // a window's span, where the jitter cancels (D314, D315).
@@ -11040,7 +11098,10 @@ impl Running {
             show.note_gap(wall_dt);
         }
         let window = [size.width as i32, size.height as i32];
-        self.settle_resize([size.width, size.height], started);
+        // A resize would clear the picture a paused scene stands on.
+        if !self.pause.is_paused() {
+            self.settle_resize([size.width, size.height], started);
+        }
         self.drain_remote(started);
         self.drain_lan(started);
         self.projectors.maintain(started);
@@ -11096,7 +11157,16 @@ impl Running {
             self.settle_preparation(surface, false);
         }
         let begun = show_ready || self.stack.session.is_some();
-        if begun {
+        // Before anything is drawn: a playlist, a change or a mix since the
+        // last frame ends a pause (D1342).
+        if self.pause.is_paused()
+            && let Err(why) = pause::refusal(self.pause_situation())
+        {
+            self.resume(why);
+        }
+        let advance = self.pause.frame_dt(dt);
+        let timed = begun && !self.pause.is_paused();
+        if timed {
             // The GPU timer brackets everything this frame renders: the live
             // scene, a playlist's outgoing and warming scenes, the mix, and
             // when the output is shown the blit to it. Its result arrives a
@@ -11128,7 +11198,9 @@ impl Running {
         if new_song {
             if self.stack.show.is_some() {
                 self.run_show(Show::song_changed);
-            } else if let Some(session) = self.stack.session.as_mut() {
+            } else if let Some(session) = self.stack.session.as_mut()
+                && advance.is_some()
+            {
                 session.song_change();
             }
         }
@@ -11154,7 +11226,9 @@ impl Running {
             self.autosave_playlist(dt);
             self.sync_playing(started);
             self.save_targets(dt);
-        } else if let Some(session) = self.stack.session.as_mut() {
+        } else if let Some(session) = self.stack.session.as_mut()
+            && let Some(dt) = advance
+        {
             let render = session.player.render_size();
             let mouse = self.mouse.uniforms([size.width, size.height], render);
             session.advance(dt, &mut self.audio, mouse, self.local_date.now());
@@ -11210,7 +11284,9 @@ impl Running {
             gl.clear([0.0, 0.0, 0.0, 1.0]);
         }
         if begun {
-            change = self.stack.perf.end(started);
+            if timed {
+                change = self.stack.perf.end(started);
+            }
             self.step_pulse(started);
         }
         if let Some(change) = change {
@@ -11488,7 +11564,9 @@ impl Running {
         let live = stack
             .session
             .as_ref()
-            .filter(|_| !composited && vr.immersive());
+            // Paused, the headset gets the frozen picture: the eyes would
+            // be drawn again with the sound of now (D1342).
+            .filter(|_| !composited && !self.pause.is_paused() && vr.immersive());
         // The eyes get the output's look too: master, colour, mirrors.
         let meta = live.map(Session::meta_values);
         let changed = vr.frame(
@@ -11952,6 +12030,7 @@ impl Running {
                 cue: None,
                 scene_time,
                 blackout: self.blackout,
+                paused: self.pause.is_paused(),
                 can_step: next.is_some() && next != self.playing,
                 back: name_of(back),
                 browsed: self.ui_state.browser.is_narrowed(),
@@ -12449,6 +12528,7 @@ fn show_transport<'a>(
         cue,
         scene_time,
         blackout,
+        paused: false,
         can_step: ready,
         back: None,
         browsed: false,
@@ -12871,6 +12951,8 @@ fn command_action(command: CommandId, blackout: bool) -> Option<Action> {
         CommandId::ExtendCue => Some(Action::ExtendCue),
         CommandId::RestartCue => Some(Action::RestartCue),
         CommandId::SkipSection => Some(Action::SkipSection),
+        CommandId::TogglePause => Some(Action::TogglePause),
+        CommandId::StepFrame => Some(Action::StepFrame),
         CommandId::RecordMoves => Some(Action::RecordMoves),
         CommandId::ClearMoves => Some(Action::ClearMoves),
         CommandId::ToggleBlackout => Some(Action::SetBlackout(!blackout)),

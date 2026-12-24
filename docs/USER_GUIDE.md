@@ -363,6 +363,12 @@ recording device.
   apply at once and are saved; `--vr` and its options win for one run and
   the page says which they hold. A build without `--features vr`, which
   every download is, has no VR page.
+- **Pause** (P, or the button under the preview; Ctrl+Shift+Space while typing in
+  the Editor) stops a scene that runs by itself on the frame it is showing,
+  and **Step** (O, Ctrl+Shift+O) draws the next one. PAUSED shows on the
+  preview and in the title bar. Save and reload while paused comes back at
+  the same instant, though a scene's trails start over. With a playlist
+  loaded, use Hold.
 - **Show output** / F11 as above. **Blackout** (B, or the button) darkens
   the output while the scene keeps running in the preview.
 - For a machine that starts Strobe by itself (a venue PC), put the output

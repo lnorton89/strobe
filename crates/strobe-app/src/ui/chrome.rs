@@ -663,6 +663,13 @@ fn health(
         .on_hover_text("BLACKOUT: the output is dark. Press B to bring it back.");
     }
 
+    // A paused scene shows in every view too: the projector is on one
+    // frame (D1342).
+    if model.transport.paused {
+        widgets::status_chip_over(ui, Icon::Pause, "Paused", theme.warning, Some(theme.app))
+            .on_hover_text("PAUSED: the output is on one frame. Press P to resume.");
+    }
+
     // An output nobody sees is a warning, and keeps its words in a compact
     // bar: in a show it is the first thing to know (D1153).
     let unseen = model.output_unseen();

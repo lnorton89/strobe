@@ -319,6 +319,15 @@ pub fn preview_in(
             StrokeKind::Inside,
         );
     }
+    if model.transport.paused && !blackout {
+        // A frozen picture must not pass for a slow one (D1342).
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::ZERO,
+            Stroke::new(3.0, theme::rgb(theme.warning)),
+            StrokeKind::Inside,
+        );
+    }
     let chip = badges(ui, model, theme, rect, actions, offer);
     if compact {
         ui.allocate_rect(area, Sense::hover());
@@ -377,8 +386,18 @@ fn badges(
                     theme.warning,
                     Some(theme.app),
                 );
-            } else {
+            } else if !model.transport.paused {
                 widgets::status_chip_over(ui, Icon::Play, "LIVE", theme.accent, Some(theme.app));
+            }
+            // In LIVE's place, or beside the reason nothing is live.
+            if model.transport.paused {
+                widgets::status_chip_over(
+                    ui,
+                    Icon::Pause,
+                    "PAUSED",
+                    theme.warning,
+                    Some(theme.app),
+                );
             }
         });
     });

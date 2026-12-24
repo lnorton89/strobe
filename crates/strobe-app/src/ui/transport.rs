@@ -257,7 +257,7 @@ fn transport_row(
                 } else {
                     "Hold the cue: freeze its clock so it does not end (Space)"
                 };
-                if widgets::transport_button(ui, theme, Icon::Pause, look, tip).clicked() {
+                if widgets::transport_button(ui, theme, Icon::Hold, look, tip).clicked() {
                     actions.push(Action::ToggleHold);
                 }
             }
@@ -266,7 +266,7 @@ fn transport_row(
                 let hold = widgets::transport_button(
                     ui,
                     theme,
-                    Icon::Pause,
+                    Icon::Hold,
                     Look::Unavailable,
                     "Hold needs a playlist: open one in Playlist.",
                 );

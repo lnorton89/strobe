@@ -207,6 +207,8 @@ pub struct Availability {
     pub playing: bool,
     /// A generate-controls worker is running already.
     pub generating: bool,
+    /// The scene is paused, so it can be stepped.
+    pub paused: bool,
 }
 
 /// Every command entry, in table order: the commands, the panes, then the
@@ -425,6 +427,9 @@ fn unavailable(command: CommandId, availability: Availability) -> Option<&'stati
         CommandId::NextScene | CommandId::PrevScene if !availability.can_step => {
             Some("only one scene")
         }
+        CommandId::TogglePause if availability.playlist => Some("a playlist is running: use Hold"),
+        CommandId::TogglePause if !availability.playing => Some("no scene playing"),
+        CommandId::StepFrame if !availability.paused => Some("pause the scene first"),
         CommandId::GenerateControls if !availability.playing => Some("no scene playing"),
         CommandId::GenerateControls if availability.generating => Some("already measuring"),
         CommandId::ToggleHold
@@ -437,6 +442,8 @@ fn unavailable(command: CommandId, availability: Availability) -> Option<&'stati
         | CommandId::ClearMoves
         | CommandId::NextScene
         | CommandId::PrevScene
+        | CommandId::TogglePause
+        | CommandId::StepFrame
         | CommandId::ToggleBlackout
         | CommandId::BlackoutOn
         | CommandId::BlackoutOff
@@ -822,6 +829,7 @@ mod tests {
                 can_step: true,
                 playing: true,
                 generating: false,
+                paused: false,
             },
             &["Show".to_string()],
         )

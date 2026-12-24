@@ -141,6 +141,9 @@ pub enum Icon {
     Appearance,
     /// A keyboard: a case with a row of keys and a space bar.
     Keyboard,
+    /// Hold the cue: a padlock with a clock hand, apart from Pause's bars
+    /// (D1342).
+    Hold,
 }
 
 /// One stroked part of an icon, in grid space.
@@ -375,6 +378,11 @@ impl Icon {
                 Seg::Dot(11.5, 7.0),
                 Seg::Open(&[(5.0, 10.0), (11.0, 10.0)]),
             ],
+            Self::Hold => &[
+                Seg::Closed(&[(3.0, 7.0), (13.0, 7.0), (13.0, 14.0), (3.0, 14.0)]),
+                Seg::Open(&[(5.0, 7.0), (5.0, 3.0), (11.0, 3.0), (11.0, 7.0)]),
+                Seg::Open(&[(8.0, 9.0), (8.0, 11.0), (10.0, 11.0)]),
+            ],
         }
     }
 }
@@ -424,7 +432,7 @@ mod tests {
     /// Every icon the enum names, so a new variant is drawn by the tests
     /// below without anyone remembering to add it. Kept in declaration
     /// order: the check below reads each entry's discriminant.
-    const ALL: [Icon; 41] = [
+    const ALL: [Icon; 42] = [
         Icon::Perform,
         Icon::Library,
         Icon::Playlist,
@@ -466,6 +474,7 @@ mod tests {
         Icon::Plus,
         Icon::Appearance,
         Icon::Keyboard,
+        Icon::Hold,
     ];
 
     // `ALL` names each icon exactly once, checked when the tests are

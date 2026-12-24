@@ -112,6 +112,7 @@ pub mod output_monitor;
 pub mod outwindow;
 pub mod pacing;
 pub mod palette;
+pub mod pause;
 pub mod perf;
 pub mod perf_feed;
 pub mod perf_watch;

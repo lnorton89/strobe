@@ -76,6 +76,7 @@ pub fn symbol(icon: Icon) -> (&'static str, char) {
         Icon::Plus => ("add", ms::ICON_ADD),
         Icon::Appearance => ("palette", ms::ICON_PALETTE),
         Icon::Keyboard => ("keyboard", ms::ICON_KEYBOARD),
+        Icon::Hold => ("lock_clock", ms::ICON_LOCK_CLOCK),
     }
 }
 

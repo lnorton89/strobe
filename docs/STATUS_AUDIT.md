@@ -449,6 +449,12 @@ driver, AMD.md Task A14, below).
 
 ## P1: performer-facing UI
 
+- [ ] Pause, step and the paused reload (D1342, D1343) on real hardware
+  (U-38). Built and tested on headless Mesa only: session tests (TIME,
+  FRAMECOUNT and the feedback buffer stand, one step is one frame, a paused
+  reload restores time and controls) and shell tests on the buttons, keys and
+  marks. No Windows run, no real GPU, no projector.
+
 The egui UI was an engineering shell and is now at stage 1 of Contextual Perform (evidence below). The research conclusion was
 **Contextual Perform**: a persistent preview and output status, transport
 and cues, performance macros and health. The scene browser and inspector
