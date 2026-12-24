@@ -31,26 +31,65 @@ use std::path::{Path, PathBuf};
 
 /// Reads and parses a playlist file.
 pub fn load(path: &Path) -> Result<Playlist, PlaylistError> {
-    let text = fs::read_to_string(path).map_err(|source| PlaylistError::Io {
+    let text = read_text(path).map_err(|source| PlaylistError::Io {
         path: path.to_path_buf(),
         source,
     })?;
-    Ok(parse::parse(&text)?)
+    Ok(parse::parse(text.trim_start_matches(MARK))?)
+}
+
+/// U+FEFF at the start of a file: a byte-order mark, not text.
+const MARK: char = '\u{feff}';
+
+/// The text of `path`, whatever a Windows editor saved it as: UTF-8, or the
+/// UTF-16 of Notepad's "Unicode" and of `>` in Windows PowerShell.
+fn read_text(path: &Path) -> std::io::Result<String> {
+    let invalid = |why| std::io::Error::new(std::io::ErrorKind::InvalidData, why);
+    let bytes = fs::read(path)?;
+    let unit: fn([u8; 2]) -> u16 = match bytes.get(..2) {
+        Some([0xFF, 0xFE]) => u16::from_le_bytes,
+        Some([0xFE, 0xFF]) => u16::from_be_bytes,
+        Some(_) | None => {
+            return String::from_utf8(bytes)
+                .map_err(|_| invalid("it is not UTF-8 text; save it again as UTF-8 in an editor"));
+        }
+    };
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| unit(*pair))
+        .collect();
+    String::from_utf16(&units)
+        .map_err(|_| invalid("it is UTF-16 that does not decode; save it again as UTF-8"))
 }
 
 /// Writes `playlist` to `path`, atomically. Over an existing file, the
 /// file's comments and layout are kept wherever the content still matches
-/// ([`merge::keep_layout`], D231); if that text would not read back to
-/// exactly `playlist`, the canonical text is written instead.
+/// ([`merge::keep_layout`], D231), and so are a byte-order mark and Windows
+/// line ends; if that text would not read back to exactly `playlist`, the
+/// canonical text is written instead.
 pub fn save(playlist: &Playlist, path: &Path) -> Result<(), PlaylistError> {
     keep_previous(path)?;
     let fresh = write::to_toml(playlist);
-    let text = match fs::read_to_string(path) {
+    let text = match read_text(path) {
         Ok(original) => {
-            let merged = merge::keep_layout(&original, &fresh);
-            match parse::parse(&merged) {
+            let marked = original.starts_with(MARK);
+            let original = original.trim_start_matches(MARK);
+            let merged = merge::keep_layout(original, &fresh);
+            let text = match parse::parse(&merged) {
                 Ok(read) if read == *playlist => merged,
                 Ok(_) | Err(_) => fresh,
+            };
+            let text = if original.contains("\r\n") {
+                text.replace("\r\n", "\n").replace('\n', "\r\n")
+            } else {
+                text
+            };
+            if marked {
+                format!("{MARK}{text}")
+            } else {
+                text
             }
         }
         Err(_) => fresh,
@@ -144,12 +183,38 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), PlaylistError> {
         let _ = fs::remove_file(&temp);
         return Err(io(source));
     }
-    if let Err(source) = fs::rename(&temp, path) {
+    if let Err(source) = replace(&temp, path) {
         // Do not leave the temporary file behind if the rename failed.
         let _ = fs::remove_file(&temp);
         return Err(io(source));
     }
     Ok(())
+}
+
+/// Renames `temp` over `path`, trying again for a moment while Windows says
+/// that somebody has it open: a virus scanner, OneDrive or a backup reads a
+/// file just written, and lets it go a few milliseconds later (D1290).
+fn replace(temp: &Path, path: &Path) -> std::io::Result<()> {
+    /// `ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION`, `ERROR_LOCK_VIOLATION`.
+    const HELD: [i32; 3] = [5, 32, 33];
+    /// Tries after the first, and the wait before each.
+    const AGAIN: usize = 10;
+    const WAIT: std::time::Duration = std::time::Duration::from_millis(20);
+    for _ in 0..AGAIN {
+        match fs::rename(temp, path) {
+            Err(error)
+                if cfg!(windows)
+                    && error
+                        .raw_os_error()
+                        .is_some_and(|code| HELD.contains(&code))
+                    && !path.is_dir() =>
+            {
+                std::thread::sleep(WAIT);
+            }
+            done => return done,
+        }
+    }
+    fs::rename(temp, path)
 }
 
 /// `dir/name.ext` becomes `dir/.name.ext.tmp`.
@@ -201,6 +266,77 @@ mod tests {
         assert!(text.starts_with("# Friday."), "the header stays: {text}");
         assert!(text.contains("# opener"), "the cue's comment stays: {text}");
         assert_eq!(load(&path)?, playlist, "and it reads back to the edit");
+        Ok(())
+    }
+
+    #[test]
+    fn a_playlist_edited_in_notepad_keeps_its_comments_mark_and_line_ends() -> Result<()> {
+        let scratch = Scratch::new("notepad")?;
+        let path = scratch.0.join("Fr\u{e9}d\u{e9}ric, 100% & [x].toml");
+        let plain = "# Friday.\r\nname = \"show\"\r\n\r\n[[sections]]\r\nname = \"s\"\r\ncues = [\r\n  # opener\r\n  { scene = \"a\" },\r\n]\r\n";
+        for mark in ["", "\u{feff}"] {
+            fs::write(&path, format!("{mark}{plain}"))?;
+            let mut playlist = load(&path)?;
+            if let Some(section) = playlist.sections.first_mut() {
+                section.cues.push(Cue::new(SceneRef::Library("b".into())));
+            }
+            playlist.name = "two".into();
+            save(&playlist, &path)?;
+            let text = fs::read_to_string(&path)?;
+            assert!(
+                text.starts_with(&format!("{mark}# Friday.")),
+                "the mark and the header stay: {text:?}"
+            );
+            assert!(text.contains("# opener"), "the comment stays: {text:?}");
+            assert_eq!(
+                text.matches('\n').count(),
+                text.matches("\r\n").count(),
+                "one kind of line end: {text:?}"
+            );
+            assert_eq!(load(&path)?, playlist, "and it reads back");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_playlist_saved_as_unicode_text_is_read() -> Result<()> {
+        // Notepad's "Unicode", and `>` in Windows PowerShell.
+        let scratch = Scratch::new("utf16")?;
+        let path = scratch.0.join("show.toml");
+        let text = "\u{feff}name = \"caf\u{e9}\"\n\n[[sections]]\nname = \"s\"\ncues = [{ scene = \"a\" }]\n";
+        let little: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let big: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        for bytes in [little, big] {
+            fs::write(&path, bytes)?;
+            assert_eq!(load(&path)?.name, "caf\u{e9}", "read as what it is");
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_save_waits_for_a_program_that_has_the_file_open_for_a_moment() -> Result<()> {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let scratch = Scratch::new("held")?;
+        let path = scratch.0.join("show.toml");
+        let mut playlist = Playlist::new("one");
+        save(&playlist, &path)?;
+        // A virus scanner or OneDrive: reading, and nobody may replace it.
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)?;
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            drop(held);
+        });
+        playlist.name = "two".into();
+        let saved = save(&playlist, &path);
+        reader
+            .join()
+            .map_err(|_| anyhow::anyhow!("the reader died"))?;
+        saved?;
+        assert_eq!(load(&path)?.name, "two", "saved once it was let go");
         Ok(())
     }
 

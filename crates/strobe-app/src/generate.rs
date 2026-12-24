@@ -487,7 +487,7 @@ fn files_in(dir: &Path) -> io::Result<Vec<PathBuf>> {
 /// Saves generated controls into the scene they were made for (D488): the
 /// files of `written` (the reviewed copy) that the generator rewrites and
 /// that differ from `source`'s are written over `source`'s, each replaced
-/// file first backed up under `backups` for scene `name` (the Editor's
+/// file first backed up under `backups` for that scene (the Editor's
 /// backups, so Restore backup undoes it). Returns the files written, as
 /// paths inside the scene.
 ///
@@ -502,7 +502,6 @@ pub fn save_into(
     written: &Path,
     source: &Path,
     backups: &Path,
-    name: &str,
     since: SystemTime,
 ) -> Result<Vec<String>, String> {
     let read =
@@ -535,7 +534,7 @@ pub fn save_into(
     for (relative, target, old, new) in changes {
         let label = relative.to_string_lossy().replace('\\', "/");
         if let Some(old) = old {
-            crate::editor::backup(backups, name, &label, &old)
+            crate::editor::backup(backups, source, &label, &old)
                 .map_err(|e| format!("backing up {label}: {e}"))?;
         }
         crate::editor::write_atomically(&target, &new)
@@ -602,7 +601,6 @@ mod tests {
             &pair.root.join("copy"),
             &pair.root.join("source"),
             &backups,
-            "demo",
             since,
         )
         .map_err(anyhow::Error::msg)?;
@@ -622,7 +620,8 @@ mod tests {
             "a picture taken since is not overwritten with the old one"
         );
         assert_eq!(
-            crate::editor::latest_backup(&backups, "demo", "main.glsl").as_deref(),
+            crate::editor::latest_backup(&backups, &pair.root.join("source"), "main.glsl")
+                .as_deref(),
             Some("x * 2.0"),
             "what it replaced is backed up where the Editor's Restore finds it"
         );
@@ -644,7 +643,6 @@ mod tests {
             &pair.root.join("copy"),
             &pair.root.join("source"),
             &pair.root.join("backups"),
-            "demo",
             since + Duration::from_secs(1800),
         );
         assert!(

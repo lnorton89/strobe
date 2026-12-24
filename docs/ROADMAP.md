@@ -45,6 +45,12 @@ which backend proved a claim.
 
 ### In flight
 
+- **The operating-system sweep (D1290 to D1293, 2026-12-23).** A shutdown or a
+  log-off of Windows saves and closes like any exit; a fullscreen output whose
+  projector goes leaves the operator's screen and returns with it; saves wait for
+  a virus scanner or OneDrive; folders with commas open; the Editor keeps what
+  another program saved; paths are saved whole. Not checked: a real log-off, a
+  real unplug.
 - **Any control reacts (D1219 to D1224, 2026-12-23).** Right-click a control and
   it moves with a band, an event (beat, downbeat, drop, breakdown, new song) or an LFO, with
   attack, release and amount, round the value the operator set, which nothing
@@ -706,16 +712,17 @@ which backend proved a claim.
   once per context (the driver's first-draw cost, paid there instead of by
   the first scene).
 
-- **Render scale and pinned scenes (D280), built, not yet re-run on the
-  RX 580:** a scene with a root `WIDTH` x `HEIGHT`, a literal buffer pass of
+- **Render scale and pinned scenes (D280, D1240), run on
+  the RX 580:** a scene with a root `WIDTH` x `HEIGHT`, a literal buffer pass of
   that size, and a shader that reads it with `texelFetch` draws its final
   pass at that size (2 of Synesthesia's 90: `neon_city`, which now shows the
   whole city at every scale, and `entombed_silicon_dreams`). The nine that
-  sample such a pass by uv keep the render-scale lever. Adaptive resolution
-  leaves a pinned scene at the ceiling, and for every scene undoes a drop
+  sample such a pass by uv keep the render-scale lever. Since D1240 the frame
+  itself shrinks with the render scale, so adaptive resolution governs these
+  scenes too, unless they count on its pixels. For every scene it undoes a drop
   that cut under 15% of GPU time per halving; two such verdicts in a row
   lock lowering for 30 s (doubling on each re-lock) or until the next scene.
-  Open: the RX 580 re-run (AMD.md).
+  Numbers in BENCHMARKS.md, 2026-12-23.
 
 - **Chromatic Rise scene (2026-10-13):** added
   `scenes/13-chromatic-rise.synScene`, an original procedural interpretation
