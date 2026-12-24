@@ -21,7 +21,7 @@
 //! Without EGL these tests report a skip and pass, unless
 //! `STROBE_REQUIRE_HEADLESS_GL` is set (CI's Linux job).
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use std::path::PathBuf;
 use strobe_app::audio::AudioInput;
 use strobe_app::library::{Entry, Library};
@@ -1775,6 +1775,96 @@ fn next_during_a_crossfade_does_not_pop_the_picture() -> Result<()> {
         assert!(
             end[2] > 250 && end[0] == 0 && end[1] == 0,
             "{api:?}: the fade ends on the new scene, got {end:?}"
+        );
+        show.finish();
+    }
+    Ok(())
+}
+
+#[test]
+fn a_crossfade_takes_the_output_from_one_cues_palette_to_the_next() -> Result<()> {
+    use strobe_scene::palette::{Crossing, Library};
+    const WHITE: &str = "vec4 renderMain() { return vec4(1.0); }";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let library = library_of(
+            &format!("fade-palette-{api:?}"),
+            &[("one", "{}", WHITE), ("two", "{}", WHITE)],
+        )?;
+        let palettes = Library::default();
+        // White is drawn as a palette's lightest colour.
+        let lightest = |name: &str| -> Result<[f32; 3]> {
+            let palette = palettes.find(name).context("a built-in palette")?;
+            Ok(strobe_scene::palette::Ramp::new(palette.colours())
+                .context("it has colours")?
+                .at(1.0)
+                .map(|c| c * 255.0))
+        };
+        let (old, new) = (lightest("Ember")?, lightest("Deep water")?);
+        let apart = (0..3).map(|c| (old[c] - new[c]).abs()).fold(0.0, f32::max);
+        assert!(apart > 60.0, "the two differ: {old:?} and {new:?}");
+        let mut playlist = Playlist::new("fade palette");
+        let mut section = Section::new("all");
+        for (scene, palette, how) in [
+            ("one", "Ember", TransitionSpec::cut()),
+            ("two", "Deep water", TransitionSpec::crossfade(2.0)),
+        ] {
+            let mut cue = cue_of(scene, 3.0, how);
+            cue.settings.palette = Some(palette.to_string());
+            section.cues.push(cue);
+        }
+        playlist.sections.push(section);
+        let mut rig = Rig::new(&headless)?;
+        let mut post = strobe_gfx::Post::new(rig.gl, &rig.caps, SIZE)?;
+        let mut show = Show::new(None, playlist, &library.library, None, None);
+        rig.load(&mut show)?;
+        let mut crossing = Crossing::default();
+        let mut last: Option<[f32; 3]> = None;
+        let (mut mixed, mut largest) = (0, 0.0_f32);
+        for _ in 0..(6 * 60 - 30) {
+            rig.frame(&mut show);
+            let Some(session) = rig.active.as_mut() else {
+                continue;
+            };
+            assert_eq!(session.palette.resolve(&palettes), None, "both are known");
+            let values = session.meta_values();
+            let drawn = crossing.step(show.crossing(), values.drawn_palette());
+            let source = if show.composited() {
+                rig.compositor.output_texture()
+            } else {
+                session.player.output_texture()
+            };
+            post.apply(source, &values.with_drawn_palette(drawn))?;
+            let pixels = post.read_output();
+            let px = pixels.get(..3).context("a pixel")?;
+            let now = [px[0], px[1], px[2]].map(f32::from);
+            if let Some(last) = last {
+                let step = (0..3).map(|c| (now[c] - last[c]).abs()).fold(0.0, f32::max);
+                largest = largest.max(step);
+            }
+            last = Some(now);
+            mixed += usize::from(show.crossing().is_some());
+            if let Some((_, share)) = show.crossing() {
+                for c in 0..3 {
+                    let want = old[c] + (new[c] - old[c]) * share;
+                    assert!(
+                        (now[c] - want).abs() < 3.0,
+                        "{api:?}: at {share}: {now:?}, channel {c} for {want}"
+                    );
+                }
+            }
+        }
+        assert!(mixed > 100, "{api:?}: a two-second fade, {mixed} frames");
+        assert!(
+            largest < 6.0,
+            "{api:?}: no frame jumps to the next palette: {largest} levels"
+        );
+        let end = last.context("frames were drawn")?;
+        assert!(
+            (0..3).all(|c| (end[c] - new[c]).abs() < 3.0),
+            "{api:?}: it ends in the second cue's: {end:?} for {new:?}"
         );
         show.finish();
     }

@@ -71,7 +71,7 @@ use crate::caps::Caps;
 use crate::gl::{Format, Framebuffer, Gl, Program, Sampling, Stage, Texture, VertexArray};
 use strobe_scene::assemble::{self, Dialect};
 use strobe_scene::meta::MetaValues;
-use strobe_scene::palette::MAX_COLOURS;
+use strobe_scene::palette::MAX_STOPS;
 
 /// Why the post stage could not be built or resized.
 #[derive(Debug, thiserror::Error)]
@@ -98,7 +98,7 @@ struct Locations {
     limit_low: Option<glow::UniformLocation>,
     limit_high: Option<glow::UniformLocation>,
     palette: Option<glow::UniformLocation>,
-    stops: [Option<glow::UniformLocation>; MAX_COLOURS],
+    stops: [Option<glow::UniformLocation>; MAX_STOPS],
 }
 
 /// The post program and the target it renders into.
@@ -237,7 +237,9 @@ impl Post {
             gl.uniform_vec2(loc, [amount, count]);
         }
         if let Some((ramp, _)) = palette {
-            for (loc, stop) in self.at.stops.iter().zip(ramp.stops()) {
+            // Five at most, but for a mix of two palettes (D1345).
+            let stops = ramp.stops().iter().take(ramp.count());
+            for (loc, stop) in self.at.stops.iter().zip(stops) {
                 if let Some(loc) = loc {
                     gl.uniform_vec3(loc, *stop);
                 }
@@ -317,7 +319,7 @@ uniform float u_invert;
 uniform vec4 u_limit_low;
 uniform vec4 u_limit_high;
 uniform vec2 u_palette;
-uniform vec3 u_stops[5];
+uniform vec3 u_stops[60];
 out vec4 frag;
 vec3 rgb_to_hsv(vec3 c) {
     vec4 k = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);

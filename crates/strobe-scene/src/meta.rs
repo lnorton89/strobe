@@ -414,6 +414,15 @@ impl MetaValues {
         self
     }
 
+    /// These values with the picture put into `drawn`, whatever the bank says
+    /// of how far (D1345).
+    #[must_use]
+    pub fn with_drawn_palette(mut self, drawn: Option<crate::palette::Drawn>) -> Self {
+        self.palette = drawn.map(|(ramp, _)| ramp);
+        self.palette_amount = drawn.map_or(self.palette_amount, |(_, amount)| amount);
+        self
+    }
+
     /// The palette the stage draws and how far, or `None` when it draws
     /// none: no palette chosen, or an amount too small to see.
     pub fn drawn_palette(&self) -> Option<(Ramp, f32)> {

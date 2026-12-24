@@ -31,6 +31,11 @@
 /// The most colours a palette holds.
 pub const MAX_COLOURS: usize = 5;
 
+/// The most stops a [`Ramp`] has. A palette's sit at equal steps, 1 to 5 of
+/// them, and 60 divides by each: two palettes mixed on 60 steps have every
+/// bend of both, so the mix is exact (D1345).
+pub const MAX_STOPS: usize = 60;
+
 /// The longest palette name, in characters.
 pub const MAX_NAME: usize = 48;
 
@@ -130,7 +135,7 @@ pub fn from_hex(text: &str) -> Option<Rgb8> {
 /// channel, a fixed size so a frame copies it and allocates nothing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ramp {
-    stops: [[f32; 3]; MAX_COLOURS],
+    stops: [[f32; 3]; MAX_STOPS],
     count: u8,
 }
 
@@ -144,7 +149,7 @@ impl Ramp {
         }
         let mut sorted: Vec<Rgb8> = colours.iter().copied().take(MAX_COLOURS).collect();
         sorted.sort_by(|a, b| luminance(*a).total_cmp(&luminance(*b)));
-        let mut stops = [[0.0; 3]; MAX_COLOURS];
+        let mut stops = [[0.0; 3]; MAX_STOPS];
         for (stop, colour) in stops.iter_mut().zip(&sorted) {
             *stop = colour.map(|c| f32::from(c) / 255.0);
         }
@@ -155,13 +160,98 @@ impl Ramp {
     }
 
     /// Every stop; those past [`Self::count`] are black and not drawn.
-    pub fn stops(&self) -> &[[f32; 3]; MAX_COLOURS] {
+    pub fn stops(&self) -> &[[f32; 3]; MAX_STOPS] {
         &self.stops
     }
 
-    /// How many colours it has, 1 to [`MAX_COLOURS`].
+    /// How many stops it has: a palette's colours, 1 to [`MAX_COLOURS`], or
+    /// [`MAX_STOPS`] for a mix of two.
     pub fn count(&self) -> usize {
         usize::from(self.count)
+    }
+
+    /// The colour at `t`, `0..1`, as the post stage works it out.
+    pub fn at(&self, t: f32) -> [f32; 3] {
+        let place = t.clamp(0.0, 1.0) * f32::from(self.count);
+        let index = (place.floor() as usize).min(self.count().saturating_sub(1));
+        let stop = |index: usize| self.stops.get(index).copied().unwrap_or_default();
+        let from = index.checked_sub(1).map_or([0.0; 3], stop);
+        let to = stop(index);
+        let part = place - index as f32;
+        std::array::from_fn(|c| from[c] + (to[c] - from[c]) * part)
+    }
+}
+
+/// A ramp and how far the picture is put into it, above 0 and up to 1.
+pub type Drawn = (Ramp, f32);
+
+/// What draws the picture `share` of the way from being put into `from` to
+/// being put into `to`, either of which may be no palette at all.
+///
+/// Drawing with a palette mixes the picture with a colour looked up by its
+/// luminance, so the mix of two such pictures is one of the same kind: a
+/// looked-up colour, and how far. No allocation.
+pub fn blend(from: Option<Drawn>, to: Option<Drawn>, share: f32) -> Option<Drawn> {
+    let share = if share.is_nan() {
+        1.0
+    } else {
+        share.clamp(0.0, 1.0)
+    };
+    if from == to || share >= 1.0 {
+        return to;
+    }
+    if share <= 0.0 {
+        return from;
+    }
+    let part = |drawn: &Option<Drawn>, share: f32| drawn.map_or(0.0, |(_, amount)| amount * share);
+    let (before, after) = (part(&from, 1.0 - share), part(&to, share));
+    let amount = before + after;
+    if amount <= 0.0 {
+        return None;
+    }
+    match (from, to) {
+        // One palette fading in or out is itself, by less.
+        (Some((ramp, _)), None) | (None, Some((ramp, _))) => Some((ramp, amount)),
+        (Some((old, _)), Some((new, _))) => {
+            let stops = std::array::from_fn(|index| {
+                let t = (index + 1) as f32 / MAX_STOPS as f32;
+                let (old, new) = (old.at(t), new.at(t));
+                std::array::from_fn(|c| (old[c] * before + new[c] * after) / amount)
+            });
+            let count = MAX_STOPS as u8;
+            Some((Ramp { stops, count }, amount))
+        }
+        (None, None) => None,
+    }
+}
+
+/// The palette on the output while scenes change (D1345).
+///
+/// A change of scene starts from what the output was last drawn with, which
+/// may itself have been half-way between two, and goes to the new scene's
+/// palette as the picture does.
+#[derive(Debug, Clone, Default)]
+pub struct Crossing {
+    /// What the last frame was drawn with.
+    shown: Option<Drawn>,
+    /// What it was when the change under way began.
+    from: Option<Drawn>,
+    /// Which change that is.
+    change: Option<u64>,
+}
+
+impl Crossing {
+    /// What to draw this frame with, `to` being the live scene's palette and
+    /// `change` the change of scene under way: a number of its own and how
+    /// much of the picture is the new scene's.
+    pub fn step(&mut self, change: Option<(u64, f32)>, to: Option<Drawn>) -> Option<Drawn> {
+        let id = change.map(|(id, _)| id);
+        if id != self.change {
+            self.change = id;
+            self.from = self.shown;
+        }
+        self.shown = change.map_or(to, |(_, share)| blend(self.from, to, share));
+        self.shown
     }
 }
 
@@ -428,6 +518,16 @@ impl Choice {
     /// The colours to draw with, as last resolved.
     pub fn ramp(&self) -> Option<Ramp> {
         self.ramp
+    }
+
+    /// The colours the output would be drawn with if this scene took over
+    /// from one with `before`: what [`Self::carry_from`] would leave.
+    pub fn ramp_after(&self, before: &Self) -> Option<Ramp> {
+        if self.name.is_none() && !self.refused {
+            before.ramp
+        } else {
+            self.ramp
+        }
     }
 
     /// Takes the palette of the scene before, unless this one names its own
@@ -717,6 +817,81 @@ mod tests {
         for text in ["", "#fff", "#GG0000", "#+12345", "#é1234", "#0A1BFF00"] {
             assert_eq!(from_hex(text), None, "{text:?}");
         }
+    }
+
+    /// The picture's `input` drawn with `drawn`, as the post stage does it.
+    fn draw(drawn: Option<Drawn>, input: [f32; 3], t: f32) -> [f32; 3] {
+        drawn.map_or(input, |(ramp, amount)| {
+            let colour = ramp.at(t);
+            std::array::from_fn(|c| input[c] + (colour[c] - input[c]) * amount)
+        })
+    }
+
+    #[test]
+    fn a_blend_of_two_palettes_draws_the_mix_of_the_two_pictures() -> Result<()> {
+        let of = |colours: &[Rgb8], amount: f32| Ramp::new(colours).map(|ramp| (ramp, amount));
+        let sides = [
+            None,
+            of(&[[255, 0, 0]], 1.0),
+            of(&[[0, 0, 90], [0, 200, 255], [255, 255, 255]], 0.6),
+            of(
+                &[[40, 0, 0], [90, 10, 0], [200, 60, 0], [255, 160, 20]],
+                1.0,
+            ),
+            of(
+                &[
+                    [9, 9, 9],
+                    [50, 0, 90],
+                    [0, 160, 80],
+                    [250, 90, 90],
+                    [255, 255, 0],
+                ],
+                0.3,
+            ),
+        ];
+        let input = [0.2, 0.5, 0.7];
+        for from in sides {
+            for to in sides {
+                for share in [0.0, 0.25, 0.5, 0.9, 1.0] {
+                    let blended = blend(from, to, share);
+                    for step in 0..=97 {
+                        let t = step as f32 / 97.0;
+                        let (old, new) = (draw(from, input, t), draw(to, input, t));
+                        let got = draw(blended, input, t);
+                        for c in 0..3 {
+                            let want = old[c] + (new[c] - old[c]) * share;
+                            assert!(
+                                (got[c] - want).abs() < 1e-4,
+                                "{from:?} to {to:?} at {share}, t {t}: {} for {want}",
+                                got[c]
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_change_cut_short_goes_on_from_the_palette_on_screen() -> Result<()> {
+        let of = |colour: Rgb8| Ramp::new(&[colour]).map(|ramp| (ramp, 1.0));
+        let (red, green, blue) = (of([255, 0, 0]), of([0, 255, 0]), of([0, 0, 255]));
+        let mut crossing = Crossing::default();
+        assert_eq!(crossing.step(None, red), red, "no change under way");
+        assert_eq!(crossing.step(Some((1, 0.0)), green), red, "it starts there");
+        let half = crossing.step(Some((1, 0.5)), green);
+        assert_eq!(
+            half.map(|(ramp, _)| ramp.at(1.0)),
+            Some([0.5, 0.5, 0.0]),
+            "half-way lies between"
+        );
+        // Next, pressed half-way: another change, from the mix.
+        assert_eq!(crossing.step(Some((2, 0.0)), blue), half, "no jump");
+        assert_eq!(crossing.step(None, blue), blue, "and it ends on the new");
+        // A palette picked with nothing changing is there at once.
+        assert_eq!(crossing.step(None, None), None, "at once");
+        Ok(())
     }
 
     #[test]

@@ -60,6 +60,7 @@ use super::view::{self, CueRow};
 use super::watch::{self, Watch};
 use crate::arriving::{Arrival, Arriving};
 use crate::audio::AudioInput;
+use crate::fade;
 use crate::library::Library;
 use crate::prerender::{Reading, Stamp, stamp};
 use crate::session::{PendingSession, SceneClock, Session, Targets};
@@ -983,6 +984,14 @@ impl Show {
     /// Takes the pending message for the operator.
     pub fn take_notice(&mut self) -> Option<Notice> {
         self.notice.take()
+    }
+
+    /// The transition on the output, while one is: its number, and how much of
+    /// the picture is the incoming scene's.
+    pub fn crossing(&self) -> Option<(u64, f32)> {
+        let progress = self.clock.transition().filter(|_| self.composited)?;
+        let share = fade::share(self.blend?, progress.progress as f32);
+        Some((progress.id, share))
     }
 
     /// The scene fading out, while one is: its name and its own clock. It is
