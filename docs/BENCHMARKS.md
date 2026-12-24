@@ -850,6 +850,22 @@ before and after alike.
   gap of 587 ms and 74 late frames. The 587 ms is a scene's finish and
   first draw, which still run on the frame (D555's cold gap).
 
+### 2026-12-24: the Editor with pins and line numbers (D1328, D1329), cloud container
+
+The same count as below, for a fifth state: the Editor beside the side panel,
+two ranges pinned. Before is master at a3daf12, which has no pins.
+
+| State | Before | After | Ceiling |
+|---|---:|---:|---:|
+| Editor | 1128 | 1150 | 1170 |
+
+The first version made 1225: the Pin selection button and each chip's two
+Material widgets cost about 20 to 30 a frame. They are painted instead, one
+string for each label. The gutter is one shared galley, laid out again only
+when the line count, font or colour changes or egui drops its layouts, and
+pins that did not move cost a text comparison. The other four states are
+unchanged by this.
+
 ### 2026-12-10: control-window allocations per frame (D800), cloud container
 
 Heap allocations a steady frame of the control window makes on the UI

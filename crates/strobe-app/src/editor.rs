@@ -50,8 +50,18 @@
 //! reload, [`check_scene_json`] parses `scene.json` as the loader will; a
 //! file that does not parse is refused with its own line and column, and
 //! nothing is written or reloaded.
+//!
+//! ## Pinned ranges
+//!
+//! A document carries the ranges the operator pinned ([`pins`], D1328).
+//! [`Doc::sync_pins`] keeps them on their text; the Editor calls it each
+//! frame, which costs a comparison when nothing changed.
 
+pub mod pins;
+
+use pins::{Excerpt, PinId, Pins};
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 /// Backups kept per file.
@@ -132,6 +142,8 @@ pub struct Doc {
     /// Why the last Save and reload was refused: `scene.json` did not
     /// parse (D263). Cleared when that file is edited or reverted.
     pub invalid: Option<Invalid>,
+    /// The pinned ranges (D1328).
+    pub pins: Pins,
 }
 
 /// A `scene.json` that the scene loader would refuse.
@@ -254,6 +266,7 @@ impl Doc {
             tabs,
             active: 0,
             invalid: None,
+            pins: Pins::default(),
         })
     }
 
@@ -268,12 +281,50 @@ impl Doc {
                 .collect(),
             active: 0,
             invalid: None,
+            pins: Pins::default(),
         }
     }
 
     /// Whether any tab is unsaved.
     pub fn is_dirty(&self) -> bool {
         self.tabs.iter().any(Tab::is_dirty)
+    }
+
+    /// Pins the bytes `range` of `file` (see [`Pins::add`]).
+    pub fn pin(&mut self, file: &str, range: Range<usize>) -> Option<PinId> {
+        let tab = self.tabs.iter().find(|tab| tab.file == file)?;
+        self.pins.add(file, &tab.text, range)
+    }
+
+    /// Moves the pins to where their text is now, and drops those of files
+    /// that are no longer open.
+    pub fn sync_pins(&mut self) {
+        for tab in &self.tabs {
+            self.pins.sync(&tab.file, &tab.text);
+        }
+        let tabs = &self.tabs;
+        self.pins
+            .retain_files(|file| tabs.iter().any(|tab| tab.file == file));
+    }
+
+    /// Takes over the pins of `old`, this document as it was before a
+    /// re-read from disk, and places them in the text read.
+    pub fn keep_pins(&mut self, old: &mut Self) {
+        self.pins = std::mem::take(&mut old.pins);
+        self.sync_pins();
+    }
+
+    /// The pinned text of `id` and where it is, when it is still there.
+    pub fn excerpt(&self, id: PinId) -> Option<Excerpt> {
+        let pin = self.pins.get(id)?;
+        let tab = self.tabs.iter().find(|tab| tab.file == pin.file)?;
+        // Stale pins, when the text changed since the last sync, give none.
+        (tab.text.get(pin.range.clone()) == Some(pin.text.as_str())).then(|| Excerpt {
+            file: pin.file.clone(),
+            first_line: pin.first_line,
+            last_line: pin.last_line,
+            text: pin.text.clone(),
+        })
     }
 
     /// The tab for `file`, if open.

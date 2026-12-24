@@ -106,6 +106,10 @@ which backend proved a claim.
   replayed value, and a crash resumes in the middle of a sweep. By tests, on
   headless GL too, and over OSC in the real window on the RX 580 desktop. Left:
   a run with a real controller and music, and a timeline editor (P-32).
+- **Pinned code in the Editor (D1328, D1329, U-39).** Several parts of a
+  scene's code can be pinned, by button or Ctrl+Shift+P, and the code has line
+  numbers. This is what the planned assistant will refer to. Verified headless
+  on Mesa only; not yet tried on Windows.
 - **Small open items (D1179 to D1181, 2026-12-22).** An anchored show that plays
   once starts again every day (P-28); an NDI sender goes black on its next frame
   and a slow one is no longer two of its own frames late (M-13); a scene's script
