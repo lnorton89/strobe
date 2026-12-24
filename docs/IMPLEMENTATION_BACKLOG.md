@@ -681,6 +681,11 @@
 - **Work:** run `make` with a real key on the reference photos and fix what differs from the fakes (answer format, image size, timeouts, refusals), for each of the three providers (OpenAI and Google were added behind the same `Author` trait in D600, tested with canned bodies only), including whether the streaming shapes (D864) and their five-minute idle limit hold against each real API; check the GLSL ES dialect on a machine with ANGLE beside the binary and record it; decide whether the gates' thresholds need tuning for hand-drawn scenes.
 - **Acceptance:** `make` completes a passing scene from a photo with a real key on each provider; `check` reports both dialects compiled on LIGHTNING (met 2026-12-20); a second run from the same photo reaches a comparable scene.
 
+### I-17 The LLM presets and model lists against real servers
+- **Status:** Open (D1284 to D1286): `strobe-llm` has OpenRouter, Ollama and custom OpenAI-compatible presets and `list_models` for every provider, tested against loopback mock servers only.
+- **Work:** with a real key (OpenRouter) and a local Ollama, send a turn with a picture and one without, list the models, cancel part-way and use a wrong key; try one other compatible server through the custom preset. Change the fields each preset is sent (D1286) where a server refuses one.
+- **Acceptance:** each preset streams an answer and lists its models from the real service, a wrong key reads as `Error::Auth`, and the request fields are recorded as accepted.
+
 ### I-09 The analyser's real rate as Shadertoy's `iSampleRate`
 - **Status:** Done (2026-12-04). `AudioFrame::sample_rate` carries the analyser's rate, 0 on the synthetic track. The player uploads it as the built-in `strobe_SampleRate` (`ScenePlayer::set_sample_rate`). The converter's `iSampleRate` reads that uniform, or 44100 when it is 0, as Shadertoy's player gives without an AudioContext. A pass that reads `iSampleRate` in a `const` declaration, directly or through its own `#define`s, keeps the 44100 literal, because a uniform is not a constant expression there (macro following added 2026-12-10).
 - **Work:** none left. Imports converted before this keep their literal until re-imported.

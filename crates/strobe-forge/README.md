@@ -18,9 +18,10 @@ into a `.synScene`:
   or hidden-window context, as `strobe-bench` uses), `strobe-scene` (the
   folder, controls, the synthetic audio track), `strobe-autocontrol` (its
   image difference and the uniforms a `script.js` declares), `strobe-diag`
-  (the stderr log), plus clap, anyhow, image, serde, serde_json and base64.
-  The default `llm` feature adds ureq with rustls (on aws-lc-rs since ureq 3.6,
-  D867), the HTTP client `make` needs; `--no-default-features` builds without it and without C, which is
+  (the stderr log), `strobe-llm` (the provider clients, D1284), plus clap,
+  anyhow, image, serde, serde_json and base64. The default `llm` feature
+  turns on `strobe-llm`'s HTTP client (ureq with rustls, on aws-lc-rs since
+  ureq 3.6, D867), which `make` needs; `--no-default-features` builds without it and without C, which is
   how the Windows cross-check builds it, as it does `strobe-shadertoy`
   without `net`.
 - **Used by:** nothing links it; it is a binary, run by hand and by agents
@@ -142,14 +143,14 @@ own key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or
 adaptive default, and on the models that take it turn on the server-side
 fallback (`fallbacks: "default"`) so a classifier's false positive is rerun
 rather than ending the run. Every provider streams its answer as
-server-sent events (D864, `src/stream.rs`): a reader thread feeds the loop,
+server-sent events (D864, `strobe-llm`'s `stream.rs`): a reader thread feeds the loop,
 which gives up after 5 minutes without a byte (idle) or 20 minutes in all,
 refuses one event of more than 16 MiB or a stream of more than 256 MiB (far
 above any answer; the reader thread also waits for the loop once 64 chunks
 are queued, so a body is never kept in memory unread, D1194),
 names a refusal or a mid-stream error, refuses a stream that ends without its
 end marker, and prints progress to stderr every five seconds. Replies are
-replayed unchanged, so the conversation stays append-only. The `Author` trait is the provider-neutral
+replayed unchanged, so the conversation stays append-only. `strobe-llm`'s `Author` trait is the provider-neutral
 boundary (`docs/LLM_SHADER_CREATION.md`).
 
 **Privacy.** `make` sends the picture, the skill's text and every rendered

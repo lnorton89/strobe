@@ -45,6 +45,12 @@ which backend proved a claim.
 
 ### In flight
 
+- **One set of LLM clients for the forge and the app (D1284 to D1286,
+  2026-12-24).** The forge's Anthropic, OpenAI and Google clients are now
+  `strobe-llm`, with streamed text to a callback, cancel, typed errors,
+  OpenRouter, Ollama and custom-server presets and model lists. The forge
+  behaves as before. Tested on Linux against loopback mock servers. Left: real
+  servers (I-07, I-17) and the app's chat panel that will use it.
 - **Palettes (D1270 to D1273, 2026-12-23).** The whole output in up to five
   colours: ten built in, the operator's own, or five taken out of a picture.
   A step of Strobe's own after Limit Colors, which is unchanged; off it costs

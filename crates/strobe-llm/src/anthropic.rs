@@ -1,17 +1,18 @@
 // ============================================================================
-// Module:       strobe_forge::anthropic
+// Module:       strobe_llm::anthropic
 // Description:  The Anthropic Messages API as an `Author`: raw HTTPS with
-//               ureq (no Rust SDK exists), the key from the environment.
+//               ureq (no Rust SDK exists).
 //
-// Dependencies: anyhow, serde_json, ureq; crate::{author, http}
+// Dependencies: serde_json; crate::{author, cancel, error, http, key,
+//               provider, stream}
 // ============================================================================
 
 //! Claude through `POST /v1/messages`.
 //!
-//! - **Key**: `ANTHROPIC_API_KEY`, read once, sent only as the `x-api-key`
-//!   header, never logged, never written, never in an error (BYOK,
-//!   `docs/LLM_SHADER_CREATION.md`). Unset refuses before anything runs.
-//! - **Request**: the model (default `claude-opus-5-5`), the skill as the
+//! - **Key**: the caller's, sent only as the `x-api-key` header, never
+//!   logged, never written, never in an error (BYOK,
+//!   `docs/LLM_SHADER_CREATION.md`).
+//! - **Request**: the model, the caller's
 //!   system prompt, every turn so far, `output_config.effort` `high`, and
 //!   adaptive thinking left at the model's default (it is always on for
 //!   Opus 5.5; a thinking budget would be refused). On the models that
@@ -30,50 +31,57 @@
 //! it, and an `error` event or a stream that ends without `message_stop` is
 //! an error. `max_tokens` leaves room for the thinking and a whole shader.
 
-use crate::author::{Author, Part, Usage};
+use crate::author::{Author, Part, Update, Usage};
+use crate::cancel::CancelToken;
+use crate::error::Error;
 use crate::http;
-use crate::stream::{self, Event, Flow, Progress};
-use anyhow::{Result, anyhow};
+use crate::key::ApiKey;
+use crate::provider::{self, Provider};
+use crate::stream::{self, Event, Flow, Sink};
 use serde_json::{Value, json};
 use std::sync::mpsc::Receiver;
 
-/// The endpoint.
-const URL: &str = "https://api.anthropic.com/v1/messages";
+/// The endpoint, after the base URL.
+const PATH: &str = "/v1/messages";
 /// The API version sent.
-const VERSION: &str = "2026-10-21";
+pub(crate) const VERSION: &str = "2026-10-21";
 /// The beta that turns on `fallbacks: "default"`.
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
-/// The variable the key is read from.
-const KEY_VAR: &str = "ANTHROPIC_API_KEY";
 /// Room for thinking and a whole scene.
 const MAX_TOKENS: u32 = 32_000;
 
 /// A conversation with one Claude model.
-pub(crate) struct Anthropic {
-    key: String,
+pub struct Anthropic {
+    key: ApiKey,
     model: String,
+    url: String,
+    max_tokens: u32,
     system: String,
     messages: Vec<Value>,
     usage: Usage,
 }
 
 impl Anthropic {
-    /// For `model`, with the key from `ANTHROPIC_API_KEY`.
-    pub(crate) fn from_env(model: &str) -> Result<Self> {
-        let key = std::env::var(KEY_VAR).unwrap_or_default();
-        if key.trim().is_empty() {
-            return Err(anyhow!(
-                "{KEY_VAR} is not set: `make` sends the picture to Anthropic with your own key \
-                 (bring your own key); set it in the environment and run again"
-            ));
-        }
+    /// For `model` with `key`, at `base_url` or the Claude API.
+    pub fn new(key: ApiKey, model: &str, base_url: Option<&str>) -> Result<Self, Error> {
+        let base = provider::base_url(Provider::Anthropic, base_url, true)?;
         Ok(Self {
-            key: key.trim().to_owned(),
-            model: model.to_owned(),
+            key,
+            model: provider::model_name(model)?.to_owned(),
+            url: format!("{base}{PATH}"),
+            max_tokens: MAX_TOKENS,
             system: String::new(),
             messages: Vec::new(),
             usage: Usage::default(),
         })
+    }
+
+    /// With room for `max_tokens` of answer, or the default for `None`.
+    pub fn with_max_tokens(mut self, max_tokens: Option<u32>) -> Result<Self, Error> {
+        if let Some(most) = provider::budget(max_tokens)? {
+            self.max_tokens = most;
+        }
+        Ok(self)
     }
 }
 
@@ -92,7 +100,7 @@ fn takes_fallbacks(model: &str) -> bool {
 }
 
 /// One turn's parts as Messages API content blocks.
-pub(crate) fn content(turn: &[Part]) -> Vec<Value> {
+fn content(turn: &[Part]) -> Vec<Value> {
     turn.iter()
         .map(|part| match part {
             Part::Text(text) => json!({ "type": "text", "text": text }),
@@ -105,10 +113,10 @@ pub(crate) fn content(turn: &[Part]) -> Vec<Value> {
 }
 
 /// The request body.
-pub(crate) fn body(model: &str, system: &str, messages: &[Value]) -> Value {
+fn body(model: &str, max_tokens: u32, system: &str, messages: &[Value]) -> Value {
     let mut body = json!({
         "model": model,
-        "max_tokens": MAX_TOKENS,
+        "max_tokens": max_tokens,
         "system": system,
         "messages": messages,
         "output_config": { "effort": "high" },
@@ -125,27 +133,29 @@ pub(crate) fn body(model: &str, system: &str, messages: &[Value]) -> Value {
 /// Judges a whole message, built by hand from a stream: its content blocks
 /// (to replay) and its text, or an error saying why there is no usable
 /// answer.
-pub(crate) fn read_message(value: &Value) -> Result<(Value, String)> {
+fn read_message(value: &Value, max_tokens: u32) -> Result<(Value, String), Error> {
     match value.get("stop_reason").and_then(Value::as_str) {
         Some("refusal") => {
             let category = value
                 .pointer("/stop_details/category")
                 .and_then(Value::as_str)
                 .unwrap_or("unstated");
-            return Err(anyhow!("the model declined (refusal, category {category})"));
+            return Err(Error::Refused(format!(
+                "the model declined (refusal, category {category})"
+            )));
         }
         Some("max_tokens") => {
-            return Err(anyhow!(
-                "the answer was cut off at max_tokens ({MAX_TOKENS})"
-            ));
+            return Err(Error::Truncated(format!(
+                "the answer was cut off at max_tokens ({max_tokens})"
+            )));
         }
         // `pause_turn` is a long turn the API paused; its text so far is
         // the answer this client can use. No reason at all is tolerated.
         Some("end_turn" | "stop_sequence" | "pause_turn") | None => {}
         Some(other) => {
-            return Err(anyhow!(
+            return Err(Error::Other(format!(
                 "the model stopped for a reason this client does not accept (stop_reason {other})"
-            ));
+            )));
         }
     }
     let blocks = value.get("content").cloned().unwrap_or_else(|| json!([]));
@@ -166,15 +176,15 @@ pub(crate) fn read_message(value: &Value) -> Result<(Value, String)> {
             .get("stop_reason")
             .and_then(Value::as_str)
             .unwrap_or("unstated");
-        return Err(anyhow!(
+        return Err(Error::Other(format!(
             "the model answered with no text (stop_reason {reason})"
-        ));
+        )));
     }
     Ok((blocks, text))
 }
 
 /// A non-200 answer as one sentence.
-fn http_error(status: u16, text: &str) -> anyhow::Error {
+fn http_error(status: u16, text: &str) -> Error {
     http::error_from_body(status, text, "/error/type", "/error/message")
 }
 
@@ -186,16 +196,18 @@ struct Assembly {
     category: Option<String>,
     stopped: bool,
     chars: usize,
+    /// Answer text the last event added.
+    fresh: String,
     usage: Usage,
 }
 
 impl Assembly {
     /// Appends `piece` to the string field `field` of block `index`.
-    fn append(&mut self, index: usize, field: &str, piece: &str) -> Result<()> {
+    fn append(&mut self, index: usize, field: &str, piece: &str) -> Result<(), Error> {
         let Some(block) = self.blocks.get_mut(index).and_then(Value::as_object_mut) else {
-            return Err(anyhow!(
+            return Err(Error::Other(format!(
                 "the Anthropic stream sent a delta for block {index}, which was never started"
-            ));
+            )));
         };
         let mut joined = block
             .get(field)
@@ -208,7 +220,7 @@ impl Assembly {
     }
 
     /// Takes one event.
-    fn event(&mut self, event: &Event) -> Result<Flow> {
+    fn event(&mut self, event: &Event) -> Result<Flow, Error> {
         let value = stream::json_data("Anthropic", event)?;
         let kind = value
             .get("type")
@@ -219,10 +231,10 @@ impl Assembly {
             "content_block_start" => {
                 let index = block_index(&value)?;
                 if index != self.blocks.len() {
-                    return Err(anyhow!(
+                    return Err(Error::Other(format!(
                         "the Anthropic stream started block {index} when {} was next",
                         self.blocks.len()
-                    ));
+                    )));
                 }
                 self.blocks.push(
                     value
@@ -239,6 +251,7 @@ impl Assembly {
                     Some("text_delta") => {
                         self.chars += piece("text").chars().count();
                         self.append(index, "text", piece("text"))?;
+                        self.fresh.push_str(piece("text"));
                     }
                     Some("thinking_delta") => self.append(index, "thinking", piece("thinking"))?,
                     Some("signature_delta") => {
@@ -309,47 +322,51 @@ impl Assembly {
     }
 
     /// The stream is over: the message, or why it is not usable.
-    fn finish(self) -> Result<(Value, String)> {
+    fn finish(self, max_tokens: u32) -> Result<(Value, String), Error> {
         if !self.stopped {
-            return Err(anyhow!(
+            return Err(Error::Truncated(format!(
                 "the Anthropic stream ended before message_stop, so the answer is cut short \
                  ({} chars of text had arrived)",
                 self.chars
-            ));
+            )));
         }
         let mut message = json!({ "content": self.blocks, "stop_reason": self.stop_reason });
         if let (Some(category), Some(object)) = (self.category, message.as_object_mut()) {
             object.insert("stop_details".to_owned(), json!({ "category": category }));
         }
-        read_message(&message)
+        read_message(&message, max_tokens)
     }
 }
 
 /// The `index` of a block event.
-fn block_index(value: &Value) -> Result<usize> {
+fn block_index(value: &Value) -> Result<usize, Error> {
     value
         .get("index")
         .and_then(Value::as_u64)
         .and_then(|index| usize::try_from(index).ok())
-        .ok_or_else(|| anyhow!("the Anthropic stream sent a block event with no index"))
+        .ok_or_else(|| {
+            Error::Other("the Anthropic stream sent a block event with no index".to_owned())
+        })
 }
 
 /// Reads a whole stream: the content blocks (to replay) and the text.
-pub(crate) fn read_stream(
+fn read_stream(
     rx: &Receiver<stream::Msg>,
     limits: stream::Limits,
-    progress: &mut Progress,
-) -> Result<(Value, String)> {
+    max_tokens: u32,
+    sink: &mut Sink<'_>,
+) -> Result<(Value, String), Error> {
     let mut assembly = Assembly::default();
-    let ran = stream::run(rx, "Anthropic", limits, |event| {
+    let cancel = sink.cancel.clone();
+    let ran = stream::run(rx, "Anthropic", limits, &cancel, |event| {
         let flow = assembly.event(event)?;
-        progress.update(assembly.chars);
+        sink.event(&std::mem::take(&mut assembly.fresh), assembly.chars);
         Ok(flow)
     });
     // Billed whether or not the answer was usable.
-    progress.usage = assembly.usage;
+    sink.usage = assembly.usage;
     ran?;
-    assembly.finish()
+    assembly.finish(max_tokens)
 }
 
 impl Author for Anthropic {
@@ -366,21 +383,33 @@ impl Author for Anthropic {
         self.messages.clear();
     }
 
-    fn send(&mut self, turn: Vec<Part>) -> Result<String> {
+    fn send(
+        &mut self,
+        turn: Vec<Part>,
+        cancel: &CancelToken,
+        on_update: &mut dyn FnMut(Update<'_>),
+    ) -> Result<String, Error> {
         self.messages
             .push(json!({ "role": "user", "content": content(&turn) }));
-        let body = body(&self.model, &self.system, &self.messages);
+        let max_tokens = self.max_tokens;
+        let body = body(&self.model, max_tokens, &self.system, &self.messages);
         let mut headers = vec![
-            ("x-api-key", self.key.as_str()),
+            ("x-api-key", self.key.expose()),
             ("anthropic-version", VERSION),
         ];
         if takes_fallbacks(&self.model) {
             headers.push(("anthropic-beta", FALLBACK_BETA));
         }
-        let mut progress = Progress::new("Anthropic");
-        let outcome = stream::open("Anthropic", URL, &headers, &body, http_error)
-            .and_then(|rx| read_stream(&rx, stream::LIMITS, &mut progress));
-        self.usage = self.usage.plus(progress.usage);
+        let request = stream::Request {
+            url: &self.url,
+            headers: &headers,
+            body: &body,
+            http_error,
+        };
+        let mut sink = Sink::new("Anthropic", cancel, on_update);
+        let outcome = stream::open(&request, &mut sink)
+            .and_then(|rx| read_stream(&rx, stream::LIMITS, max_tokens, &mut sink));
+        self.usage = self.usage.plus(sink.usage);
         match outcome {
             Ok((blocks, text)) => {
                 self.messages
@@ -391,7 +420,7 @@ impl Author for Anthropic {
                 // The turn got no answer: take it back, so a retry does not
                 // send two user turns in a row.
                 self.messages.pop();
-                Err(error)
+                Err(error.redacted(Some(&self.key)))
             }
         }
     }
@@ -400,7 +429,7 @@ impl Author for Anthropic {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyhow::ensure;
+    use anyhow::{Result, ensure};
 
     #[test]
     fn the_body_carries_the_image_the_effort_and_fallbacks() -> Result<()> {
@@ -412,7 +441,7 @@ mod tests {
             Part::Text("Make a scene.".to_owned()),
         ];
         let messages = vec![json!({ "role": "user", "content": content(&turn) })];
-        let body = body("claude-opus-5-5", "the skill", &messages);
+        let body = body("claude-opus-5-5", MAX_TOKENS, "the skill", &messages);
         ensure!(body["system"] == "the skill", "system prompt: {body}");
         ensure!(body["output_config"]["effort"] == "high", "effort: {body}");
         ensure!(
@@ -429,7 +458,7 @@ mod tests {
             "the image block: {body}"
         );
         for model in ["claude-haiku-5-5", "claude-fable-5"] {
-            let other = super::body(model, "s", &messages);
+            let other = super::body(model, MAX_TOKENS, "s", &messages);
             ensure!(
                 other.get("fallbacks").is_none(),
                 "no fallbacks on {model}, which is not documented to take them: {other}"
@@ -476,7 +505,7 @@ mod tests {
     /// Reads `body` cut into `size`-byte chunks, ended cleanly.
     fn read(body: &str, size: usize) -> Result<(Value, String)> {
         let (_tx, rx) = stream::canned(body, size, true);
-        read_stream(&rx, stream::LIMITS, &mut Progress::new("Test"))
+        Ok(stream::quietly(|sink| read_stream(&rx, stream::LIMITS, MAX_TOKENS, sink)).0?)
     }
 
     fn normal() -> String {
@@ -620,7 +649,7 @@ mod tests {
             total: std::time::Duration::from_secs(30),
             ..stream::LIMITS
         };
-        let got = read_stream(&rx, limits, &mut Progress::new("Test"));
+        let got = stream::quietly(|sink| read_stream(&rx, limits, MAX_TOKENS, sink)).0;
         ensure!(
             got.as_ref()
                 .err()
@@ -647,7 +676,7 @@ mod tests {
 
     #[test]
     fn the_request_asks_for_a_stream() -> Result<()> {
-        let body = body("claude-opus-5-5", "s", &[]);
+        let body = body("claude-opus-5-5", MAX_TOKENS, "s", &[]);
         ensure!(body["stream"] == true, "stream: {body}");
         Ok(())
     }
@@ -686,16 +715,17 @@ mod tests {
             )
             + &sse("message_stop", r#"{"type":"message_stop"}"#);
         let (_tx, rx) = stream::canned(&body, 64, true);
-        let mut progress = Progress::new("Test");
-        read_stream(&rx, stream::LIMITS, &mut progress)?;
+        let (read, usage) =
+            stream::quietly(|sink| read_stream(&rx, stream::LIMITS, MAX_TOKENS, sink));
+        read?;
         ensure!(
-            progress.usage
+            usage
                 == Usage {
                     input: 1_500,
                     output: 77
                 },
             "cached input counts, the last output total stands: {:?}",
-            progress.usage
+            usage
         );
         Ok(())
     }

@@ -1,85 +1,22 @@
 // ============================================================================
 // Module:       strobe_forge::author
-// Description:  The provider-neutral boundary `make` talks to a model
-//               through: a conversation of text and image parts in, the
-//               model's text out.
+// Description:  Who `make` talks to: the `--provider` values, their keys
+//               from the environment, and what a turn prints while it runs.
 //
-// Dependencies: anyhow, clap; crate::{anthropic, openai, google} (behind the
-//               `llm` feature)
+// Dependencies: anyhow, clap; strobe-llm (the clients, behind the `llm`
+//               feature)
 // ============================================================================
 
-//! The model boundary (`docs/LLM_SHADER_CREATION.md`, "Provider-neutral
-//! boundary").
+//! The model boundary, forge side. The [`Author`] trait and the clients are
+//! `strobe-llm`'s (D1284); this module keeps what is the command line's: the
+//! `--provider` choice, the key variables, and the lines on stderr.
 //!
-//! An [`Author`] holds one conversation. The loop gives it the system
-//! prompt once, then sends turns of [`Part`]s and gets the reply's text
-//! back. The provider keeps its own transcript in its own shape (the
-//! Anthropic one replays its replies' content blocks unchanged), so nothing
-//! here knows a provider's wire format. No tools are offered: the reply is
-//! text and [`crate::reply`] parses it.
-//!
-//! Three real implementations exist, behind the default `llm` feature: the
-//! Anthropic Messages API ([`crate::anthropic`]), OpenAI's Chat Completions
-//! ([`crate::openai`]) and Google's `generateContent` ([`crate::google`]),
-//! picked by [`Provider`] (D600). The tests use a fake with canned replies
-//! and each provider's request and response shapes with canned bodies, so
-//! no test needs a key or the network.
+//! The tests use a fake with canned replies, so no test needs a key or the
+//! network.
 
-use anyhow::Result;
-
-/// One piece of a turn.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Part {
-    /// Text.
-    Text(String),
-    /// An encoded image.
-    Image {
-        /// `image/jpeg` or `image/png`.
-        media_type: String,
-        /// The bytes, base64.
-        base64: String,
-    },
-}
-
-/// Tokens a run has been billed for (I-16).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Usage {
-    /// Tokens sent, the picture, the skill and the history replayed included.
-    pub(crate) input: u64,
-    /// Tokens answered, thinking included where the provider counts it.
-    pub(crate) output: u64,
-}
-
-impl Usage {
-    /// Both kinds together, what the token stop counts.
-    pub(crate) const fn total(self) -> u64 {
-        self.input.saturating_add(self.output)
-    }
-
-    /// `self` plus `other`. The providers add each answer's count; without
-    /// them only the tests do.
-    #[cfg(any(feature = "llm", test))]
-    pub(crate) const fn plus(self, other: Self) -> Self {
-        Self {
-            input: self.input.saturating_add(other.input),
-            output: self.output.saturating_add(other.output),
-        }
-    }
-}
-
-/// A model to write scenes with.
-pub(crate) trait Author {
-    /// What the conversation has used so far, from the provider's own
-    /// counts; zero where it gave none.
-    fn usage(&self) -> Usage;
-    /// Provider and model, for the log (never a key).
-    fn describe(&self) -> String;
-    /// Starts a conversation with `system` as its system prompt, dropping
-    /// any earlier one.
-    fn start(&mut self, system: &str);
-    /// Sends one user turn and returns the reply's text.
-    fn send(&mut self, turn: Vec<Part>) -> Result<String>;
-}
+use anyhow::{Result, anyhow};
+use std::time::{Duration, Instant};
+pub(crate) use strobe_llm::{Author, CancelToken, Part, Update, Usage};
 
 /// Who answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -93,36 +30,105 @@ pub(crate) enum Provider {
 }
 
 impl Provider {
-    /// The model used unless `--model` says otherwise.
-    pub(crate) const fn default_model(self) -> &'static str {
+    /// The library's name for it.
+    const fn client(self) -> strobe_llm::Provider {
         match self {
-            Self::Anthropic => "claude-opus-5-5",
-            Self::Openai => "gpt-5",
-            Self::Google => "gemini-2.5-pro",
+            Self::Anthropic => strobe_llm::Provider::Anthropic,
+            Self::Openai => strobe_llm::Provider::OpenAi,
+            Self::Google => strobe_llm::Provider::Google,
+        }
+    }
+
+    /// The model used unless `--model` says otherwise; empty only if the
+    /// library had none, which its connection refuses.
+    fn default_model(self) -> &'static str {
+        self.client().default_model().unwrap_or_default()
+    }
+
+    /// The variables its key is read from, in order.
+    #[cfg(feature = "llm")]
+    const fn key_vars(self) -> &'static [&'static str] {
+        match self {
+            Self::Anthropic => &["ANTHROPIC_API_KEY"],
+            Self::Openai => &["OPENAI_API_KEY"],
+            Self::Google => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
         }
     }
 }
 
 /// The author for `provider` and `model` (the provider's default when
-/// `None`), its key from the provider's environment variable.
+/// `None`), its key from the provider's environment variable. Unset refuses
+/// before anything runs.
 #[cfg(feature = "llm")]
 pub(crate) fn from_env(provider: Provider, model: Option<&str>) -> Result<Box<dyn Author>> {
-    let model = model.unwrap_or(provider.default_model());
-    Ok(match provider {
-        Provider::Anthropic => Box::new(crate::anthropic::Anthropic::from_env(model)?),
-        Provider::Openai => Box::new(crate::openai::OpenAi::from_env(model)?),
-        Provider::Google => Box::new(crate::google::Google::from_env(model)?),
-    })
+    let key = provider
+        .key_vars()
+        .iter()
+        .find_map(|var| strobe_llm::ApiKey::new(&std::env::var(var).unwrap_or_default()));
+    let Some(key) = key else {
+        return Err(anyhow!(match provider.key_vars() {
+            [first, second] => format!(
+                "neither {first} nor {second} is set: `make` sends the picture to {} with your \
+                 own key (bring your own key); set one in the environment and run again",
+                provider.client().label()
+            ),
+            vars => format!(
+                "{} is not set: `make` sends the picture to {} with your own key (bring your own \
+                 key); set it in the environment and run again",
+                vars.join(", "),
+                provider.client().label()
+            ),
+        }));
+    };
+    Ok(strobe_llm::connect(strobe_llm::Config {
+        provider: provider.client(),
+        key: Some(key),
+        model: model.unwrap_or(provider.default_model()).to_owned(),
+        base_url: None,
+        max_tokens: None,
+    })?)
 }
 
 /// Without the `llm` feature there is no HTTP client, so no author.
 #[cfg(not(feature = "llm"))]
 pub(crate) fn from_env(provider: Provider, model: Option<&str>) -> Result<Box<dyn Author>> {
     let model = model.unwrap_or(provider.default_model());
-    Err(anyhow::anyhow!(
+    Err(anyhow!(
         "strobe-forge was built without the `llm` feature, so `make` cannot reach {model}; \
          build it with default features"
     ))
+}
+
+/// What a turn prints, on stderr beside the loop's other notes: each retry,
+/// and how much has arrived, at most every few seconds, so a long answer
+/// shows life.
+pub(crate) fn printer() -> impl FnMut(Update<'_>) {
+    const EVERY: Duration = Duration::from_secs(5);
+    let started = Instant::now();
+    let mut last: Option<Instant> = None;
+    move |update| match update {
+        Update::Text(_) => {}
+        Update::Progress { who, chars } => {
+            let now = Instant::now();
+            if last.is_none_or(|last| now.duration_since(last) >= EVERY) {
+                last = Some(now);
+                eprintln!(
+                    "  {who}: writing... {chars} chars so far ({} s)",
+                    started.elapsed().as_secs()
+                );
+            }
+        }
+        Update::Retry {
+            who,
+            why,
+            wait,
+            retry,
+            of,
+        } => eprintln!(
+            "  {who}: {why}; trying again in {} s (retry {retry} of {of})",
+            wait.as_secs_f32()
+        ),
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,28 @@
+[package]
+name = "strobe-llm"
+description = "Streaming clients for LLM providers (D1284): Anthropic, OpenAI Chat Completions and its compatible servers, Google Gemini, with cancellation and typed errors."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish = false
+
+[features]
+# The HTTP client (ureq + rustls). As in strobe-shadertoy, it is the only part
+# that needs a C compiler (aws-lc-rs, D867), so the Windows cross-check from
+# Linux builds this crate without it: the types and the trait alone.
+default = ["net"]
+net = ["dep:ureq", "dep:serde_json"]
+
+[dependencies]
+thiserror.workspace = true
+serde_json = { workspace = true, optional = true }
+ureq = { workspace = true, optional = true }
+
+[dev-dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+strobe-diag.workspace = true
+
+[lints]
+workspace = true

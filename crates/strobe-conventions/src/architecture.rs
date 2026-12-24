@@ -56,6 +56,7 @@ pub const RULES: &[Rule] = &[
     Rule {
         krate: "strobe-scene",
         forbidden: &[
+            "strobe-llm",
             "strobe-gfx",
             "strobe-audio",
             "strobe-script",
@@ -109,6 +110,11 @@ pub const RULES: &[Rule] = &[
         why: "it is std's sockets with one fault mended; every crate that waits on one links it",
     },
     Rule {
+        krate: "strobe-llm",
+        forbidden: &GRAPHICS,
+        why: "the provider clients are HTTP and text; the forge and the app draw, not they (D1284)",
+    },
+    Rule {
         krate: "strobe-remote",
         forbidden: &GRAPHICS,
         why: "the remote is a network service; the phone draws its UI, not this crate",
@@ -133,6 +139,7 @@ pub const RULES: &[Rule] = &[
     Rule {
         krate: "strobe-autocontrol",
         forbidden: &[
+            "strobe-llm",
             "strobe-shadertoy",
             "strobe-diag",
             "strobe-script",
@@ -145,6 +152,7 @@ pub const RULES: &[Rule] = &[
     Rule {
         krate: "strobe-web",
         forbidden: &[
+            "strobe-llm",
             "strobe-shadertoy",
             "strobe-diag",
             "strobe-script",
