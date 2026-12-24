@@ -2364,3 +2364,92 @@ fn a_cue_gone_from_the_end_ends_a_show_that_plays_once_and_wraps_a_loop() -> Res
     assert_eq!(current(&held)?, 0, "at its own first cue");
     Ok(())
 }
+
+// ---- beats into the cue (D1301) --------------------------------------------
+
+fn bars(count: u32) -> Playlist {
+    let mut playlist = show(&[10.0, 10.0], TransitionSpec::cut(), LoopMode::Stop);
+    for cue in &mut playlist.sections[0].cues {
+        cue.settings.duration = Some(DurationSpec::Bars(count));
+    }
+    playlist
+}
+
+#[test]
+fn beats_into_the_cue_follow_the_music_and_wait_while_held() {
+    let mut clock = clock_for(&bars(16));
+    let mut now = 0.0;
+    let grid = Grid {
+        start: 7.0,
+        bpm: 90.0,
+        confidence: 0.9,
+    };
+    run(&mut clock, &mut now, 4.0, grid);
+    assert!(clock.on_the_beat(), "a cue in bars with a sure tempo");
+    assert!(approx(clock.beats(), 6.0, 0.1), "{} beats", clock.beats());
+    let held_at = clock.beats();
+    clock.hold();
+    run(&mut clock, &mut now, 3.0, grid);
+    assert!(approx(clock.beats(), held_at, 1e-9), "hold stops them");
+    clock.unhold();
+    run(&mut clock, &mut now, 2.0, grid);
+    assert!(
+        approx(clock.beats(), held_at + 3.0, 0.1),
+        "and they go on from there: {}",
+        clock.beats()
+    );
+}
+
+#[test]
+fn a_grid_set_anew_does_not_move_the_beats() {
+    let mut clock = clock_for(&bars(16));
+    let mut now = 0.0;
+    let grid = |start| Grid {
+        start,
+        bpm: 120.0,
+        confidence: 0.9,
+    };
+    run(&mut clock, &mut now, 2.0, grid(0.0));
+    run(&mut clock, &mut now, 2.0, grid(500.0));
+    assert!(approx(clock.beats(), 8.0, 0.15), "{} beats", clock.beats());
+    run(&mut clock, &mut now, 1.0, Grid::SILENT);
+    assert!(
+        approx(clock.beats(), 10.0, 0.15),
+        "silence keeps the timeline's tempo: {}",
+        clock.beats()
+    );
+    assert!(!clock.on_the_beat(), "but it is not the music's");
+}
+
+#[test]
+fn a_resumed_cue_knows_its_beats_and_where_it_began() -> Result<()> {
+    let playlist = bars(16);
+    let mut clock = clock_for(&playlist);
+    clock.hear(
+        &Grid {
+            start: 0.0,
+            bpm: 120.0,
+            confidence: 0.9,
+        }
+        .at(0.0),
+    );
+    let point = ResumePoint {
+        identity: clock.timeline().identity(),
+        offset: 10.0,
+        ..ResumePoint::default()
+    };
+    clock.restore(&point).map_err(|e| anyhow!("{e}"))?;
+    assert!(approx(clock.beats(), 20.0, 1e-6), "{} beats", clock.beats());
+    let [seconds, beats] = clock.began_at();
+    assert!(
+        approx(seconds, 10.0, 1e-9) && approx(beats, 20.0, 1e-6),
+        "there"
+    );
+    clock.restart_cue();
+    assert_eq!(
+        clock.began_at(),
+        [0.0, 0.0],
+        "a restart begins at the start"
+    );
+    Ok(())
+}

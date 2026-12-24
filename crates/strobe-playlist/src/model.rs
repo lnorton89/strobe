@@ -4,7 +4,7 @@
 //               settings they inherit, transitions, loop modes, shuffle
 //               and the wall-clock anchor.
 //
-// Dependencies: crate::duration
+// Dependencies: crate::duration, crate::moves
 // ============================================================================
 
 //! The playlist model.
@@ -38,6 +38,7 @@
 //! at the boundary.
 
 use crate::duration::DurationSpec;
+use crate::moves::CueMoves;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -127,6 +128,9 @@ pub struct Cue {
     /// A line for the operator about this cue ("wait for the singer"). Not
     /// inherited and not played: it is only shown (P-15).
     pub note: Option<String>,
+    /// Control moves recorded into the cue, which it replays (D1300). Not
+    /// inherited.
+    pub moves: Option<CueMoves>,
 }
 
 impl Cue {
@@ -140,6 +144,7 @@ impl Cue {
             overrides: BTreeMap::new(),
             enabled: true,
             note: None,
+            moves: None,
         }
     }
 }

@@ -14,7 +14,8 @@
 //! names the scene so targets saved for one scene are never put into
 //! another. A file that does not read is ignored. What the controls react
 //! to is kept beside the targets (D1222); a file from before that says
-//! nothing about it.
+//! nothing about it. Controls the operator took from a cue's recorded moves
+//! are named too, so the replay leaves them alone after a restart (D1307).
 
 use crate::session::Targets;
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,10 @@ use strobe_scene::preset::SavedReaction;
 #[derive(Serialize, Deserialize)]
 struct Saved {
     scene: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    taken: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    meta_taken: Vec<usize>,
     #[serde(default)]
     controls: Vec<Entry>,
     #[serde(default)]
@@ -97,6 +102,8 @@ pub fn encode(scene: &str, targets: &Targets) -> Option<String> {
         meta: entries(&targets.meta),
         reactions: targets.reactions.as_deref().map(reacting),
         meta_reactions: targets.meta_reactions.as_deref().map(reacting),
+        taken: targets.taken.clone(),
+        meta_taken: targets.meta_taken.clone(),
     };
     toml::to_string(&saved).ok()
 }
@@ -111,6 +118,8 @@ pub fn decode(text: &str) -> Option<(String, Targets)> {
             meta: values(saved.meta),
             reactions: saved.reactions.map(reactions),
             meta_reactions: saved.meta_reactions.map(reactions),
+            taken: saved.taken,
+            meta_taken: saved.meta_taken,
         },
     ))
 }
@@ -136,6 +145,8 @@ mod tests {
                 (2, wobble(Rate::Hz(0.5), -0.25)),
             ]),
             meta_reactions: Some(Vec::new()),
+            taken: vec![2],
+            meta_taken: vec![0, 3],
         };
         let text = encode("Tunnel", &targets).ok_or_else(|| anyhow!("no text"))?;
         let (name, back) = decode(&text).ok_or_else(|| anyhow!("did not read"))?;
