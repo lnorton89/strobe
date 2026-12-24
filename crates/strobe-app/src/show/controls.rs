@@ -30,6 +30,10 @@ struct Saved {
     taken: Vec<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     meta_taken: Vec<usize>,
+    /// The palette the output was in, `none` for none (D1272); absent in a
+    /// file from before palettes. Ahead of the tables, as TOML needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    palette: Option<String>,
     #[serde(default)]
     controls: Vec<Entry>,
     #[serde(default)]
@@ -98,6 +102,7 @@ fn values(from: Vec<Entry>) -> Vec<(usize, Values)> {
 pub fn encode(scene: &str, targets: &Targets) -> Option<String> {
     let saved = Saved {
         scene: scene.to_string(),
+        palette: targets.palette.clone(),
         controls: entries(&targets.scene),
         meta: entries(&targets.meta),
         reactions: targets.reactions.as_deref().map(reacting),
@@ -120,6 +125,7 @@ pub fn decode(text: &str) -> Option<(String, Targets)> {
             meta_reactions: saved.meta_reactions.map(reactions),
             taken: saved.taken,
             meta_taken: saved.meta_taken,
+            palette: saved.palette,
         },
     ))
 }
@@ -147,6 +153,7 @@ mod tests {
             meta_reactions: Some(Vec::new()),
             taken: vec![2],
             meta_taken: vec![0, 3],
+            palette: Some("Ember".to_string()),
         };
         let text = encode("Tunnel", &targets).ok_or_else(|| anyhow!("no text"))?;
         let (name, back) = decode(&text).ok_or_else(|| anyhow!("did not read"))?;
@@ -174,6 +181,7 @@ mod tests {
         let old = "scene = \"x\"\n[[controls]]\nindex = 1\nvalues = [0.5, 0.0, 0.0]\n";
         let (_, targets) = decode(old).ok_or_else(|| anyhow!("did not read"))?;
         assert_eq!(targets.reactions, None, "it says nothing of them");
+        assert_eq!(targets.palette, None, "nor of a palette");
         let newer = "scene = \"x\"\n[[reactions]]\nindex = 0\nreaction = { on = \"tide\" }\n";
         let (_, targets) = decode(newer).ok_or_else(|| anyhow!("did not read"))?;
         assert_eq!(targets.reactions, Some(Vec::new()), "an odd one is dropped");

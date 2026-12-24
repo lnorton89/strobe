@@ -98,6 +98,7 @@ struct RawSettings {
     advance: Option<Spanned<Value>>,
     transition: Option<Spanned<RawTransition>>,
     meta: Option<BTreeMap<String, Spanned<Value>>>,
+    palette: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize)]
@@ -134,6 +135,7 @@ struct RawCue {
     advance: Option<Spanned<Value>>,
     transition: Option<Spanned<RawTransition>>,
     meta: Option<BTreeMap<String, Spanned<Value>>>,
+    palette: Option<Spanned<String>>,
     overrides: Option<BTreeMap<String, Spanned<Value>>>,
     enabled: Option<Spanned<bool>>,
     note: Option<Spanned<String>>,
@@ -245,6 +247,7 @@ impl Reader<'_> {
             raw.advance.as_ref(),
             raw.transition.as_ref(),
             raw.meta.as_ref(),
+            raw.palette.as_ref(),
         )?;
         let overrides = match &raw.overrides {
             Some(map) => self.values(map)?,
@@ -379,6 +382,7 @@ impl Reader<'_> {
             raw.advance.as_ref(),
             raw.transition.as_ref(),
             raw.meta.as_ref(),
+            raw.palette.as_ref(),
         )
     }
 
@@ -388,6 +392,7 @@ impl Reader<'_> {
         advance: Option<&Spanned<Value>>,
         transition: Option<&Spanned<RawTransition>>,
         meta: Option<&BTreeMap<String, Spanned<Value>>>,
+        palette: Option<&Spanned<String>>,
     ) -> Result<CueSettings, ParseError> {
         Ok(CueSettings {
             duration: duration.map(|value| self.duration(value)).transpose()?,
@@ -399,6 +404,9 @@ impl Reader<'_> {
                 }),
                 None => None,
             },
+            palette: palette
+                .map(|name| name.get_ref().trim().to_string())
+                .filter(|name| !name.is_empty()),
         })
     }
 

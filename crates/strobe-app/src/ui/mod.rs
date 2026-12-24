@@ -88,6 +88,7 @@ pub mod map;
 pub mod modal;
 pub mod model;
 pub mod motion;
+pub mod palettes;
 pub mod perform;
 pub mod playlist;
 pub mod presets;

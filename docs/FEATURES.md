@@ -58,6 +58,8 @@ worker process, so the show keeps playing.
 - **Performance Macros**, presets, and eight fav slots.
 - **Keyboard shortcuts**, which you can rebind in the app.
 - **Output-wide meta controls**: master, colour, mirrors and Limit Colors.
+- **Palettes**: the whole output in up to five colours, from a built-in list or
+  out of any picture; a preset or a cue can name one.
   They carry from scene to scene.
 
 **Feeds other programs.**

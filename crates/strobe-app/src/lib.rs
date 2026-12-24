@@ -73,6 +73,7 @@ pub mod brand;
 pub mod carryover;
 pub mod cli;
 pub mod color;
+pub mod colour_palettes;
 pub mod command_palette;
 pub mod commands;
 pub mod console;
