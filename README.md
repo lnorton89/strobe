@@ -292,7 +292,7 @@ settings, and a failed Spout or NDI sender is reopened rather than ending the sh
 WebAssembly on WebGL2, with no server and nothing to install. Open any library
 scene, edit `main.glsl` and `scene.json` with errors on their lines (it recompiles
 as you type and keeps the last good picture), play it to a test track, your
-microphone or a file, use `script.js` in a Web Worker, generate controls, and
+microphone, a file or the music in another tab (Chrome and Edge), use `script.js` in a Web Worker, generate controls, and
 share a short link or export a `.synScene` zip. *From image* makes a scene from a
 picture. It is the quickest way to try a shader without installing anything.
 
