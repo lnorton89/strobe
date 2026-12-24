@@ -51,6 +51,8 @@ which backend proved a claim.
   OpenRouter, Ollama and custom-server presets and model lists. The forge
   behaves as before. Tested on Linux against loopback mock servers. Left: real
   servers (I-07, I-17) and the app's chat panel that will use it.
+- **On Windows Strobe listens to what the computer plays unless another input is
+  chosen (D1340, 2026-12-23).**
 - **Audio that follows the music and nothing else (D1227 to D1233, 2026-12-23).** No
   made-up beat with no input or in a quiet room; quiet parts stay quieter than the drop;
   beats 17 ms sooner; the bar line learned from where sections begin; a stop before the
