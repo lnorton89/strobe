@@ -794,6 +794,8 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
       live.current?.stop();
       live.current = opened;
       made.setSampleRate(opened.sampleRate);
+      // A tab has no room in it, however quiet it plays (D1227).
+      made.setMicrophone(false);
       made.setAudioSource("live");
       setAudioMode("tab");
       setTabShare(null);

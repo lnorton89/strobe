@@ -27,9 +27,11 @@
 //! have had one lately. A computer's own output has no room in it, and
 //! everything in it is meant to be heard.
 //!
-//! Music may also stand still: a held chord moves less than noise does. A
-//! steady tone counts when it is louder than a hum, and anything counts when
-//! it is loud.
+//! Music may also stand still: a held chord moves no more than the noise
+//! around it does. What tells it apart is that its power stays at the same
+//! frequencies, while noise of any colour deals its power out anew all the
+//! time (D1341). A held tone counts when it is louder than a hum, and
+//! anything counts when it is loud.
 
 use crate::response::RoomNoise;
 use crate::smoothing::{blend, decay};
@@ -54,8 +56,11 @@ const OPEN_DB: f32 = 1.35;
 /// Movement under which it closes again.
 const CLOSE_DB: f32 = 1.2;
 
-/// Movement under which the sound is steadier than noise can be: a tone.
-const TONE_DB: f32 = 0.45;
+/// How much of the power stays where it was, from which the sound is a held
+/// tone: noise keeps about half, a tone nearly all.
+const TONE_HELD: f32 = 0.8;
+/// The same under which it is one no longer.
+const TONE_LOST: f32 = 0.75;
 /// RMS from which a tone is a sound and not mains hum (about -40 dBFS).
 const TONE_RMS: f32 = 1.0e-2;
 
@@ -68,23 +73,21 @@ const LOUD_RMS: f32 = 3.0e-2;
 /// The same when the room is ignored more (about -20 dBFS): a crowd.
 const LOUDER_RMS: f32 = 0.1;
 
-/// Seconds after which the deviation says something: it starts at nothing,
-/// which is also what a tone reads.
-const KNOWN_AFTER: f32 = 2.0;
-
 /// Decibels a band is not measured below, so digital silence is a number.
 const FLOOR: f32 = 1.0e-6;
 
 /// Hears whether anything is playing.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct Room {
     /// The average level in decibels, and the average RMS, once one was
     /// heard. Averages, since noise has peaks well over its own loudness.
     mean: Option<(f32, f32)>,
     /// The mean square deviation from it.
     variance: f32,
-    /// Seconds heard, up to [`KNOWN_AFTER`].
-    heard: f32,
+    /// The average share of the power at each frequency.
+    shares: Vec<f32>,
+    /// How much of the power stays where it was, averaged: 0 to 1.
+    held: f32,
     /// Seconds since there was a sure beat, up to [`BEAT_KEPT`], and how
     /// loud it was.
     since_beat: Option<(f32, f32)>,
@@ -93,11 +96,52 @@ pub(crate) struct Room {
 }
 
 impl Room {
-    /// Takes one hop of `dt` seconds: the level of each band, and the whole
-    /// signal's RMS, with the tempo confidence so far. Returns whether
-    /// something is playing. No allocation.
+    /// A room nothing was heard in yet, for spectra of `bins` magnitudes.
+    pub(crate) fn new(bins: usize) -> Self {
+        Self {
+            mean: None,
+            variance: 0.0,
+            shares: vec![0.0; bins],
+            held: 0.0,
+            since_beat: None,
+            open: false,
+        }
+    }
+
+    /// Forgets all that was heard. No allocation.
+    pub(crate) fn forget(&mut self) {
+        self.mean = None;
+        self.variance = 0.0;
+        self.shares.fill(0.0);
+        self.held = 0.0;
+        self.since_beat = None;
+        self.open = false;
+    }
+
+    /// Takes one hop's `spectrum` and says how much of its power stays at
+    /// the frequencies it has been at: the overlap of the shares now with
+    /// their average, over what the two cover together.
+    fn hold(&mut self, spectrum: &[f32], step: f32) -> f32 {
+        let power: f32 = spectrum.iter().map(|m| m * m).sum();
+        if power > 0.0 {
+            let (mut both, mut either) = (0.0, 0.0);
+            for (average, m) in self.shares.iter_mut().zip(spectrum) {
+                let share = m * m / power;
+                both += share.min(*average);
+                either += share.max(*average);
+                *average += (share - *average) * step;
+            }
+            self.held += (both / either.max(f32::MIN_POSITIVE) - self.held) * step;
+        }
+        self.held
+    }
+
+    /// Takes one hop of `dt` seconds: its spectrum, the level of each band,
+    /// and the whole signal's RMS, with the tempo confidence so far. Returns
+    /// whether something is playing. No allocation.
     pub(crate) fn hear(
         &mut self,
+        spectrum: &[f32],
         bands: impl Iterator<Item = f32>,
         rms: f32,
         dt: f32,
@@ -116,8 +160,7 @@ impl Room {
         let loudness = *loudness;
         self.variance += (off * off - self.variance) * step;
         let moved = self.variance.sqrt();
-        self.heard = (self.heard + dt).min(KNOWN_AFTER);
-        let known = self.heard >= KNOWN_AFTER;
+        let held = self.hold(spectrum, step);
         let stricter = match noise {
             RoomNoise::Ignored => 1.0,
             RoomNoise::IgnoredMore => STRICTER,
@@ -147,7 +190,7 @@ impl Room {
         };
         self.open = (moved > stricter * if self.open { CLOSE_DB } else { OPEN_DB }
             && (anything || self.since_beat.is_some()))
-            || (known && moved < TONE_DB && loudness > TONE_RMS)
+            || (held > if self.open { TONE_LOST } else { TONE_HELD } && loudness > TONE_RMS)
             || loudness > loud;
         self.open
     }
@@ -374,6 +417,24 @@ mod tests {
             playing && level > 0.9,
             "a held note fills the range: {level}"
         );
+        // Quieter, with the noise of any real input around it: under
+        // LOUD_RMS, so only its steadiness can tell.
+        for amplitude in [0.02, 0.03] {
+            for freq in [55.0, 440.0, 5000.0] {
+                for floor in [0.0, 1.0e-4, 1.0e-3] {
+                    let sound: Vec<f32> = fixtures::tone(freq, amplitude, 6.0, RATE)
+                        .into_iter()
+                        .zip(room(1.0, 6.0))
+                        .map(|(tone, noise)| tone + floor * noise)
+                        .collect();
+                    let (level, playing) = most(&sound, "syn_Level")?;
+                    assert!(
+                        playing && level > 0.9,
+                        "{freq} Hz at {amplitude} over {floor}: {level}"
+                    );
+                }
+            }
+        }
         let hum: Vec<f32> = fixtures::tone(50.0, 0.006, 20.0, RATE)
             .into_iter()
             .zip(room(0.001, 20.0))
