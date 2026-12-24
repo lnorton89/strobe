@@ -13,12 +13,13 @@
 //! analyser has no idea what a track is, so this listens for the two
 //! things a track change leaves behind in what it does measure:
 //!
-//! - **A gap.** The level stays under [`ABSENT`] for between [`GAP_MIN`]
+//! - **A gap.** The level stays under [`ABSENT`](crate::events::ABSENT) for between [`GAP_MIN`]
 //!   and [`GAP_MAX`] seconds after at least [`PLAYED_BEFORE`] seconds of
 //!   music, and sound then holds for [`RESUME_HOLD`]. A player going from
 //!   one track to the next does that; a breath in the music is shorter,
 //!   and a stop is longer (a later start is then not a change: nothing was
-//!   playing).
+//!   playing). Music that returns on the beat and the bar it left is the same
+//!   song after a stop before its drop (`pulse`, D1232).
 //! - **A new tempo.** With the tempo confidence at [`TEMPO_CONFIDENCE`] or
 //!   more, a tempo more than [`TEMPO_SHIFT`] away from the settled one
 //!   holds (within [`TEMPO_SAME`]) for [`TEMPO_HOLD`] seconds. Double and
@@ -31,7 +32,10 @@
 //! a song change. What it cannot hear: a DJ mix that holds one tempo
 //! through the change, with no gap. That needs a cue's timer or a person.
 
-use crate::events::ABSENT;
+use crate::events::absent_under;
+use crate::pulse::{Pulse, Stop};
+use crate::response::Sensitivity;
+use crate::smoothing::blend;
 
 /// The shortest silence between tracks, in seconds.
 pub const GAP_MIN: f32 = 0.8;
@@ -61,6 +65,10 @@ pub const TEMPO_HOLD: f32 = 8.0;
 /// Two song changes are at least this far apart, in seconds.
 pub const MIN_SONG: f32 = 30.0;
 
+/// Time constant of the average loudness a gap is measured against, in
+/// seconds.
+const LOUD_TAU: f32 = 5.0;
+
 /// A frame step longer than this is skipped, as in `events`.
 const MAX_STEP: f32 = 0.5;
 
@@ -69,8 +77,10 @@ const MAX_STEP: f32 = 0.5;
 pub struct SongDetector {
     /// Seconds of sound since the last stop or song change.
     playing: f32,
-    /// Seconds under [`ABSENT`] so far.
+    /// Seconds under [`ABSENT`](crate::events::ABSENT) so far.
     silent: f32,
+    /// The beat when the sound went (D1232).
+    stop: Stop,
     /// After a gap that qualifies: seconds of sound since it.
     resumed: Option<f32>,
     /// The tempo the song settled on.
@@ -79,6 +89,10 @@ pub struct SongDetector {
     candidate: Option<(f32, f32)>,
     /// Seconds until another change may be reported.
     quiet: f32,
+    /// How loud the song is, for telling the room between songs from it.
+    loud: f32,
+    /// How readily a change is called.
+    sensitivity: Sensitivity,
 }
 
 impl SongDetector {
@@ -87,9 +101,19 @@ impl SongDetector {
         Self::default()
     }
 
-    /// Forgets everything (the audio source changed).
+    /// Forgets everything heard (the audio source changed).
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            sensitivity: self.sensitivity,
+            ..Self::default()
+        };
+    }
+
+    /// Chooses how readily a change is called (D1230): at the lowest only a
+    /// gap is one, at the highest a shorter gap and a smaller change of
+    /// tempo, held for less long, are too.
+    pub fn set_sensitivity(&mut self, sensitivity: Sensitivity) {
+        self.sensitivity = sensitivity;
     }
 
     /// The operator set the tempo (a tap): the one that follows is learned
@@ -102,18 +126,28 @@ impl SongDetector {
     }
 
     /// One frame: the whole signal's raw RMS (`AudioFrame::energy[0]`),
-    /// the tempo and its confidence, `dt` seconds after the last. Returns
-    /// whether a new song started.
-    pub fn step(&mut self, dt: f32, level: f32, bpm: f32, confidence: f32) -> bool {
+    /// the tempo and its confidence, `dt` seconds after the last, and where
+    /// the beat is when that is known. Returns whether a new song started.
+    pub fn step(
+        &mut self,
+        dt: f32,
+        level: f32,
+        [bpm, confidence]: [f32; 2],
+        pulse: Option<Pulse>,
+    ) -> bool {
         if !dt.is_finite() || dt <= 0.0 || dt > MAX_STEP {
             return false;
         }
         self.quiet = (self.quiet - dt).max(0.0);
         let level = if level.is_finite() { level } else { 0.0 };
-        if level < ABSENT {
+        self.stop.hear(dt, pulse);
+        if level < absent_under(self.loud, self.silent) {
             self.silent += dt;
-            self.resumed = None;
+            if self.silent >= GAP_MIN {
+                self.resumed = None;
+            }
             if self.silent > GAP_MAX {
+                self.loud = 0.0;
                 // The music stopped; whatever comes next starts afresh.
                 self.playing = 0.0;
                 self.settled = None;
@@ -122,12 +156,17 @@ impl SongDetector {
             return false;
         }
         if self.silent > 0.0 {
-            if (GAP_MIN..=GAP_MAX).contains(&self.silent) && self.playing >= PLAYED_BEFORE {
+            let shortest = self.sensitivity.pick(1.5, GAP_MIN, 0.5);
+            if (shortest..=GAP_MAX).contains(&self.silent)
+                && self.playing >= PLAYED_BEFORE
+                && !self.stop.carries_on(self.silent)
+            {
                 self.resumed = Some(0.0);
             }
             self.silent = 0.0;
         }
         self.playing += dt;
+        self.loud += (level - self.loud) * blend(dt, LOUD_TAU);
 
         if let Some(resumed) = self.resumed.as_mut() {
             *resumed += dt;
@@ -144,7 +183,8 @@ impl SongDetector {
 
     /// Follows the tempo; returns whether a new one has held.
     fn tempo(&mut self, dt: f32, bpm: f32, confidence: f32) -> bool {
-        let usable = bpm.is_finite()
+        let usable = self.sensitivity != Sensitivity::Low
+            && bpm.is_finite()
             && bpm > 0.0
             && confidence.is_finite()
             && confidence >= TEMPO_CONFIDENCE;
@@ -152,7 +192,11 @@ impl SongDetector {
             return false;
         }
         if let Some(settled) = self.settled
-            && same_tempo(bpm, settled, TEMPO_SHIFT)
+            && same_tempo(
+                bpm,
+                settled,
+                self.sensitivity.pick(TEMPO_SHIFT, TEMPO_SHIFT, 0.025),
+            )
         {
             self.candidate = None;
             return false;
@@ -165,7 +209,7 @@ impl SongDetector {
             .candidate
             .map_or(bpm, |(tempo, _)| if held > 0.0 { tempo } else { bpm });
         self.candidate = Some((tempo, held));
-        if held < TEMPO_HOLD {
+        if held < self.sensitivity.pick(TEMPO_HOLD, TEMPO_HOLD, 5.0) {
             return false;
         }
         self.candidate = None;
@@ -214,7 +258,7 @@ mod tests {
             let frames = (seconds * FPS).round() as usize;
             for _ in 0..frames {
                 time += dt;
-                if detector.step(dt, level, bpm, confidence) {
+                if detector.step(dt, level, [bpm, confidence], None) {
                     found.push(time);
                 }
             }
@@ -318,10 +362,63 @@ mod tests {
         );
         assert!(found.is_empty(), "a reconnect is no song change: {found:?}");
         assert!(
-            !detector.step(f32::NAN, MUSIC, 150.0, 0.9)
-                && !detector.step(1.0 / FPS, f32::NAN, f32::INFINITY, f32::NAN)
-                && !detector.step(5.0, MUSIC, 150.0, 0.9),
+            !detector.step(f32::NAN, MUSIC, [150.0, 0.9], None)
+                && !detector.step(1.0 / FPS, f32::NAN, [f32::INFINITY, f32::NAN], None)
+                && !detector.step(5.0, MUSIC, [150.0, 0.9], None),
             "nonsense and stalls report nothing"
         );
+    }
+
+    #[test]
+    fn a_gap_that_a_microphone_fills_with_the_room_is_still_a_gap() {
+        let room = 0.0018;
+        let set = [
+            (60.0, 0.2, 124.0, 1.0),
+            (2.0, room, 124.0, 0.2),
+            (40.0, 0.2, 124.0, 1.0),
+        ];
+        let found = changes(&mut SongDetector::new(), &set);
+        assert_eq!(found.len(), 1, "one change, at about 63.5 s: {found:?}");
+        let quiet_part = [
+            (60.0, 0.2, 124.0, 1.0),
+            (8.0, 0.02, 124.0, 1.0),
+            (40.0, 0.2, 124.0, 1.0),
+        ];
+        let found = changes(&mut SongDetector::new(), &quiet_part);
+        assert!(found.is_empty(), "20 dB down is a quiet part: {found:?}");
+    }
+
+    #[test]
+    fn the_lowest_sensitivity_hears_only_gaps_and_the_highest_a_small_change() {
+        let faster = [(40.0, 0.2, 124.0, 1.0), (30.0, 0.2, 140.0, 1.0)];
+        let nudge = [(40.0, 0.2, 124.0, 1.0), (30.0, 0.2, 128.0, 1.0)];
+        for (level, bigger, small) in [
+            (Sensitivity::Low, 0, 0),
+            (Sensitivity::Normal, 1, 0),
+            (Sensitivity::High, 1, 1),
+        ] {
+            let mut detector = SongDetector::new();
+            detector.set_sensitivity(level);
+            assert_eq!(changes(&mut detector, &faster).len(), bigger, "{level:?}");
+            detector.reset();
+            assert_eq!(changes(&mut detector, &nudge).len(), small, "{level:?}");
+        }
+    }
+
+    #[test]
+    fn a_stop_that_returns_on_the_bar_is_the_same_song() {
+        for (silent, songs) in [(2.0, 0), (2.3, 1)] {
+            let mut detector = SongDetector::new();
+            let dt = 1.0 / 240.0;
+            let mut found = 0;
+            for step in 0..((60.0 + silent) / dt) as usize {
+                let time = step as f32 * dt;
+                let quiet = (40.0..40.0 + silent).contains(&time);
+                let level = if quiet { 0.0 } else { MUSIC };
+                let pulse = Pulse::new(120.0, 1.0, f64::from(time) * 2.0, [0.0, 1.0]);
+                found += usize::from(detector.step(dt, level, [120.0, 1.0], pulse));
+            }
+            assert_eq!(found, songs, "after {silent} s of silence at 120 BPM");
+        }
     }
 }

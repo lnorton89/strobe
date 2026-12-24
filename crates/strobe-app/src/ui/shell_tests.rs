@@ -1501,6 +1501,7 @@ fn draw_core(
     let mut scale = 1.0_f32;
     let mut reactivity = 1.0_f32;
     let mut speed = 1.0_f32;
+    let mut response = strobe_audio::response::Response::default();
     let mut delay = 0.0_f32;
     let mut import_text = String::new();
     let choice = DeviceChoice::DefaultInput;
@@ -1892,9 +1893,13 @@ fn draw_core(
                 source: if scenario.audio_live {
                     "live: Default input"
                 } else {
-                    "synthetic (no input device)"
+                    "no input device"
                 },
                 live: scenario.audio_live,
+                playing: scenario.audio_live,
+                response: &mut response,
+                drops: strobe_audio::response::Sensitivity::Normal,
+                songs: strobe_audio::response::Sensitivity::Normal,
                 can_capture: scenario.audio_capture,
                 devices: &[],
                 choice: &choice,

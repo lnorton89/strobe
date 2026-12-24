@@ -45,6 +45,11 @@ which backend proved a claim.
 
 ### In flight
 
+- **Audio that follows the music and nothing else (D1227 to D1233, 2026-12-23).** No
+  made-up beat with no input or in a quiet room; quiet parts stay quieter than the drop;
+  beats 17 ms sooner; the bar line learned from where sections begin; a stop before the
+  drop told from a new song; and settings for all of it, saved. Measured on one real track
+  and cuts of it besides the 24 generated ones. Left: more real music (P-01, P-02, M-05).
 - **Any control reacts (D1219 to D1224, 2026-12-23).** Right-click a control and
   it moves with a band, an event (beat, downbeat, drop, breakdown, new song) or an LFO, with
   attack, release and amount, round the value the operator set, which nothing

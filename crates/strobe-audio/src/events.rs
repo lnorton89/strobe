@@ -46,6 +46,8 @@
 //! The thresholds are first estimates against synthetic structure; real
 //! sets will tune them (the decision log says how to reopen).
 
+use crate::pulse::{Pulse, Stop};
+use crate::response::Sensitivity;
 use crate::smoothing::blend;
 
 /// A song-structure event.
@@ -93,9 +95,37 @@ const ACTIVE_SHARE: f32 = 0.1;
 /// Two events of the same kind are at least this far apart, in seconds.
 pub const MIN_GAP: f32 = 8.0;
 
-/// The level must stay under [`ABSENT`] this long, in seconds, to be no
-/// audio rather than a gap between notes.
-const ABSENT_HOLD: f32 = 0.25;
+/// Below this share of what the music was there is no audio either
+/// (-30 dB): a microphone hears the room between two songs, and that is a
+/// gap, not a breakdown with a drop at the end of it (D1231).
+pub const ROOM_SHARE: f32 = 0.03;
+
+/// The level under which there is no audio, for music that was `loud`, after
+/// `silent` seconds of it. Sound is back at twice what it went at, or a room
+/// near the line would cut one pause into many.
+pub(crate) fn absent_under(loud: f32, silent: f32) -> f32 {
+    let back = if silent > 0.0 { 2.0 } else { 1.0 };
+    ABSENT.max(back * ROOM_SHARE * loud)
+}
+
+/// Time constant with which the loudness of music that stopped is
+/// forgotten, in seconds, so a much quieter input is heard in the end.
+const FORGET_TAU: f32 = 15.0;
+
+/// For this long after a stop, in seconds, the short averages are quick, so
+/// that the drop is called on its first beat and not half a second later.
+const RUSH: f32 = 0.5;
+
+/// The short averages' time constant then, in seconds.
+const RUSH_TAU: f32 = 0.05;
+
+/// A silence shorter than this, in seconds, is a rest in the music: a sparse
+/// breakdown is full of them.
+const ABSENT_HOLD: f32 = 0.8;
+
+/// Seconds of silence before the loudness of the music begins to be
+/// forgotten.
+const FORGET_AFTER: f32 = 5.0;
 
 /// A frame step longer than this (a stall, a suspended laptop) is skipped.
 pub const MAX_STEP: f32 = 0.5;
@@ -132,6 +162,14 @@ pub struct EventDetector {
     quiet: [f32; 2],
     /// Seconds the level has been under [`ABSENT`].
     silent: f32,
+    /// How loud the music was, for telling the room from it.
+    loud: f32,
+    /// The beat when the sound went (D1232).
+    stop: Stop,
+    /// Seconds left of the quick averages after a stop.
+    rush: f32,
+    /// How readily an event is called.
+    sensitivity: Sensitivity,
 }
 
 impl Default for EventDetector {
@@ -144,6 +182,10 @@ impl Default for EventDetector {
             bass_long: 0.0,
             quiet: [MIN_GAP; 2],
             silent: 0.0,
+            loud: 0.0,
+            stop: Stop::default(),
+            rush: 0.0,
+            sensitivity: Sensitivity::default(),
         }
     }
 }
@@ -157,10 +199,17 @@ const fn slot(event: Event) -> usize {
 }
 
 impl EventDetector {
+    /// Chooses how readily a breakdown and a drop are called (D1230).
+    pub fn set_sensitivity(&mut self, sensitivity: Sensitivity) {
+        self.sensitivity = sensitivity;
+    }
+
     /// Takes one frame's raw energies (`AudioFrame::energy`: the whole
     /// signal's RMS and the bass band's), `dt` seconds after the last.
-    /// Returns the event this frame completes, if any.
-    pub fn step(&mut self, dt: f32, level: f32, bass: f32) -> Option<Event> {
+    /// Returns the event this frame completes, if any. `pulse` is where the
+    /// beat is, when that is known: with it, music that stops for a few
+    /// beats and returns on the bar is a drop.
+    pub fn step(&mut self, dt: f32, level: f32, bass: f32, pulse: Option<Pulse>) -> Option<Event> {
         if !dt.is_finite() || dt <= 0.0 || dt > MAX_STEP {
             return None;
         }
@@ -174,21 +223,38 @@ impl EventDetector {
             *quiet = (*quiet - dt).max(0.0);
         }
 
-        // No audio for a moment: forget everything, report nothing.
-        if level < ABSENT {
+        self.stop.hear(dt, pulse);
+        if level < absent_under(self.loud, self.silent) {
             self.silent += dt;
-            if self.silent >= ABSENT_HOLD {
-                self.state = State::Absent;
+            if self.silent > FORGET_AFTER {
+                self.loud *= 1.0 - blend(dt, FORGET_TAU);
             }
-        } else {
-            self.silent = 0.0;
+            return None;
+        }
+        // Sound. After a rest nothing has changed; after a longer silence
+        // it is the music that stopped, or something new.
+        let silent = std::mem::take(&mut self.silent);
+        if self.state != State::Absent && silent >= ABSENT_HOLD {
+            self.level_short = level;
+            self.bass_short = bass;
+            let before = match self.state {
+                State::Breakdown { level, bass, .. } => [level, bass],
+                State::Normal { .. } | State::Absent => [self.level_long, self.bass_long],
+            };
+            self.state = if self.stop.carries_on(silent) {
+                self.rush = RUSH;
+                State::Breakdown {
+                    level: before[0],
+                    bass: before[1],
+                    waited: 0.0,
+                    settled: 0.0,
+                }
+            } else {
+                State::Absent
+            };
         }
         if self.state == State::Absent {
-            if self.silent > 0.0 {
-                return None;
-            }
-            // Sound again: start the averages here, and wait before
-            // trusting them.
+            // Start the averages here, and wait before trusting them.
             self.level_short = level;
             self.bass_short = bass;
             self.level_long = level;
@@ -198,9 +264,11 @@ impl EventDetector {
             return None;
         }
 
-        let short = blend(dt, SHORT_TAU);
+        let short = blend(dt, if self.rush > 0.0 { RUSH_TAU } else { SHORT_TAU });
+        self.rush = (self.rush - dt).max(0.0);
         self.level_short += (level - self.level_short) * short;
         self.bass_short += (bass - self.bass_short) * short;
+        self.loud = self.loud.max(self.level_long);
         let frozen = matches!(self.state, State::Breakdown { .. });
         if !frozen {
             // A breakdown must not become the new normal it is compared to.
@@ -209,13 +277,16 @@ impl EventDetector {
             self.bass_long += (bass - self.bass_long) * long;
         }
 
+        let ratio = self.sensitivity.pick(0.28, BREAKDOWN_RATIO, 0.55);
+        let hold = self.sensitivity.pick(4.0, BREAKDOWN_HOLD, 1.5);
+        let returned = self.sensitivity.pick(0.9, DROP_RATIO, 0.65);
         match self.state {
             State::Absent => None,
             State::Normal { low } => {
                 let under = self.bass_long >= ACTIVE_SHARE * self.level_long
-                    && self.bass_short < BREAKDOWN_RATIO * self.bass_long;
+                    && self.bass_short < ratio * self.bass_long;
                 let low = if under { low + dt } else { 0.0 };
-                if low >= BREAKDOWN_HOLD {
+                if low >= hold {
                     self.state = State::Breakdown {
                         level: self.level_long,
                         bass: self.bass_long,
@@ -234,10 +305,10 @@ impl EventDetector {
                 settled,
             } => {
                 let back =
-                    self.level_short >= DROP_RATIO * level && self.bass_short >= DROP_RATIO * bass;
+                    self.level_short >= returned * level && self.bass_short >= returned * bass;
                 if !back {
                     let waited = waited + dt;
-                    let settled = if self.bass_short >= BREAKDOWN_RATIO * bass {
+                    let settled = if self.bass_short >= ratio * bass {
                         settled + dt
                     } else {
                         0.0
@@ -292,7 +363,7 @@ mod tests {
             for frame in 0..frames {
                 // A little movement, as real levels have; silence has none.
                 let wobble = if frame % 2 == 0 { 1.05 } else { 0.95 };
-                if let Some(event) = detector.step(dt, level * wobble, bass * wobble) {
+                if let Some(event) = detector.step(dt, level * wobble, bass * wobble, None) {
                     events.push((time, event));
                 }
                 time += dt;
@@ -437,7 +508,7 @@ mod tests {
         let mut events = Vec::new();
         crate::offline::run(&mut analyzer, &signal, FPS, |time, frame| {
             let [whole, bass] = frame.energy;
-            if let Some(event) = detector.step(1.0 / FPS, whole, bass) {
+            if let Some(event) = detector.step(1.0 / FPS, whole, bass, frame.pulse) {
                 events.push((time, event));
             }
         });
@@ -453,5 +524,76 @@ mod tests {
             events.get(1).is_some_and(|(t, _)| (42.0..44.0).contains(t)),
             "the drop when the kicks return: {events:?}"
         );
+    }
+
+    #[test]
+    fn the_room_between_two_songs_is_no_breakdown_and_the_next_song_no_drop() {
+        let mut detector = EventDetector::default();
+        for (seconds, level, bass) in [(40.0, 0.2, 0.15), (5.0, 0.0018, 0.001), (20.0, 0.2, 0.15)] {
+            for _ in 0..(seconds * 60.0) as usize {
+                let event = detector.step(1.0 / 60.0, level, bass, None);
+                assert_eq!(event, None, "at level {level}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shallower_breakdown_is_called_only_when_asked_for() {
+        for (sensitivity, expected) in [
+            (Sensitivity::Low, 0),
+            (Sensitivity::Normal, 0),
+            (Sensitivity::High, 2),
+        ] {
+            let mut detector = EventDetector::default();
+            detector.set_sensitivity(sensitivity);
+            let mut events = 0;
+            // The bass falls to half, for eight seconds, and comes back.
+            for (seconds, bass) in [(40.0, 0.15), (8.0, 0.075), (12.0, 0.15)] {
+                for _ in 0..(seconds * 60.0) as usize {
+                    events += usize::from(detector.step(1.0 / 60.0, 0.2, bass, None).is_some());
+                }
+            }
+            assert_eq!(
+                events, expected,
+                "{sensitivity:?}: a breakdown and its drop"
+            );
+        }
+    }
+
+    /// Forty seconds at 120 BPM, `silent` seconds of nothing, then the same
+    /// music again: every event, with the seconds since the return.
+    fn after_a_stop(silent: f32) -> Vec<(f32, Event)> {
+        let mut detector = EventDetector::default();
+        let mut events = Vec::new();
+        let dt = 1.0 / 240.0;
+        let back = 40.0 + silent;
+        for step in 0..((back + 10.0) / dt) as usize {
+            let time = step as f32 * dt;
+            let (level, bass) = if (40.0..back).contains(&time) {
+                (0.0, 0.0)
+            } else {
+                (0.2, 0.15)
+            };
+            let pulse = Pulse::new(120.0, 1.0, f64::from(time) * 2.0, [0.0, 1.0]);
+            if let Some(event) = detector.step(dt, level, bass, pulse) {
+                events.push((time - back, event));
+            }
+        }
+        events
+    }
+
+    #[test]
+    fn a_stop_of_a_bar_ends_in_a_drop_on_its_first_beat() {
+        let events = after_a_stop(2.0);
+        let [(after, Event::Drop)] = events.as_slice() else {
+            assert_eq!(events, [(0.0, Event::Drop)], "one drop");
+            return;
+        };
+        assert!(
+            (0.0..0.1).contains(after),
+            "called {after} s after the return"
+        );
+        // The next song starts anywhere: 2.3 s is 4.6 beats.
+        assert_eq!(after_a_stop(2.3), [], "a pause between songs");
     }
 }

@@ -42,11 +42,14 @@ use std::sync::Arc;
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
 
-use crate::bands::{BAND_COUNT, BandLayout};
+use crate::bands::{BAND_COUNT, Band, BandLayout};
 use crate::clockgrid::ClockGrid;
 use crate::downbeat::{BANDS, Downbeat};
 use crate::frame::{AudioFrame, Layout};
 use crate::onset::BeatPicker;
+use crate::pulse::Pulse;
+use crate::response::Response;
+use crate::room::Room;
 use crate::signal::Signal;
 use crate::smoothing::{DcBlocker, Follower, Logistic, PeakTracker, blend, decay};
 use crate::spectrum::Spectra;
@@ -102,6 +105,16 @@ const FLUX_FLOOR: f32 = 2.0e-3;
 /// Seconds for the running RMS maximum to forget a loud passage.
 const RMS_PEAK_TAU: f32 = 10.0;
 
+/// How loud the song is, beside its latest peak (D1228): a maximum that
+/// forgets in [`SONG_PEAK_TAU`] seconds, followed over [`SONG_RISE`] on the
+/// way up, so one bang is not the song, and over [`SONG_FALL`] on the way
+/// down, so a breakdown stays quieter than the drop after it.
+const SONG_PEAK_TAU: f32 = 2.0;
+/// See [`SONG_PEAK_TAU`].
+const SONG_RISE: f32 = 6.0;
+/// See [`SONG_PEAK_TAU`].
+const SONG_FALL: f32 = 45.0;
+
 /// Seconds for the running flux maximum to forget a loud transient.
 const FLUX_PEAK_TAU: f32 = 6.0;
 
@@ -119,14 +132,6 @@ const SILENCE_HOLD: f32 = 2.5;
 /// Seconds without a single new hop before the input is considered
 /// stalled and the targets fall to zero.
 const STARVE_AFTER: f32 = 0.3;
-
-/// Level rise time constant: quick enough to show a kick.
-const LEVEL_ATTACK: f32 = 0.03;
-/// Level fall time constant: slow enough not to flicker.
-const LEVEL_RELEASE: f32 = 0.2;
-
-/// Hit decay time constant.
-const HIT_TAU: f32 = 0.1;
 
 /// `syn_OnBeat` fall time constant: "quickly falls back to zero".
 const ONBEAT_TAU: f32 = 0.07;
@@ -256,6 +261,12 @@ pub struct Analyzer {
 
     /// Running RMS maximum per channel.
     rms_peak: [PeakTracker; CHANNELS],
+    /// How loud the song is per channel: a short maximum and what follows it.
+    song_peak: [PeakTracker; CHANNELS],
+    song: [Follower; CHANNELS],
+    /// Whether anything is playing, or this is an empty room (D1227).
+    room: Room,
+    playing: bool,
     /// Running flux maximum per channel.
     flux_peak: [PeakTracker; CHANNELS],
     /// Running flux average per channel.
@@ -327,6 +338,8 @@ pub struct Analyzer {
 
     /// Gain on levels and hits.
     reactivity: f32,
+    /// The operator's settings for levels and hits (D1230).
+    response: Response,
     /// Gain on the time clocks.
     audio_speed: f32,
 
@@ -386,6 +399,10 @@ impl Analyzer {
             wave: vec![0.0; WAVE_LEN],
             silent_magnitude: vec![0.0; bins],
             rms_peak: [PeakTracker::new(RMS_FLOOR); CHANNELS],
+            song_peak: [PeakTracker::new(RMS_FLOOR); CHANNELS],
+            song: [Follower::default(); CHANNELS],
+            room: Room::default(),
+            playing: false,
             flux_peak: [PeakTracker::new(FLUX_FLOOR); CHANNELS],
             flux_average: [0.0; CHANNELS],
             pending: Pending::default(),
@@ -418,6 +435,7 @@ impl Analyzer {
             gate: 0.0,
             fade: Follower::default(),
             intensity: Follower::default(),
+            response: Response::default(),
             reactivity: 1.0,
             audio_speed: 1.0,
             trail: vec![[0.0; 4]; layout.trail_len],
@@ -470,6 +488,8 @@ impl Analyzer {
     /// The clocks, the beat grid and the tempo are untouched (D328).
     pub fn rebase_gain(&mut self) {
         self.rms_peak = [PeakTracker::new(RMS_FLOOR); CHANNELS];
+        self.song_peak = [PeakTracker::new(RMS_FLOOR); CHANNELS];
+        self.song = [Follower::default(); CHANNELS];
         self.flux_peak = [PeakTracker::new(FLUX_FLOOR); CHANNELS];
     }
 
@@ -514,6 +534,11 @@ impl Analyzer {
         if gain.is_finite() {
             self.reactivity = gain.clamp(0.0, MAX_GAIN);
         }
+    }
+
+    /// Sets how levels and hits answer what is heard (D1230).
+    pub fn set_response(&mut self, response: Response) {
+        self.response = response.clamped();
     }
 
     /// The gain on levels and hits.
@@ -706,25 +731,56 @@ impl Analyzer {
         rms[0] = rms[0].sqrt();
         self.pending.energy = [rms[0], rms.get(1).copied().unwrap_or(0.0)];
 
+        // A window still filling is the start of the input, not music.
+        if self.hop_end >= FFT_LEN as u64 {
+            let highs = reading.rms.iter().skip(Band::MidHigh.index()).copied();
+            self.playing = self.room.hear(
+                self.fine.iter().copied().chain(highs),
+                rms[0],
+                self.hop_dt,
+                self.response.room,
+            );
+        }
+
         let rms_decay = decay(self.hop_dt, RMS_PEAK_TAU);
+        let song_decay = decay(self.hop_dt, SONG_PEAK_TAU);
         let flux_decay = decay(self.hop_dt, FLUX_PEAK_TAU);
         let average_blend = blend(self.hop_dt, FLUX_AVG_TAU);
         let mut hit = [0.0; CHANNELS];
         for c in 0..CHANNELS {
             self.rms_peak[c].update(rms[c], rms_decay);
-            let level = rms[c] / self.rms_peak[c].divisor();
+            self.song_peak[c].update(rms[c], song_decay);
+            let song = self.song[c].step(
+                self.song_peak[c].divisor(),
+                self.hop_dt,
+                SONG_RISE,
+                SONG_FALL,
+            );
+            let level = if self.playing {
+                {
+                    let recent = self.rms_peak[c].divisor();
+                    let remembered = recent.max(song);
+                    rms[c] / (recent + (remembered - recent) * self.response.contrast)
+                }
+            } else {
+                0.0
+            };
             self.pending.level[c] = level.clamp(0.0, 1.0);
 
             self.flux_peak[c].update(flux[c], flux_decay);
             let average = self.flux_average[c];
             let divisor = self.flux_peak[c].divisor();
             let span = (divisor - average).max(0.25 * divisor);
-            hit[c] = ((flux[c] - average) / span).clamp(0.0, 1.0);
+            hit[c] = if self.playing {
+                ((flux[c] - average) / span).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             self.pending.hit[c] = self.pending.hit[c].max(hit[c]);
             self.flux_average[c] += (flux[c] - average) * average_blend;
         }
 
-        if rms[0] > ACTIVE_RMS {
+        if self.playing && rms[0] > ACTIVE_RMS {
             self.quiet_for = 0.0;
             self.ever_heard = true;
         } else {
@@ -780,8 +836,14 @@ impl Analyzer {
 
         for c in 0..CHANNELS {
             let level_target = if starving { 0.0 } else { self.pending.level[c] };
-            let smoothed = self.level[c].step(level_target, dt, LEVEL_ATTACK, LEVEL_RELEASE);
-            self.hit[c] = self.pending.hit[c].max(self.hit[c] * decay(dt, HIT_TAU));
+            let smoothed =
+                self.level[c].step(level_target, dt, self.response.rise, self.response.fall);
+            self.hit[c] = self.pending.hit[c].max(self.hit[c] * decay(dt, self.response.hit_fade));
+            // The whole spectrum's channel has no gain of its own.
+            let band = c
+                .checked_sub(1)
+                .and_then(|band| self.response.bands.get(band));
+            let gain = gain * band.copied().unwrap_or(1.0);
             self.out_level[c] = (smoothed * gain).clamp(0.0, 1.0);
             self.out_hit[c] = (self.hit[c] * gain).clamp(0.0, 1.0);
             self.presence[c] += (self.out_level[c] - self.presence[c]) * blend(dt, PRESENCE_TAU);
@@ -916,6 +978,7 @@ impl Analyzer {
         } else {
             self.pending.energy
         };
+        self.frame.playing = self.ever_heard && self.quiet_for < SILENCE_HOLD;
         self.frame.grid_beats = self.clock_grid.published();
         // An outside clock that has named its bar is not guessed against: its
         // bars start on the grid's multiples of four (D1155).
@@ -926,6 +989,12 @@ impl Analyzer {
                 .estimate()
                 .map_or([0.0; 2], |bar| [f32::from(bar.offset), bar.confidence])
         };
+        self.frame.pulse = Pulse::new(
+            self.bpm,
+            self.confidence.value,
+            self.frame.grid_beats,
+            self.frame.downbeat,
+        );
         for (slot, signal) in self.frame.scalars.iter_mut().zip(&self.signals) {
             *slot = match *signal {
                 Signal::Level(c) => channel(&self.out_level, c),

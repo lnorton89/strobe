@@ -686,7 +686,7 @@ fn listen_at(track: &Track, reading: TempoReading, fps: f32) -> Run {
         });
         run.tempo.push((time, scalar(frame, "syn_BPM")));
         let [whole, bass] = frame.energy;
-        if let Some(event) = detector.step(1.0 / fps, whole, bass) {
+        if let Some(event) = detector.step(1.0 / fps, whole, bass, frame.pulse) {
             run.events.push((time, event));
         }
     });

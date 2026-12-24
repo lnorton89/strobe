@@ -253,8 +253,10 @@ fn renderer_card(ui: &mut Ui, model: &Model<'_>, theme: &Palette) {
 }
 
 fn audio_card(ui: &mut Ui, model: &Model<'_>, theme: &Palette) {
-    let audio_tone = if model.audio.live {
+    let audio_tone = if model.audio.live && model.audio.playing {
         (Tone::Info, "live")
+    } else if model.audio.live {
+        (Tone::Info, "live, no music")
     } else if model.audio.can_capture {
         (Tone::Warning, "no input")
     } else {

@@ -65,6 +65,7 @@ use crate::session::{PendingSession, SceneClock, Session};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use strobe_audio::events::{Event, EventDetector};
+use strobe_audio::pulse::Pulse;
 use strobe_diag::failure::{self, Failure, Subsystem};
 use strobe_gfx::gl::Gl;
 use strobe_gfx::{Blend, Caps, Compositor, MediaRequest, Mouse, Settle};
@@ -1784,7 +1785,8 @@ impl Show {
         let beat = self
             .reader
             .read(&frame.scalars, frame.grid_beats, frame.downbeat);
-        let [whole, bass] = frame.energy;
+        let energy = frame.energy;
+        let pulse = frame.pulse;
         // Before the anchor starts a cue whose length may be in bars.
         self.clock.hear(&beat);
         let mut compiled_for = std::mem::take(&mut self.compiling_for);
@@ -1795,7 +1797,8 @@ impl Show {
         if !self.pace_anchor(env) {
             self.start_again(env);
             self.clock.tick(f64::from(wall) + compiled_for, &beat);
-            self.hear(wall, whole, bass);
+            self.structure.set_sensitivity(env.audio.drop_sensitivity());
+            self.hear(wall, energy, pulse);
         }
 
         self.events.clear();
@@ -1932,8 +1935,8 @@ impl Show {
             self.notice = Some(Notice {
                 warning: true,
                 text: format!(
-                    "Cue {} waits for a drop, a breakdown or a new song, but the audio is \
-                     synthetic and has none. Press Next to move on.",
+                    "Cue {} waits for a drop, a breakdown or a new song, but no audio input \
+                     is open. Press Next to move on.",
                     index + 1
                 ),
             });
@@ -1942,8 +1945,8 @@ impl Show {
 
     /// Listens for a breakdown or a drop and hands it to the clock, which
     /// moves on only if the playing cue advances on that event (D226).
-    fn hear(&mut self, dt: f32, whole: f32, bass: f32) {
-        let Some(event) = self.structure.step(dt, whole, bass) else {
+    fn hear(&mut self, dt: f32, [whole, bass]: [f32; 2], pulse: Option<Pulse>) {
+        let Some(event) = self.structure.step(dt, whole, bass, pulse) else {
             return;
         };
         let kind = match event {

@@ -16,9 +16,8 @@ live capture from an audio device.
 - **Depended on by:** `strobe-app`, and `strobe-web` without `capture` (the
   analyser in the browser sandbox, D524).
 - **Does not:** depend on `strobe-gfx` or touch GL. It produces an
-  `AudioFrame` and the app hands the values to the player. It does not
-  decide when to fall back to synthetic audio either: that is the app's
-  policy (D61), using `strobe_scene::synthetic` as the stand-in.
+  `AudioFrame` and the app hands the values to the player. What
+  plays with no input open is the app's policy (D61, D1227).
 
 ## Main types / entry points
 
@@ -120,8 +119,8 @@ Open work for this crate is tracked in
 [`IMPLEMENTATION_BACKLOG.md`](../../docs/IMPLEMENTATION_BACKLOG.md) under the
 IDs given here; a gap with no ID is by design, with its decision named.
 
-- Built and wired into the app (phase 3, D61): capture with a synthetic
-  fallback, textures uploaded each frame, settings UI
+- Built and wired into the app (phase 3, D61): capture, or
+  silence with no input open (D1227), textures uploaded each frame, settings UI
   ([`ROADMAP.md`](../../docs/ROADMAP.md)). The bench uses the synthetic
   stand-in for the levels and the textures alike (D496).
 - Live capture has run on the T480 (the Realtek microphone at 48 kHz) and
@@ -146,8 +145,8 @@ IDs given here; a gap with no ID is by design, with its decision named.
   new tempo, and the event detector (`events`, D226) hears drops and
   breakdowns. All three are tested on synthetic audio and the bars and events
   are scored on 24 generated tracks with known beats
-  (`tests/ground_truth.rs`); none has been measured on real music (backlog
-  P-01, P-02, M-05). Some generated patterns (a rock beat with no bass line,
+  (`tests/ground_truth.rs`), and on one real track by hand (D1228 to D1233);
+  more real music is wanted (backlog P-01, P-02, M-05). Some generated patterns (a rock beat with no bass line,
   a one-drop, drum and bass at the app's call rate) are still read confidently
   and wrong (D1155, backlog P-27). The playlist clock counts bars on `clockgrid`'s own
   grid, carried as `AudioFrame::grid_beats`, not on `syn_BeatTime` (D1128);

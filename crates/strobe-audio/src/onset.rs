@@ -9,26 +9,26 @@
 //! Beat detection by peak-picking.
 //!
 //! The analyser already turns bass spectral flux into a 0..1 "hit"
-//! strength per hop. A beat is a local maximum of that strength that clears
-//! a threshold, with a refractory gap after the previous beat. The peak is
-//! confirmed one hop late (a maximum can only be recognised once the next
-//! sample has fallen), which costs about 11 ms and is accounted for in the
-//! beat grid's latency constant.
+//! strength per hop. A beat is a rise of that strength over a threshold,
+//! with a refractory gap after the previous beat. It is called on the way
+//! up (D1229): waiting for the top, which is only known once the next hop has
+//! fallen, found the same beats 17 ms later on a real track. A rise is
+//! called once, however long it is, and the next needs a fall first.
 
-/// Hit strength a peak must exceed to count as a beat.
+/// Hit strength a rise must pass to count as a beat.
 ///
 /// Hits are normalised so the loudest recent transient is 1.0. A third of
 /// that rejects ghost notes and bleed but keeps a kick that is a good deal
 /// softer than the loudest one in the last few seconds.
 const THRESHOLD: f32 = 0.35;
 
-/// Local-maximum detector with a refractory period.
+/// Detector of rises, with a refractory period.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BeatPicker {
-    /// The previous sample, the candidate peak.
+    /// The previous sample.
     previous: f32,
-    /// The sample before that.
-    before: f32,
+    /// Whether the strength has fallen since the last beat.
+    fallen: bool,
     /// Seconds since the last beat.
     since_beat: f32,
 }
@@ -38,26 +38,27 @@ impl BeatPicker {
     pub(crate) fn new() -> Self {
         Self {
             previous: 0.0,
-            before: 0.0,
+            fallen: true,
             since_beat: f32::MAX,
         }
     }
 
     /// Feeds the next strength sample `dt` seconds after the last. Returns
-    /// true when the *previous* sample was a beat. `min_gap` is the
+    /// true when this sample is a beat. `min_gap` is the
     /// refractory period in seconds.
     pub(crate) fn step(&mut self, strength: f32, dt: f32, min_gap: f32) -> bool {
         self.since_beat = (self.since_beat + dt).min(1.0e6);
-        let is_peak = self.previous > THRESHOLD
-            && self.previous > self.before
-            && self.previous >= strength
+        self.fallen |= strength < self.previous;
+        let is_beat = strength > THRESHOLD
+            && strength > self.previous
+            && self.fallen
             && self.since_beat >= min_gap;
-        if is_peak {
+        if is_beat {
             self.since_beat = 0.0;
+            self.fallen = false;
         }
-        self.before = self.previous;
         self.previous = strength;
-        is_peak
+        is_beat
     }
 }
 
@@ -89,6 +90,15 @@ mod tests {
             1,
             "a clipped plateau must not fire once per sample"
         );
+    }
+
+    #[test]
+    fn a_beat_is_called_on_the_way_up() {
+        let mut picker = BeatPicker::new();
+        let at = [0.0, 0.2, 0.6, 1.0, 0.4]
+            .iter()
+            .position(|s| picker.step(*s, 0.01, 0.2));
+        assert_eq!(at, Some(2), "the first sample over the threshold");
     }
 
     #[test]

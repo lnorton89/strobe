@@ -23,6 +23,8 @@
 use crate::show::beat::BeatReader;
 use strobe_audio::AudioFrame;
 use strobe_audio::events::{Event, EventDetector};
+use strobe_audio::pulse::Pulse;
+use strobe_audio::response::Sensitivity;
 use strobe_scene::audio::SCALARS;
 use strobe_scene::control::Signals;
 
@@ -46,10 +48,15 @@ pub struct Ear {
 }
 
 impl Ear {
+    /// Chooses how readily a drop and a breakdown are called (D1230).
+    pub fn set_sensitivity(&mut self, sensitivity: Sensitivity) {
+        self.detector.set_sensitivity(sensitivity);
+    }
+
     /// Hears `dt` seconds of sound at the raw energies `energy` (whole,
-    /// bass). A handful of multiplies, no allocation.
-    pub fn hear(&mut self, dt: f32, energy: [f32; 2]) {
-        match self.detector.step(dt, energy[0], energy[1]) {
+    /// bass), with the beat at `pulse`. A handful of multiplies, no allocation.
+    pub fn hear(&mut self, dt: f32, energy: [f32; 2], pulse: Option<Pulse>) {
+        match self.detector.step(dt, energy[0], energy[1], pulse) {
             Some(Event::Drop) => self.moments.drops += 1,
             Some(Event::Breakdown) => self.moments.breakdowns += 1,
             None => {}
@@ -235,7 +242,7 @@ mod tests {
         let mut ear = Ear::default();
         let mut hear = |seconds: f32, energy: [f32; 2]| {
             for _ in 0..(seconds * 60.0) as u32 {
-                ear.hear(1.0 / 60.0, energy);
+                ear.hear(1.0 / 60.0, energy, None);
             }
             ear.moments()
         };

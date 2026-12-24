@@ -16,7 +16,7 @@
 //! whichever is running.
 //!
 //! Only live audio counts: the synthetic track has no songs. Any change of
-//! source (a device lost, the synthetic fallback, a device back) starts the
+//! source (a device lost, silence, a device back) starts the
 //! detector over, so a reconnect is never a song change.
 //!
 //! What the detector cannot hear (a DJ mix that holds one tempo through
@@ -78,6 +78,7 @@ impl SongWatch {
             self.taps = audio.taps();
             self.detector.tempo_was_set();
         }
+        self.detector.set_sensitivity(audio.song_sensitivity());
         let heard = match source {
             // Live frames ignore the time: they are the analyser's latest.
             Source::Live => {
@@ -85,10 +86,14 @@ impl SongWatch {
                 let beat = self
                     .reader
                     .read(&frame.scalars, frame.grid_beats, frame.downbeat);
-                self.detector
-                    .step(dt, frame.energy[0], beat.bpm, beat.confidence)
+                self.detector.step(
+                    dt,
+                    frame.energy[0],
+                    [beat.bpm, beat.confidence],
+                    frame.pulse,
+                )
             }
-            Source::Synthetic => false,
+            Source::Synthetic | Source::Silent => false,
         };
         if heard {
             log::info!("audio: a new song");

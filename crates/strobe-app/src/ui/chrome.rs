@@ -248,8 +248,10 @@ impl Readouts {
 /// is hearing anything.
 fn audio_text(model: &Model<'_>) -> String {
     let audio = &model.audio;
-    if audio.live {
+    if audio.live && audio.playing {
         format!("Audio live  {:.0} BPM", audio.bpm)
+    } else if audio.live {
+        "Listening, no music".to_string()
     } else if audio.can_capture {
         "No audio input".to_string()
     } else {
@@ -261,7 +263,11 @@ fn audio_text(model: &Model<'_>) -> String {
 /// the visuals continue without reacting.
 fn audio_level(model: &Model<'_>) -> Level {
     if model.audio.live {
-        Level::Good
+        if model.audio.playing {
+            Level::Good
+        } else {
+            Level::Quiet
+        }
     } else if model.audio.can_capture {
         Level::Warn
     } else {

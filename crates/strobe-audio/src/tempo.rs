@@ -514,8 +514,8 @@ pub(crate) struct BeatGrid {
 
 impl BeatGrid {
     /// Seconds between a real onset and its detection (window centring and
-    /// the one-hop peak-pick delay).
-    const DETECTION_LATENCY: f64 = 0.03;
+    /// the rise to the threshold).
+    const DETECTION_LATENCY: f64 = 0.018;
     /// Fraction of the error removed per aligned onset.
     const GAIN: f64 = 0.25;
     /// Onsets further than this many beats from the grid count as strays.
