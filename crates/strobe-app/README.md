@@ -36,7 +36,9 @@ from a lost GL context.
   audio speed multiply the Audio panel's gains (`AudioInput::set_meta_gains`);
   and the "Output controls" cards under the scene's controls edit them (D477). They carry across
   scene changes and cues, under whatever the new scene's preset, cue or
-  script sets (D207). Blackout is separate and applied after the post stage
+  script sets (D207). A **palette** puts the output into up to five colours in
+  the same stage (D1270); each session asks for one by name, and a preset or a
+  cue can name it (D1272). Blackout is separate and applied after the post stage
   (D181).
 - **Show control (D170-D179).** `Remote` owns the MIDI and OSC workers and
   the mapper; `Running::drain_remote` runs once per scene frame before the
@@ -94,6 +96,7 @@ and `scenes/` this way.
 | `workspace`, `prefs`, `commands` | The pane model and how it fits a window, the saved UI preferences (`ui.toml`), and the keyboard command table with its focus rule. Pure. |
 | `editor` | The Editor's documents: a scene's source files as tabs, unsaved state, atomic saves, backups in the data directory, error locations and the GLSL highlighter (D204). No egui. |
 | `commands`, `command_palette` | The command table and focus rule, and what the Ctrl+K palette lists, how it ranks a query, and why an entry is unavailable. No egui. |
+| `colour_palettes` | The palettes the output can be put into (D1270): the operator's own in `palettes.toml`, and taking one out of a picture on a worker thread (D1273). `ui::palettes` is the picker. Not `palette`, which is the interface's theme. |
 | `color`, `palette`, `motion`, `icon` | The UI system ported from rustaman (D5): colour maths, themes with WCAG tests, durations and reduced motion, geometry icons. No egui. |
 | `library`, `console`, `stats` | The data the UI shows: scenes with their tags (D205), health and search over names and tags, the console, frame timings. |
 | `lan` | The LAN remote as the app holds it: the `strobe_remote::server` listener and the discovery responder and scanner, the app end of its bridge, which commands may run now (`refusal`), the 10 Hz state publish, and what Settings and the title bar show (D254, D468). |
@@ -283,6 +286,8 @@ Open work for this crate is tracked in
 [`IMPLEMENTATION_BACKLOG.md`](../../docs/IMPLEMENTATION_BACKLOG.md) under the
 IDs given here; a gap with no ID is by design, with its decision named.
 
+- A palette changes at the start of a crossfade, not across it, and the phone
+  remote and the web player cannot choose one (backlog U-37).
 - Reactions are set in this window only; the remotes show the operator's value
   and no movement, and a cue brings reactions through its preset (backlog U-35).
 - A cue's recorded control moves are cleared by control or replaced by recording

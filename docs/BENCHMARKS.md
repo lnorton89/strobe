@@ -2326,3 +2326,23 @@ and an LFO in turn.
 Forty reactions are 0.005 % of a 60 fps frame. No frame allocates
 (`react::tests::a_frame_of_forty_reactions_allocates_nothing`), and none asks
 the driver anything. Not measured: the ThinkPad T480.
+
+## 2026-12-23: palettes on the output (D1271)
+
+`strobe-bench --context window --gl native --size 1920x1080 --post` on an RX 580
+desktop shared with other builds: the post stage on a still gradient, 1000
+frames a row, `origin/master` and the branch in turn, the lowest of three runs
+each.
+
+| Row | Before | After |
+|---|---:|---:|
+| Neutral, no palette (skipped) | 0 | 0 |
+| Invert alone | 0.069 ms | 0.064 ms |
+| A palette alone | - | 0.100 ms |
+| Every pixel control | 0.116 ms | 0.120 ms |
+| Every pixel control and a palette | - | 0.144 ms |
+
+With no palette the stage does what it did, within the runs' spread (0.069 to
+0.072 and 0.064 to 0.081 for Invert), and at neutral the pass is still not run.
+A palette's 0.1 ms is 0.6 % of a 60 fps frame. Not measured: ANGLE, the ThinkPad T480 and an
+HD 4000 (U-37).

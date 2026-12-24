@@ -471,6 +471,13 @@
 - **Work:** (1) listen with real music, and tune the default attack, release and amount by ear; (2) accept `strobe-autocontrol`'s suggested binding as a reaction with one click (I-03); (3) show and set reactions from the desktop remote and the phone page, which show the operator's value and no movement; (4) a reaction on a cue; (5) a frequency window of one's own beside the five bands; (6) more than one reaction on a control, and a circle for a pad; (7) reactions in the website's sandbox, where only an LFO at a free speed moves today, and whose engine is 3 kB under its gzipped budget (D1222); (8) a script that reads a reacting control, adds to it and writes it back climbs (D1219): hand such a script the operator's value; (9) a request for a context menu from UI Automation, once `accesskit_windows` carries it.
 - **Acceptance:** per part: (1) an owner's listen on two machines with the numbers it settled on; (2) an app test that accepting makes the reaction and dismissing makes none; (3) a remote test that a host's reaction reaches the controller and an edit comes back; (4) a playlist round trip; the rest a test each.
 
+### U-37 Palettes on the output
+- **Status:** Open, with the core built (D1270 to D1273, 2026-12-23): a ramp of up to five colours after Limit Colors, ten built-in palettes, the operator's own in `palettes.toml`, five colours taken out of a picture, the picker in the output controls, names in presets and cues, and the `next_palette` command. Tests: `palette::tests`, `colour_palettes::tests`, `strobe-gfx/tests/post.rs`, `the_palette_picker_opens_chooses_saves_and_resets`.
+- **Priority and effort:** P3, M for what is left.
+- **Evidence:** the post stage runs once on the finished frame with the incoming scene's settings, so a crossfade between two cues with different palettes changes palette at its start; `lan_show.rs` lists no palettes and `strobe-web` leaves `palette_amount` out.
+- **Work:** mix the two ramps over a transition's progress; a palette list on the phone page; edit a palette's colours in the picker; time the stage on the T480 (UHD 620) and an HD 4000.
+- **Acceptance:** a render test that a frame half-way through a crossfade lies between the two palettes; the phone chooses one; the timings in BENCHMARKS.
+
 ## Epic C — SSF, scripting and shader compatibility
 
 ### C-01 Finish meta controls

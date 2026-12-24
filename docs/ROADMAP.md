@@ -45,6 +45,13 @@ which backend proved a claim.
 
 ### In flight
 
+- **Palettes (D1270 to D1273, 2026-12-23).** The whole output in up to five
+  colours: ten built in, the operator's own, or five taken out of a picture.
+  A step of Strobe's own after Limit Colors, which is unchanged; off it costs
+  nothing. Presets and cues name one, Palette Amount maps and reacts like any
+  control, and `next_palette` steps through them. Left: fading between two
+  palettes, choosing one from the phone, and timings on an old Intel GPU
+  (U-37).
 - **On Windows Strobe listens to what the computer plays unless another input is
   chosen (D1340, 2026-12-23).**
 - **Audio that follows the music and nothing else (D1227 to D1233, 2026-12-23).** No
