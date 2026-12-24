@@ -144,6 +144,8 @@ pub struct Env<'a> {
     pub audio: &'a mut AudioInput,
     /// The full render size.
     pub full_size: [i32; 2],
+    /// The render scale already in it, for a scene's own frame (D1240).
+    pub scale: f32,
     /// Where a scene's clock starts (nonzero in screenshot mode).
     pub start_time: f32,
     /// The pointer.
@@ -2213,7 +2215,7 @@ impl Show {
         };
         self.prepare(&mut session, index, env.start_time, env.media);
         let size = warm_size(env.full_size);
-        if let Err(error) = session.player.resize(size) {
+        if let Err(error) = session.player.resize_at(size, env.scale) {
             log::warn!("playlist: could not warm up {scene}: {error}");
             self.park(scene, session);
             return;
@@ -2346,7 +2348,7 @@ impl Show {
                 warm.session
             });
         let incoming = match warmed {
-            Some(mut session) => match session.player.resize_keeping(env.full_size) {
+            Some(mut session) => match session.player.resize_keeping_at(env.full_size, env.scale) {
                 Ok(()) => Some(session),
                 Err(error) => {
                     log::warn!("playlist: could not grow the warmed-up scene: {error}");
@@ -2355,7 +2357,7 @@ impl Show {
             },
             None => self.unpark(&scene, env).and_then(|mut session| {
                 self.prepare(&mut session, index, env.start_time, media);
-                match session.player.resize(env.full_size) {
+                match session.player.resize_at(env.full_size, env.scale) {
                     Ok(()) => Some(session),
                     Err(error) => {
                         log::error!("playlist: could not allocate {}: {error}", session.name);
@@ -2525,14 +2527,17 @@ impl Show {
     /// (`resize_keeping`): a warm-up exists to build that history (D153)
     /// and the outgoing picture is still on screen in the mix, so a render
     /// scale change must not wipe either to black (D440).
-    pub fn resize(&mut self, full: [i32; 2], compositor: &mut Compositor) {
+    pub fn resize(&mut self, full: [i32; 2], scale: f32, compositor: &mut Compositor) {
         if let Some(out) = self.outgoing.as_mut()
-            && let Err(error) = out.session.player.resize_keeping(full)
+            && let Err(error) = out.session.player.resize_keeping_at(full, scale)
         {
             log::warn!("playlist: resizing the outgoing scene failed: {error}");
         }
         if let Some(warm) = self.warming.as_mut()
-            && let Err(error) = warm.session.player.resize_keeping(warm_size(full))
+            && let Err(error) = warm
+                .session
+                .player
+                .resize_keeping_at(warm_size(full), scale)
         {
             log::warn!("playlist: resizing the warming scene failed: {error}");
         }

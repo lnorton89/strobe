@@ -5256,7 +5256,7 @@ impl Running {
             let Some(staged) = self.stack.preview.as_mut() else {
                 return;
             };
-            if let Err(error) = staged.player.resize(render) {
+            if let Err(error) = staged.player.resize_at(render, self.render_scale) {
                 log::warn!("the staged scene could not take the live size: {error}");
                 self.deck.reset();
                 return;
@@ -6121,7 +6121,7 @@ impl Running {
     /// start, script started over (D542). `None`, with the reason logged,
     /// when it cannot be, and the caller loads the scene afresh.
     fn revive(&mut self, mut session: Session, size: [i32; 2], start: f32) -> Option<Session> {
-        if let Err(error) = session.player.reallocate(size) {
+        if let Err(error) = session.player.reallocate_at(size, self.render_scale) {
             log::warn!("prerender: could not size {}: {error}", session.name);
             return None;
         }
@@ -6720,6 +6720,7 @@ impl Running {
                 compositor: &mut self.stack.compositor,
                 audio: &mut self.audio,
                 full_size: full,
+                scale: self.render_scale,
                 start_time: self.start_time,
                 mouse,
                 date,
@@ -6946,14 +6947,15 @@ impl Running {
     }
 
     /// Tells the performance controller a scene went live. A scene that
-    /// pins its final pass (D280) draws the same at every scale, so the
-    /// scale goes back to the ceiling with it and the next resize is a no-op.
+    /// pins its final pass (D280) to a frame that counts on its own pixels
+    /// (D1240) draws the same at every scale, so the scale goes back to the
+    /// ceiling with it and the next resize is a no-op.
     fn scene_loaded_for_perf(&mut self, now: Instant) {
         let pinned = self
             .stack
             .session
             .as_ref()
-            .and_then(|session| session.player.pinned_size());
+            .and_then(|session| session.player.ignores_scale());
         self.stack.perf.scene_loaded(now, pinned);
         if pinned.is_some() {
             self.render_scale = self.stack.perf.scale();
@@ -10658,25 +10660,30 @@ impl Running {
         };
         // The size asked for, not the size drawn: a scene that pins its
         // final pass (D280) draws at its own size whatever it is asked.
-        if session.player.requested_size() == want {
+        // Nor the window's size alone: the scene's own frame follows the
+        // render scale too (D1240), so a scale the player was not sized at
+        // (a scene just loaded) is put right before its first frame.
+        let scale = self.render_scale;
+        if session.player.is_sized(want, scale) {
             self.pending_resize = None;
             return;
         }
+        let rescale = session.player.requested_size() == want;
         let steady = matches!(
             self.pending_resize,
             Some((size, since)) if size == want && now.duration_since(since) >= RESIZE_SETTLE
         );
-        if (steady || self.resize_now || self.screenshot.is_some())
+        if (steady || rescale || self.resize_now || self.screenshot.is_some())
             && self.resize_backoff.allows(want, now)
         {
             self.resize_now = false;
             self.pending_resize = None;
-            match session.player.resize(want) {
+            match session.player.resize_at(want, scale) {
                 Ok(()) => {
                     self.resize_backoff.succeeded();
                     context::set(context::RENDER_SIZE, format!("{}x{}", want[0], want[1]));
                     if let Some(show) = self.stack.show.as_mut() {
-                        show.resize(want, &mut self.stack.compositor);
+                        show.resize(want, scale, &mut self.stack.compositor);
                     }
                 }
                 Err(error) if self.resize_backoff.failed(want, now) => failure::report(
