@@ -177,6 +177,9 @@ pub struct Targets {
     pub(crate) reactions: Option<Vec<(usize, Reaction)>>,
     /// The same for the meta controls.
     pub(crate) meta_reactions: Option<Vec<(usize, Reaction)>>,
+    /// The palette the output was in, by name, `none` for none (D1272);
+    /// `None` in one saved before palettes.
+    pub(crate) palette: Option<String>,
     /// The scene's controls the operator has taken from a cue's recorded
     /// moves ([`crate::show::moves`], D1307).
     pub(crate) taken: Vec<usize>,
@@ -220,6 +223,8 @@ pub struct PanelParts<'a> {
     pub controls: &'a mut ControlBank,
     /// The meta controls.
     pub meta: &'a mut ControlBank,
+    /// The palette it asks for, by name.
+    pub palette: Option<&'a str>,
     /// How the scene's script is doing, if it has one.
     pub script: Option<&'a ScriptState>,
     /// The scene's preset names.
@@ -461,6 +466,9 @@ pub struct Session {
     /// `meta/` writes land here. The output post stage reads the picture
     /// controls from it (D180) and the audio path the gains (D184).
     pub meta: ControlBank,
+    /// The palette the output is put into (D1270), by name; its colours are
+    /// looked up before the post stage draws.
+    pub palette: strobe_scene::palette::Choice,
     /// The compiled passes and render targets.
     pub player: ScenePlayer,
     /// The scene's preset names (`presets/<name>.json`), read once at load so
@@ -690,6 +698,7 @@ impl Session {
             title: scene.def.title.clone(),
             controls,
             meta,
+            palette: strobe_scene::palette::Choice::default(),
             player,
             preset_names: Vec::new(),
             presets: Vec::new(),
@@ -783,6 +792,9 @@ impl Session {
             return Err(format!("the scene has no preset called \"{name}\""));
         };
         let problems = found.apply(&mut self.controls, &mut self.meta);
+        if let Some(name) = found.palette_to_apply() {
+            self.palette.set(Some(name));
+        }
         self.active_preset = self.preset_names.get(index).cloned();
         Ok(problems)
     }
@@ -869,6 +881,7 @@ impl Session {
             &self.meta,
             preset::Channels::default(),
         )
+        .with_palette(self.palette.name())
         .with_media(&self.dir, media.as_deref());
         match self
             .preset_names
@@ -1037,6 +1050,7 @@ impl Session {
             meta: targets_of(&self.meta),
             reactions: Some(reactions_of(&self.controls)),
             meta_reactions: Some(reactions_of(&self.meta)),
+            palette: Some(self.palette.saved().to_string()),
             ..Targets::default()
         }
     }
@@ -1051,6 +1065,15 @@ impl Session {
         }
         restore_reactions(&mut self.controls, targets.reactions.as_deref());
         restore_reactions(&mut self.meta, targets.meta_reactions.as_deref());
+        if let Some(name) = targets.palette.as_deref() {
+            self.palette.set(Some(name));
+        }
+    }
+
+    /// The meta controls' values with the palette in force, as the output's
+    /// post stage draws them.
+    pub fn meta_values(&self) -> strobe_scene::meta::MetaValues {
+        strobe_scene::meta::MetaValues::read(&self.meta).with_palette(self.palette.ramp())
     }
 
     /// What the controls panel shows and edits, borrowed together (the
@@ -1062,6 +1085,7 @@ impl Session {
             name: self.name.as_str(),
             controls: &mut self.controls,
             meta: &mut self.meta,
+            palette: self.palette.name(),
             script: self.script.as_ref().map(ScriptRun::state),
             presets: &self.preset_names,
             active_preset: self.active_preset.as_deref(),

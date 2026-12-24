@@ -16,9 +16,10 @@
 //!
 //! 1. Neutral: `Post::apply` skips the pass entirely, the cost at rest.
 //! 2. Invert alone: the cheapest pass that draws.
-//! 3. Every pixel control off neutral at once: both mirrors, Limit Colors,
-//!    invert, hue, saturation, contrast, gamma, brightness and master. The
-//!    heaviest the stage gets.
+//! 3. A palette alone: Strobe's five-colour ramp (D1271).
+//! 4. Every pixel control off neutral at once: both mirrors, Limit Colors,
+//!    invert, hue, saturation, contrast, gamma, brightness and master.
+//! 5. The same with a palette as well: the heaviest the stage gets.
 
 use anyhow::{Result, anyhow};
 use std::fmt::Write as _;
@@ -78,6 +79,10 @@ pub(crate) fn run(gl: &Gl, caps: &Caps, context: &str, size: [i32; 2]) -> Result
         .map_err(|e| anyhow!("source texture: {e}"))?;
     let mut post = Post::new(gl, caps, size).map_err(|e| anyhow!("post stage: {e}"))?;
 
+    let ramp = strobe_scene::palette::Library::default()
+        .all()
+        .first()
+        .and_then(|palette| strobe_scene::palette::Ramp::new(palette.colours()));
     let rows = [
         ("Neutral (the pass is skipped)", MetaValues::default()),
         (
@@ -87,7 +92,12 @@ pub(crate) fn run(gl: &Gl, caps: &Caps, context: &str, size: [i32; 2]) -> Result
                 ..MetaValues::default()
             },
         ),
+        ("A palette alone", MetaValues::default().with_palette(ramp)),
         ("Every pixel control off neutral", everything()),
+        (
+            "Every pixel control and a palette",
+            everything().with_palette(ramp),
+        ),
     ];
     let mut report = String::new();
     writeln!(report, "# Post stage (meta controls) at {width}x{height}\n")?;

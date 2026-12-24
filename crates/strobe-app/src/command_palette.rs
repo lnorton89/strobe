@@ -455,7 +455,8 @@ fn unavailable(command: CommandId, availability: Availability) -> Option<&'stati
         | CommandId::ToggleTestCard
         | CommandId::TakeStaged
         | CommandId::EjectStaged
-        | CommandId::StageNext => None,
+        | CommandId::StageNext
+        | CommandId::NextPalette => None,
     }
 }
 

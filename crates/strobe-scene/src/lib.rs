@@ -35,6 +35,8 @@
 //!   library folders when a scene loads.
 //! - [`meta`] is the output-wide meta control bank (master, brightness,
 //!   hue, mirror...), an ordinary [`control::ControlBank`].
+//! - [`palette`] is the named sets of up to five colours the output can be
+//!   drawn in, and takes one out of a picture (D1270).
 //! - [`pin`] decides whether a scene's final pass is pinned to its frame
 //!   size, because its shader reads a root-sized pass texel by texel (D280).
 //! - [`names`] is the name matching the JavaScript API relies on:
@@ -71,6 +73,7 @@ pub mod live;
 pub mod load;
 pub mod meta;
 pub mod names;
+pub mod palette;
 pub mod pin;
 pub mod preset;
 pub mod promote;

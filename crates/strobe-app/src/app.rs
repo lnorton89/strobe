@@ -118,6 +118,7 @@ use crate::arriving::{Arrival, Arriving};
 use crate::audio::AudioInput;
 use crate::behind::{self, Behind};
 use crate::cli::{AudioArg, Cli};
+use crate::colour_palettes::{Act, Palettes};
 use crate::commands::{self, Bindings, CommandId, Focus};
 use crate::console::Console;
 use crate::editor;
@@ -1079,6 +1080,8 @@ struct Running {
     control_drive: ControlDrive,
     /// What the file hovering over a window would do if dropped (D218).
     drop_hint: Option<String>,
+    /// The palettes the output can be put into (D1270).
+    palettes: Palettes,
     /// A Shadertoy import that becomes a cue after this one when it lands
     /// (D229, D752).
     pending_cue_import: CueImport,
@@ -1765,6 +1768,7 @@ impl Running {
         let now = Instant::now();
         let recovery = Recovery::new(cli.gl.choice(), stack.gfx.backend());
         let data_dir = strobe_diag::paths::base_dir();
+        let palettes = Palettes::load(data_dir.join(crate::colour_palettes::FILE));
         let import = import::Service::start(import::WorkerConfig {
             library: imports_dir.clone(),
             data_dir: data_dir.clone(),
@@ -1960,6 +1964,7 @@ impl Running {
             swap_policy: SwapPolicy::new(finish_mode()),
             control_drive: ControlDrive::default(),
             drop_hint: None,
+            palettes,
             pending_cue_import: CueImport::default(),
             pack: None,
             pending_drops: Vec::new(),
@@ -2308,6 +2313,7 @@ impl Running {
         self.ui_state.finish();
         // Likewise the mappings and macros, and stop the MIDI and OSC workers.
         self.remote.finish();
+        self.palettes.settle();
         if session_ends {
             // The rest may be cut short, and is no crash if it is.
             self.run_marker.clean_exit();
@@ -3921,6 +3927,10 @@ impl Running {
         self.store_pictures();
         self.poll_generate();
         self.take_preset_outcomes();
+        if let Some(problem) = self.palettes.poll() {
+            log::warn!("{problem}");
+            self.say(Tone::Warning, problem);
+        }
         // A load goes on at the output's rate, not at that of a control window
         // nobody sees: twice a second behind a fullscreen output.
         if now >= self.next_output && self.loading.is_some() {
@@ -4503,7 +4513,11 @@ impl Running {
         }
         if let WindowEvent::HoveredFile(path) = &event {
             self.import_state.drop_hover = true;
-            self.drop_hint = Some(intake::hint(&intake::classify(path)));
+            self.drop_hint = Some(if self.drops_on_palettes(path) {
+                "Drop to take a palette from this picture".to_string()
+            } else {
+                intake::hint(&intake::classify(path))
+            });
         } else if matches!(event, WindowEvent::HoveredFileCancelled) {
             self.import_state.drop_hover = false;
             self.drop_hint = None;
@@ -5493,6 +5507,7 @@ impl Running {
             if taken > 0 {
                 log::info!("meta: {taken} output setting(s) carried over");
             }
+            session.palette.carry_from(&old.palette);
         }
         let old_stamp = std::mem::replace(&mut self.live_stamp, stamp);
         // What this load replaces, for Ctrl+Z (U-20, D968).
@@ -7740,6 +7755,10 @@ impl Running {
                 self.ui_state.panes.open(Pane::Playlist);
                 self.load_playlist(path);
             }
+            // The open picker's: its colours are wanted, not the picture.
+            intake::Dropped::Media if self.drops_on_palettes(path) => {
+                self.palettes.read_picture(path);
+            }
             intake::Dropped::Media => self.set_media(Some(path.to_path_buf())),
             intake::Dropped::Scene(dir) => self.dropped_scene(&dir),
             intake::Dropped::Pack(scenes) => {
@@ -7757,6 +7776,12 @@ impl Running {
                 self.say(Tone::Warning, why);
             }
         }
+    }
+
+    /// Whether a file dropped now is for the palette picker (D1273): it is a
+    /// picture, and the picker's list is on screen.
+    fn drops_on_palettes(&self, path: &Path) -> bool {
+        self.palettes.on_screen && crate::colour_palettes::is_picture(path)
     }
 
     /// Acts on the files dropped since the last frame (D712): two or more
@@ -9931,6 +9956,12 @@ impl Running {
                 }
                 Action::TapTempo => self.audio.tap(),
                 Action::NewSong => self.song.ask(),
+                Action::Palette(act) => {
+                    let chosen = self.stack.session.as_mut().map(|s| &mut s.palette);
+                    if let Some(problem) = self.palettes.act(act, chosen) {
+                        self.say(Tone::Warning, problem);
+                    }
+                }
                 Action::UndoControls => self.undo_controls(),
                 Action::BackToScene => {
                     if !self.back_to_scene() {
@@ -9959,7 +9990,8 @@ impl Running {
                         crate::picker::Purpose::Shadertoy
                         | crate::picker::Purpose::SceneFolder
                         | crate::picker::Purpose::DropFolder
-                        | crate::picker::Purpose::TrustFile => None,
+                        | crate::picker::Purpose::TrustFile
+                        | crate::picker::Purpose::PalettePicture => None,
                     };
                     if purpose == crate::picker::Purpose::SavePlaylist && !self.picker.busy() {
                         self.save_asked.open();
@@ -11211,10 +11243,13 @@ impl Running {
     /// reading the live session's meta controls. Returns whether it drew:
     /// at neutral it does nothing and the frame is used as it stands (D180).
     fn apply_post(&mut self, composited: bool) -> bool {
-        let Some(session) = self.stack.session.as_ref() else {
+        let Some(session) = self.stack.session.as_mut() else {
             return false;
         };
-        let values = MetaValues::read(&session.meta);
+        if let Some(missing) = session.palette.resolve(self.palettes.library()) {
+            log::warn!("there is no palette called \"{missing}\": the output is drawn without one");
+        }
+        let values = session.meta_values();
         if values.post_is_neutral() {
             return false;
         }
@@ -11393,7 +11428,7 @@ impl Running {
             .as_ref()
             .filter(|_| !composited && vr.immersive());
         // The eyes get the output's look too: master, colour, mirrors.
-        let meta = live.map(|session| MetaValues::read(&session.meta));
+        let meta = live.map(Session::meta_values);
         let changed = vr.frame(
             &mut stack.vr,
             stack.gfx.gl(),
@@ -11812,6 +11847,7 @@ impl Running {
             scene_title,
             controls,
             meta,
+            chosen_palette,
             script,
             scene_time,
             presets,
@@ -11827,6 +11863,7 @@ impl Running {
                     parts.title,
                     Some(parts.controls),
                     Some(parts.meta),
+                    parts.palette,
                     parts.script,
                     time,
                     parts.presets,
@@ -11835,7 +11872,7 @@ impl Running {
                     Some(media),
                 )
             }
-            None => ("", None, None, None, 0.0, &[][..], None, None, None),
+            None => ("", None, None, None, None, 0.0, &[][..], None, None, None),
         };
         let entries = &self.library.entries;
         let name_of =
@@ -11870,6 +11907,8 @@ impl Running {
             .lan
             .desktop()
             .is_some_and(|desktop| desktop.controls_wanted());
+        // Set again by the picker if its list is drawn.
+        self.palettes.on_screen = false;
         let mut model = Model {
             ui: &mut self.ui_state,
             library: &self.library,
@@ -11889,6 +11928,8 @@ impl Running {
             ),
             media,
             meta,
+            palettes: &mut self.palettes,
+            palette: chosen_palette,
             preview,
             preview_paused,
             remote_controlled: self.lan.desktop_controlled(),
@@ -12769,6 +12810,7 @@ fn command_action(command: CommandId, blackout: bool) -> Option<Action> {
         CommandId::ToggleFullscreen => Some(Action::ToggleFullscreen),
         CommandId::TapTempo => Some(Action::TapTempo),
         CommandId::NewSong => Some(Action::NewSong),
+        CommandId::NextPalette => Some(Action::Palette(Act::Next)),
         CommandId::ToggleTestCard => Some(Action::ToggleTestCard),
         CommandId::UndoControls => Some(Action::UndoControls),
         CommandId::BackToScene => Some(Action::BackToScene),
@@ -13213,6 +13255,7 @@ impl Running {
                 self.desktop_controller.trust_path = text;
                 self.desktop_controller.use_trust = true;
             }
+            crate::picker::Purpose::PalettePicture => self.palettes.read_picture(path),
         }
     }
 }

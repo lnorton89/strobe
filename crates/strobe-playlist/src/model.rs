@@ -18,7 +18,7 @@
 //!
 //! Every setting resolves through **cue → section → playlist → built-in**,
 //! so a cue that names only a scene is complete. [`CueSettings`] holds the
-//! four inheritable fields, all optional; `None` means "ask the level
+//! five inheritable fields, all optional; `None` means "ask the level
 //! above".
 //!
 //! # Where a transition belongs
@@ -161,6 +161,9 @@ pub struct CueSettings {
     /// Meta-control (post-processing) values; merged key by key down the
     /// levels rather than replaced.
     pub meta: Option<MetaOverrides>,
+    /// The palette the output is put into, by name (D1272); `none` turns
+    /// one off. Which names exist is the app's to know, like a preset's.
+    pub palette: Option<String>,
 }
 
 impl CueSettings {
@@ -170,6 +173,7 @@ impl CueSettings {
             && self.advance.is_none()
             && self.transition.is_none()
             && self.meta.is_none()
+            && self.palette.is_none()
     }
 }
 

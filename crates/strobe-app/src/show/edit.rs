@@ -59,6 +59,9 @@ pub enum CueEdit {
     /// The picture or folder it shows behind `syn_Media`, or `None` for the
     /// scene's own (D217).
     SetMedia(Option<String>),
+    /// The palette the output is put into, by name; `None` inherits, and
+    /// `none` turns one off (D1272).
+    SetPalette(Option<String>),
     /// Whether it plays.
     SetEnabled(bool),
     /// Without its recorded control moves (D1300).
@@ -140,6 +143,10 @@ pub fn apply(
             .write(cue_at(section, at.cue)?);
             same
         }
+        CueEdit::SetPalette(palette) => {
+            FieldValue::Palette(palette.clone()).write(cue_at(section, at.cue)?);
+            same
+        }
         CueEdit::SetEnabled(enabled) => {
             cue_at(section, at.cue)?.enabled = *enabled;
             same
@@ -176,6 +183,7 @@ pub fn apply_many(playlist: &Playlist, ats: &[At], edit: &CueEdit) -> Result<Pla
         | CueEdit::SetTransition(_)
         | CueEdit::SetPreset(_)
         | CueEdit::SetMedia(_)
+        | CueEdit::SetPalette(_)
         | CueEdit::SetEnabled(_)
         | CueEdit::ClearMoves
         | CueEdit::SetMovesEnd(_) => {}
@@ -223,6 +231,7 @@ pub fn follow(anchor: At, edited: At, edit: &CueEdit) -> Option<At> {
         | CueEdit::SetTransition(_)
         | CueEdit::SetPreset(_)
         | CueEdit::SetMedia(_)
+        | CueEdit::SetPalette(_)
         | CueEdit::SetEnabled(_)
         | CueEdit::ClearMoves
         | CueEdit::ClearLane(..)

@@ -198,6 +198,9 @@ struct Scenario {
     panes: &'static [Pane],
     /// The library card with keyboard focus, by library index (D291).
     focus_card: Option<usize>,
+    /// The palette picker's list is open: Ember is in force, one palette is
+    /// the operator's own, and one from a picture waits for a name (D1270).
+    palettes_open: bool,
     /// The graphics card has stopped twice and Strobe recovered (D1175).
     recovered: bool,
     /// Three recent playlists, one with a long path (D481).
@@ -295,6 +298,7 @@ const BASE: Scenario = Scenario {
     cards: crate::ui::browser::CardSize::Medium,
     panes: &[Pane::Inspector, Pane::Browser],
     focus_card: None,
+    palettes_open: false,
     recovered: false,
     recent: false,
     settings_page: None,
@@ -338,6 +342,17 @@ fn scenarios() -> Vec<Scenario> {
             credits_open: true,
             density: crate::ui::theme::Density::Compact,
             ..ABOUT
+        },
+        Scenario {
+            name: "palette picker open",
+            palettes_open: true,
+            panes: CONTROLS,
+            ..BASE
+        },
+        Scenario {
+            name: "palette picker open in the side panel",
+            palettes_open: true,
+            ..BASE
         },
         Scenario {
             name: "full desktop access enabled",
@@ -934,6 +949,26 @@ fn scenarios() -> Vec<Scenario> {
 /// show every state: nothing, or one of each.
 /// A scene open in the Editor, with an unsaved edit, built in memory (no
 /// files are read).
+/// The palettes, with the list open, one of the operator's own and one
+/// waiting for a name when `open`.
+fn sample_palettes(open: bool) -> crate::colour_palettes::Palettes {
+    use crate::colour_palettes::{Act, Draft, Palettes};
+    let mut palettes = Palettes::default();
+    if open {
+        palettes.draft = Some(Draft {
+            name: "Back room".to_string(),
+            colours: vec![[24, 28, 40], [178, 74, 52], [240, 214, 160]],
+        });
+        palettes.act(Act::SaveDraft, None);
+        palettes.draft = Some(Draft {
+            name: "Poster wall".to_string(),
+            colours: vec![[12, 40, 60], [40, 150, 130], [250, 200, 90]],
+        });
+        palettes.open = true;
+    }
+    palettes
+}
+
 /// The LAN remote: off with one paired phone, or on with a code showing,
 /// a phone waiting for approval and two paired. With `desktop`, a full
 /// desktop is waiting instead and another holds the controls (D275).
@@ -1789,6 +1824,7 @@ fn draw_core(
     } else {
         Vec::new()
     };
+    let mut palettes = sample_palettes(scenario.palettes_open);
     let lan_view = sample_lan(scenario.lan, scenario.desktop_access);
     let mut lan_address = String::new();
     let projector_view = crate::projectors::ProjectorView::default();
@@ -1890,6 +1926,8 @@ fn draw_core(
                 chosen: true,
             }),
             meta: scenario.playing.then_some(&mut meta_bank),
+            palettes: &mut palettes,
+            palette: scenario.palettes_open.then_some("Ember"),
             preview: (scenario.playing && !scenario.preview_paused).then_some(image),
             preview_paused: scenario.preview_paused,
             remote_controlled: scenario.controlled,
@@ -7866,6 +7904,62 @@ fn on_card(window: &Drive, line: &str) -> Result<egui::Pos2> {
         .find(|(_, text, rect)| text == line && rect.top() > 850.0)
         .map(|(_, _, rect)| rect.center() + egui::vec2(0.0, 24.0))
         .ok_or_else(|| anyhow::anyhow!("no card reads {line:?}"))
+}
+
+#[test]
+fn the_palette_picker_opens_chooses_saves_and_resets() -> Result<()> {
+    use crate::colour_palettes::Act;
+    let asked = |window: &Drive| -> Result<Vec<Act>> {
+        Ok(window
+            .drawn()?
+            .all_actions
+            .iter()
+            .filter_map(|action| match action {
+                Action::Palette(act) => Some(act.clone()),
+                _ => None,
+            })
+            .collect())
+    };
+    let mut window = Drive::new();
+    assert!(!window.has("Deep water")?, "the list starts closed");
+    window.click("None")?;
+    for name in ["Ember", "Deep water", "Red and white", "From a picture..."] {
+        assert!(window.has(name)?, "the open list has {name:?}");
+    }
+    assert!(asked(&window)?.is_empty(), "opening it chooses nothing");
+    window.click("Dusk")?;
+    assert_eq!(
+        asked(&window)?,
+        [Act::Choose(Some("Dusk".into()))],
+        "chosen"
+    );
+
+    let mut window = Drive::new();
+    window.scenario.palettes_open = true;
+    assert!(window.has("Back room")?, "the operator's own is listed");
+    assert!(!window.has("Delete")?, "a built-in one has no Delete");
+    window.click("Save and use")?;
+    assert_eq!(asked(&window)?, [Act::SaveDraft], "the draft is saved");
+
+    let mut window = Drive::new();
+    window.scenario.palettes_open = true;
+    window.click("Discard")?;
+    assert!(!window.has("Save and use")?, "the draft is gone");
+    window.click("From a picture...")?;
+    assert!(
+        window
+            .drawn()?
+            .all_actions
+            .contains(&Action::Browse(crate::picker::Purpose::PalettePicture)),
+        "and another can be taken"
+    );
+    window.click("Reset output")?;
+    assert_eq!(
+        asked(&window)?,
+        [Act::Choose(None)],
+        "Reset output clears it"
+    );
+    Ok(())
 }
 
 #[test]
