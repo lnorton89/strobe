@@ -48,7 +48,7 @@ use crate::downbeat::{BANDS, Downbeat};
 use crate::frame::{AudioFrame, Layout};
 use crate::onset::BeatPicker;
 use crate::pulse::Pulse;
-use crate::response::Response;
+use crate::response::{Response, RoomNoise};
 use crate::room::Room;
 use crate::signal::Signal;
 use crate::smoothing::{DcBlocker, Follower, Logistic, PeakTracker, blend, decay};
@@ -264,6 +264,8 @@ pub struct Analyzer {
     /// How loud the song is per channel: a short maximum and what follows it.
     song_peak: [PeakTracker; CHANNELS],
     song: [Follower; CHANNELS],
+    /// Whether the input may hear a room, and not only music.
+    microphone: bool,
     /// Whether anything is playing, or this is an empty room (D1227).
     room: Room,
     playing: bool,
@@ -279,6 +281,9 @@ pub struct Analyzer {
     tempo: Tempo,
     /// Seconds since the input was last above the activity threshold.
     quiet_for: f32,
+    /// Seconds without any sound at all, music or not. The tempo is
+    /// listened for until then: a beat is one sign of music (D1227).
+    mute_for: f32,
     /// Whether anything above the threshold has ever been heard.
     ever_heard: bool,
     /// Seconds since a hop was last processed.
@@ -401,6 +406,7 @@ impl Analyzer {
             rms_peak: [PeakTracker::new(RMS_FLOOR); CHANNELS],
             song_peak: [PeakTracker::new(RMS_FLOOR); CHANNELS],
             song: [Follower::default(); CHANNELS],
+            microphone: true,
             room: Room::default(),
             playing: false,
             flux_peak: [PeakTracker::new(FLUX_FLOOR); CHANNELS],
@@ -409,6 +415,7 @@ impl Analyzer {
             picker: BeatPicker::new(),
             tempo: Tempo::new(1.0 / hop_dt),
             quiet_for: 0.0,
+            mute_for: 0.0,
             ever_heard: false,
             starved: 0.0,
             level: [Follower::default(); CHANNELS],
@@ -541,6 +548,12 @@ impl Analyzer {
         self.response = response.clamped();
     }
 
+    /// Says whether the input may hear a room. What the computer itself
+    /// plays cannot, and all of it counts as sound (D1227).
+    pub fn set_microphone(&mut self, microphone: bool) {
+        self.microphone = microphone;
+    }
+
     /// The gain on levels and hits.
     pub fn reactivity(&self) -> f32 {
         self.reactivity
@@ -644,6 +657,7 @@ impl Analyzer {
                     self.starved
                 };
                 self.quiet_for += counted;
+                self.mute_for += counted;
             }
         } else {
             self.starved = 0.0;
@@ -738,7 +752,12 @@ impl Analyzer {
                 self.fine.iter().copied().chain(highs),
                 rms[0],
                 self.hop_dt,
-                self.response.room,
+                self.tempo.heard_confidence(),
+                if self.microphone {
+                    self.response.room
+                } else {
+                    RoomNoise::Heard
+                },
             );
         }
 
@@ -747,6 +766,9 @@ impl Analyzer {
         let flux_decay = decay(self.hop_dt, FLUX_PEAK_TAU);
         let average_blend = blend(self.hop_dt, FLUX_AVG_TAU);
         let mut hit = [0.0; CHANNELS];
+        // What the hits would be, playing or not: a beat in a quiet sound is
+        // one sign that something plays.
+        let mut heard = [0.0; CHANNELS];
         for c in 0..CHANNELS {
             self.rms_peak[c].update(rms[c], rms_decay);
             self.song_peak[c].update(rms[c], song_decay);
@@ -771,11 +793,8 @@ impl Analyzer {
             let average = self.flux_average[c];
             let divisor = self.flux_peak[c].divisor();
             let span = (divisor - average).max(0.25 * divisor);
-            hit[c] = if self.playing {
-                ((flux[c] - average) / span).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
+            heard[c] = ((flux[c] - average) / span).clamp(0.0, 1.0);
+            hit[c] = if self.playing { heard[c] } else { 0.0 };
             self.pending.hit[c] = self.pending.hit[c].max(hit[c]);
             self.flux_average[c] += (flux[c] - average) * average_blend;
         }
@@ -786,11 +805,16 @@ impl Analyzer {
         } else {
             self.quiet_for += self.hop_dt;
         }
+        self.mute_for = if rms[0] > ACTIVE_RMS {
+            0.0
+        } else {
+            self.mute_for + self.hop_dt
+        };
 
         let onset: f32 = ONSET_WEIGHTS
             .iter()
             .enumerate()
-            .map(|(band, w)| w * hit.get(band + 1).copied().unwrap_or(0.0))
+            .map(|(band, w)| w * heard.get(band + 1).copied().unwrap_or(0.0))
             .sum();
         self.tempo.observe(onset);
 
@@ -863,7 +887,9 @@ impl Analyzer {
             self.grid.unlock();
             self.clock_grid.reset();
             self.downbeat.reset();
-            self.tempo.silence();
+            if self.mute_for >= SILENCE_HOLD {
+                self.tempo.silence();
+            }
         }
         // Only a grid that follows the music says anything about bars; the
         // next frame's hops feed the estimate if this one's does.
@@ -893,7 +919,10 @@ impl Analyzer {
         } else {
             self.downbeat_tempo
         };
-        self.bpm += (self.tempo.bpm() - self.bpm) * blend(dt, BPM_TAU);
+        // What an empty room's noise suggests is nobody's tempo.
+        if active || self.tempo.is_manual() {
+            self.bpm += (self.tempo.bpm() - self.bpm) * blend(dt, BPM_TAU);
+        }
         let confidence_target = if active { self.tempo.confidence() } else { 0.0 };
         self.confidence
             .step(confidence_target, dt, CONFIDENCE_TAU, CONFIDENCE_TAU);

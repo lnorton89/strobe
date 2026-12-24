@@ -453,8 +453,14 @@ impl Tempo {
         if self.manual.is_some() {
             1.0
         } else {
-            self.confidence * self.stability
+            self.heard_confidence()
         }
+    }
+
+    /// How sure the estimate from the sound itself is, whatever tempo the
+    /// operator set.
+    pub(crate) fn heard_confidence(&self) -> f32 {
+        self.confidence * self.stability
     }
 
     /// Whether the operator has taken over the tempo.

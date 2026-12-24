@@ -63,13 +63,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Two examples are worth knowing:
+Three examples are worth knowing (`listen` prints what a microphone or the
+computer's own output is taken for, once a second, and keeps no sound):
 
 ```bash
 # WAV in, CSV of every audio uniform per frame out ("-" writes to stdout)
 cargo run --release -p strobe-audio --example wav-analyze -- track.wav out.csv --fps 60
 # Per-call CPU cost of Analyzer::analyze on a busy synthetic signal
 cargo run --release -p strobe-audio --example analyze-cost
+cargo run --release -p strobe-audio --example listen -- input 20
 ```
 
 ## Testing

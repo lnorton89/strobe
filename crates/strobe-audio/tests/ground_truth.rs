@@ -662,6 +662,8 @@ fn listen_with(track: &Track, reading: TempoReading) -> Run {
 /// thread calls it every 10 ms and a little, not at the display's rate.
 fn listen_at(track: &Track, reading: TempoReading, fps: f32) -> Run {
     let mut analyzer = Analyzer::new(RATE);
+    // The tracks are recordings, with no room round them (D1227).
+    analyzer.set_microphone(false);
     analyzer.set_tempo_reading(reading);
     let mut detector = EventDetector::default();
     let mut run = Run {
@@ -1723,6 +1725,8 @@ fn the_bar_an_outside_clock_names_is_not_overruled_by_the_estimate() -> Result<(
         ..Spec::new("told", Style::House, Tempo::Steady(124.0), 60.0)
     });
     let mut analyzer = Analyzer::new(RATE);
+    // The tracks are recordings, with no room round them (D1227).
+    analyzer.set_microphone(false);
     // Start is sent on the music's third beat, after the estimate has learned
     // its own bar line, and the clock is told of from then on.
     let start = track
@@ -1780,6 +1784,8 @@ fn what_the_grid_lost_before_the_clocks_tempo_was_known_is_made_up() -> Result<(
     const BPM: f64 = 140.0;
     let track = render(&Spec::new("start", Style::House, Tempo::Steady(BPM), 30.0));
     let mut analyzer = Analyzer::new(RATE);
+    // The tracks are recordings, with no room round them (D1227).
+    analyzer.set_microphone(false);
     let per_frame = (f64::from(RATE) / f64::from(FPS)) as usize;
     let start = track.lead_in;
     let mut sent = false;

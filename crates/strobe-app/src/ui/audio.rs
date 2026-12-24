@@ -315,8 +315,9 @@ fn levels(
     form::group(ui, theme, "Levels and hits", |group| {
         group.row(
             Row::new(ROOM).description(
-                "A quiet room makes a steady noise in a microphone. Ignored, it moves \
-                 nothing. Ignore more helps in a noisy room, and can miss quiet music.",
+                "What a microphone hears when no music plays: hiss, and people talking \
+                 across the room. Ignored, it moves nothing. Ignore more helps in a noisy \
+                 room, and can miss quiet music.",
             ),
             |ui| {
                 let options = RoomNoise::ALL.map(|room| (room, room.label()));

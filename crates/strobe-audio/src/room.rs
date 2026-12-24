@@ -21,6 +21,11 @@
 //! of the window's statistics, 0.7 to 1.05 dB here. Music moves it by 3 to
 //! 16 dB, and still by 1.6 dB when it is only 5 dB over the noise.
 //!
+//! A room is not always empty: people talk and move, at -55 to -45 dBFS in a
+//! microphone across the room, and that moves the spectrum by 2.5 to 3.3 dB.
+//! So a quiet sound must move more than that, or keep a beat. A computer's
+//! own output has no room in it, and everything in it is meant to be heard.
+//!
 //! Music may also stand still: a held chord moves less than noise does. A
 //! steady tone counts when it is louder than a hum, and anything counts when
 //! it is loud.
@@ -31,6 +36,16 @@ use crate::smoothing::blend;
 /// Time constant of the average and the deviation, in seconds: a bar's
 /// worth of beats, and an answer in a fraction of one.
 const MOVE_TAU: f32 = 1.0;
+
+/// The average RMS under which a sound may be people in the room and not
+/// music (-45 dBFS).
+const QUIET_RMS: f32 = 5.6e-3;
+/// How much more a sound that quiet must move: 5.4 dB.
+const QUIET_STRICTER: f32 = 4.0;
+/// The tempo confidence that makes a quiet sound music all the same, and
+/// the one it may fall to.
+const SURE_BEAT: f32 = 0.6;
+const STILL_A_BEAT: f32 = 0.4;
 
 /// Movement, in decibels, that opens the ear: over noise's highest.
 const OPEN_DB: f32 = 1.35;
@@ -72,12 +87,14 @@ pub(crate) struct Room {
 
 impl Room {
     /// Takes one hop of `dt` seconds: the level of each band, and the whole
-    /// signal's RMS. Returns whether something is playing. No allocation.
+    /// signal's RMS, with the tempo confidence so far. Returns whether
+    /// something is playing. No allocation.
     pub(crate) fn hear(
         &mut self,
         bands: impl Iterator<Item = f32>,
         rms: f32,
         dt: f32,
+        beat: f32,
         noise: RoomNoise,
     ) -> bool {
         let (sum, count) = bands.fold((0.0, 0.0), |(sum, count), level| {
@@ -98,6 +115,12 @@ impl Room {
             RoomNoise::Ignored => 1.0,
             RoomNoise::IgnoredMore => STRICTER,
             RoomNoise::Heard => 0.0,
+        };
+        let sure = beat > if self.open { STILL_A_BEAT } else { SURE_BEAT };
+        let stricter = if loudness < QUIET_RMS && !sure {
+            stricter * QUIET_STRICTER
+        } else {
+            stricter
         };
         self.open = moved > stricter * if self.open { CLOSE_DB } else { OPEN_DB }
             || (known && moved < TONE_DB && loudness > TONE_RMS)
@@ -156,21 +179,17 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn quiet_music_over_the_room_is_heard_at_once_and_at_full_level() -> Result<()> {
-        // 30 dB down: a kick at about -45 dBFS in a room at -65.
-        let quiet: Vec<f32> = room(10.0_f32.powf(-65.0 / 20.0), 14.0)
+    /// When kicks of `gain` over a room at -65 dBFS are first a hit, and the
+    /// beats counted in ten seconds of them.
+    fn kicks_over_a_room(gain: f32, microphone: bool) -> Result<(f32, f32)> {
+        let kicks = fixtures::kicks(120.0, 10.0, RATE);
+        let quiet: Vec<f32> = room(10.0_f32.powf(-65.0 / 20.0), 10.0)
             .into_iter()
-            .enumerate()
-            .zip(
-                fixtures::kicks(120.0, 10.0, RATE)
-                    .into_iter()
-                    .map(Some)
-                    .chain(std::iter::repeat(None)),
-            )
-            .map(|((_, noise), kick)| noise + 0.03 * kick.unwrap_or_default())
+            .zip(kicks)
+            .map(|(noise, kick)| noise + gain * kick)
             .collect();
         let mut analyzer = Analyzer::new(RATE);
+        analyzer.set_microphone(microphone);
         let mut heard_at = None;
         let mut beats = 0.0;
         offline::run(&mut analyzer, &quiet, FPS, |time, frame| {
@@ -179,15 +198,72 @@ mod tests {
             }
             beats = frame.scalar("syn_BeatTime").unwrap_or_default();
         });
-        let heard_at = heard_at.context("the kicks were never heard")?;
-        assert!(
-            heard_at < 0.5,
-            "the first kick, at 0.2 s, is a hit: {heard_at}"
-        );
-        assert!(
-            (18.0..=21.0).contains(&beats),
-            "20 kicks are 20 beats: {beats}"
-        );
+        Ok((heard_at.context("the kicks were never heard")?, beats))
+    }
+
+    #[test]
+    fn music_over_the_room_is_heard_soon_and_very_quiet_music_by_its_beat() -> Result<()> {
+        // About -38 dBFS in a microphone, and -50 from the computer itself.
+        for (gain, microphone, within) in [(0.12, true, 1.5), (0.03, false, 0.5)] {
+            let (at, beats) = kicks_over_a_room(gain, microphone)?;
+            assert!(at < within, "a kick is a hit from {at} s");
+            assert!(
+                (17.0..=21.0).contains(&beats),
+                "20 kicks are about 20 beats: {beats}"
+            );
+        }
+        // At -50 dBFS a microphone's kicks move as much as talk does. Only
+        // the beat tells them apart, once there is one.
+        let (at, beats) = kicks_over_a_room(0.03, true)?;
+        assert!(at < 5.0, "heard as soon as the beat is sure: {at}");
+        assert!(beats >= 10.0, "and every kick from there: {beats}");
+        Ok(())
+    }
+
+    /// Noise that swells and dips at no steady pace, a band at a time, as
+    /// talk and movement across a room do.
+    fn people(rms: f32, seconds: f32) -> Vec<f32> {
+        let all = room(rms, seconds);
+        // One pole at about 900 Hz.
+        let step = 1.0 - (-std::f32::consts::TAU * 900.0 / RATE as f32).exp();
+        let mut held = 0.0_f32;
+        let low: Vec<f32> = all
+            .iter()
+            .map(|x| {
+                held += (x - held) * step;
+                held
+            })
+            .collect();
+        let swell = |t: f32, seed: f32| {
+            let slow = (t * 2.3 + seed).sin() + (t * 3.7 + 2.0 * seed).sin() + (t * 5.9).sin();
+            10.0_f32.powf(slow * 3.0 / 20.0)
+        };
+        low.into_iter()
+            .zip(all)
+            .enumerate()
+            .map(|(i, (low, all))| {
+                let t = i as f32 / RATE as f32;
+                0.6 * low * swell(t, 1.0) + 0.4 * (all - low) * swell(t, 4.0)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn people_across_the_room_are_not_music_and_the_computers_own_sound_is() -> Result<()> {
+        let sound = people(10.0_f32.powf(-54.0 / 20.0), 20.0);
+        let run = |microphone: bool| {
+            let mut analyzer = Analyzer::new(RATE);
+            analyzer.set_microphone(microphone);
+            let (mut open, mut frames) = (0.0, 0.0);
+            offline::run(&mut analyzer, &sound, FPS, |_, frame| {
+                open += if frame.playing { 1.0 } else { 0.0 };
+                frames += 1.0;
+            });
+            open / frames
+        };
+        let (microphone, computer) = (run(true), run(false));
+        assert!(microphone < 0.05, "heard as music for {microphone} of it");
+        assert!(computer > 0.95, "missed: heard for {computer} of it");
         Ok(())
     }
 
