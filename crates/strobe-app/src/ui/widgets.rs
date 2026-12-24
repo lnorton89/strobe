@@ -760,6 +760,9 @@ fn menu_on(response: &Response, area: Rect, on: bool, add: impl FnOnce(&mut Ui))
     if menu_key(ctx)
         && let Some(focused) = focused_in(response, area)
     {
+        // A row can have the keyboard and be scrolled out of sight; its menu
+        // would lie on another row and read as that one's (D1224).
+        response.scroll_to_me(None);
         egui::Popup::open_id(ctx, id);
         ctx.data_mut(|data| {
             data.insert_temp(from_id, focused);
