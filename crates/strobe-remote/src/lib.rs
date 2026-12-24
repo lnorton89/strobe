@@ -966,21 +966,25 @@ mod tests {
 
     /// The show surface, preview and picker (D763-D765), frozen like the
     /// others.
-    const SHOW_CLIENT: [&str; 9] = [
+    const SHOW_CLIENT: [&str; 11] = [
         r#"{"type":"show_open"}"#,
         r#"{"type":"act","request_id":"r3","act":{"kind":"cue","index":4}}"#,
         r#"{"type":"act","request_id":"r4","act":{"kind":"preset","name":"Warm"}}"#,
         r#"{"type":"act","request_id":"r5","act":{"kind":"macro","id":7,"down":true}}"#,
         r#"{"type":"act","request_id":"r6","act":{"kind":"meta","key":"master","value":0.75}}"#,
+        r#"{"type":"act","request_id":"r7","act":{"kind":"palette","name":"Ember"}}"#,
+        r#"{"type":"act","request_id":"r8","act":{"kind":"palette"}}"#,
         r#"{"type":"preview_open"}"#,
         r#"{"type":"preview_close"}"#,
         r#"{"type":"hosts_open"}"#,
         r#"{"type":"thumbs","indices":[0,1,7]}"#,
     ];
 
-    const SHOW_SERVER: [&str; 6] = [
+    const SHOW_SERVER: [&str; 8] = [
         r##"{"type":"show","revision":2,"show":{"playlist":"Friday","cues":[{"section":"Intro","scene":"Aurora","length_ms":30000}],"scenes":[{"name":"Aurora","cover":["#00e5ff","#8a55f7"],"picture":true},{"name":"Orbit","cover":["#3382f6","#ec4b99"],"picture":false}],"presets":["Warm"],"favs":["Aurora",null],"macros":[{"id":7,"name":"Flash","color":"#ff0080"}]}}"##,
         r#"{"type":"live","revision":9,"live":{"cue":0,"scene":1,"preset":null,"progress":0.5,"bpm":124.0,"level":0.25,"meta":{"master":1.0,"brightness":0.5,"reactivity":0.5,"speed":0.5}}}"#,
+        r##"{"type":"show","revision":3,"show":{"playlist":null,"cues":[],"scenes":[],"presets":[],"favs":[],"macros":[],"palettes":[{"name":"Ember","colours":["#140500","#ffb020"]}]}}"##,
+        r#"{"type":"live","revision":9,"live":{"cue":null,"scene":1,"preset":null,"palette":"Ember","progress":null,"bpm":null,"level":0.25,"meta":{"master":1.0,"brightness":0.5,"reactivity":0.5,"speed":0.5}}}"#,
         r#"{"type":"preview","revision":3,"size":[256,144],"jpeg":"/9j/"}"#,
         r#"{"type":"hosts","hosts":[{"name":"MINIPC","addr":"10.1.10.155","port":47812,"this":true}]}"#,
         r#"{"type":"thumb","index":0,"jpeg":"/9j/"}"#,

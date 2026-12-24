@@ -10444,6 +10444,7 @@ impl Running {
             presets: session.map(|s| s.preset_names.as_slice()),
             favs: &self.remote.favs,
             macros: &self.remote.engine.macros,
+            colours: self.palettes.library(),
             sections: self.lan.show_sections(),
         };
         match act_check(act, context) {
@@ -10487,6 +10488,7 @@ impl Running {
             favs: &self.remote.favs,
             macros: &self.remote.engine.macros,
             palette: self.ui_state.palette(),
+            colours: self.palettes.library(),
         };
         if let Some(lists) = self.show_feed.lists(sources, now) {
             self.lan.publish_show(lists);
@@ -10518,6 +10520,7 @@ impl Running {
             cue: cue.and_then(|c| u32::try_from(c.index).ok()),
             scene: self.playing.and_then(|i| u32::try_from(i).ok()),
             preset: session.and_then(|s| s.active_preset.clone()),
+            palette: session.and_then(|s| s.palette.name().map(str::to_string)),
             progress: cue.and_then(|c| {
                 let total = c.elapsed + c.remaining?;
                 (total > 0.0).then(|| c.elapsed / total)

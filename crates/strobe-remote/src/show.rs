@@ -48,6 +48,12 @@ pub const MAX_FAVS: usize = 32;
 /// The most macros a list carries.
 pub const MAX_MACROS: usize = 64;
 
+/// The most palettes a list carries.
+pub const MAX_PALETTES: usize = 128;
+
+/// The most colours a palette's swatch is sent with.
+pub const MAX_COLOURS: usize = 5;
+
 /// The most scene thumbnails one [`crate::ClientMessage::Thumbs`] may ask
 /// for (D767): about two screens of rows.
 pub const MAX_THUMBS: usize = 24;
@@ -85,6 +91,10 @@ pub struct ShowLists {
     pub favs: Vec<Option<String>>,
     /// The pinned, enabled performance macros.
     pub macros: Vec<MacroButton>,
+    /// The palettes the output can be put into (D1346); absent from a host
+    /// before them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palettes: Vec<PaletteItem>,
 }
 
 impl ShowLists {
@@ -117,6 +127,12 @@ impl ShowLists {
             if button.color.as_deref().is_some_and(|c| !valid_color(c)) {
                 button.color = None;
             }
+        }
+        self.palettes.truncate(MAX_PALETTES);
+        for palette in &mut self.palettes {
+            palette.name = label(&palette.name);
+            palette.colours.retain(|c| valid_color(c));
+            palette.colours.truncate(MAX_COLOURS);
         }
         self
     }
@@ -171,6 +187,16 @@ pub struct MacroButton {
     pub color: Option<String>,
 }
 
+/// A palette the output can be put into (D1346).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaletteItem {
+    /// Its name, for [`Act::Palette`].
+    pub name: String,
+    /// Its colours as `#rrggbb`.
+    pub colours: Vec<String>,
+}
+
 /// Whether `text` is a `#rrggbb` colour.
 pub fn valid_color(text: &str) -> bool {
     text.len() == 7 && text.starts_with('#') && text.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
@@ -186,6 +212,9 @@ pub struct LiveState {
     pub scene: Option<u32>,
     /// The preset last recalled on the playing scene.
     pub preset: Option<String>,
+    /// The palette the output is in, when it is in one (D1346).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette: Option<String>,
     /// How far through the playing cue, `0..=1`, when it is timed.
     pub progress: Option<f32>,
     /// The tempo, when the audio has one.
@@ -296,6 +325,12 @@ pub enum Act {
         /// One of [`ShowLists::presets`].
         name: String,
     },
+    /// Put the output into the palette `name`, or into none (D1346).
+    Palette {
+        /// One of [`ShowLists::palettes`]; absent for none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// Recall favourite slot `slot`.
     Fav {
         /// An index into [`ShowLists::favs`].
@@ -332,6 +367,9 @@ impl Act {
                 (*index as usize) < MAX_SCENES && name.as_ref().is_none_or(|n| n.len() <= MAX_LABEL)
             }
             Self::Preset { name } => !name.is_empty() && name.len() <= MAX_LABEL,
+            Self::Palette { name } => name
+                .as_ref()
+                .is_none_or(|n| !n.is_empty() && n.len() <= MAX_LABEL),
             Self::Fav { slot, .. } => (*slot as usize) < MAX_FAVS,
             Self::Macro { .. } => true,
             Self::Meta { value, .. } => value.is_finite() && (0.0..=1.0).contains(value),
@@ -344,6 +382,7 @@ impl Act {
             Self::Cue { .. } => "cue",
             Self::Scene { .. } => "scene",
             Self::Preset { .. } => "preset",
+            Self::Palette { .. } => "palette",
             Self::Fav { .. } => "fav",
             Self::Macro { .. } => "macro",
             Self::Meta { .. } => "meta",
@@ -406,6 +445,9 @@ mod tests {
             },
             Act::Preset {
                 name: String::new(),
+            },
+            Act::Palette {
+                name: Some(String::new()),
             },
             Act::Preset {
                 name: "x".repeat(MAX_LABEL + 1),

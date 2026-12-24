@@ -399,6 +399,8 @@ body[data-held="true"] .progress div { background: var(--warn); }
 .pad-grid button.has-art .slot { position: absolute; top: 6px; left: 8px; color: var(--text); }
 .pad-grid button .swatch { width: 100%; height: 3px; background: var(--hairline-strong); margin-bottom: 4px; }
 .pad-grid .empty-note { grid-column: 1 / -1; padding: 14px 12px; text-align: left; }
+.chips .colours { display: inline-flex; width: 60px; height: 14px; margin-right: 8px; vertical-align: -2px; border: 1px solid var(--hairline-strong); }
+.chips .colours i { flex: 1; }
 .chips .empty-note { flex: 1; padding: 14px 12px; text-align: left; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chips button { border: 1px solid var(--hairline-strong); text-transform: none; letter-spacing: 0; font: 500 14px/1 var(--sans); padding: 0 14px; }
@@ -674,7 +676,7 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     <div class="scroll" id="scene-scroll"><ul class="tiles" id="scenes" aria-label="Scenes"></ul></div>
   </section>
 
-  <!-- Pads: favourites, macros (held while pressed), presets. -->
+  <!-- Pads: favourites, macros (held while pressed), presets, palettes. -->
   <section id="tab-pads" class="view" hidden role="tabpanel" aria-labelledby="t-pads">
     <div class="pads">
       <div><div class="list-head"><span class="label">Favourites</span></div>
@@ -683,6 +685,8 @@ body[data-ready="false"] .tabs { visibility: hidden; }
         <div class="grid pad-grid" id="macros"></div></div>
       <div><div class="list-head"><span class="label">Presets</span><span class="note" id="preset-now"></span></div>
         <div class="chips" id="presets"></div></div>
+      <div id="palette-box" hidden><div class="list-head"><span class="label">Palette</span><span class="note" id="palette-now"></span></div>
+        <div class="chips" id="palettes" role="group" aria-label="Palette"></div></div>
     </div>
   </section>
 
@@ -1235,6 +1239,7 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     var cuesChanged = scenesChanged || !same([before.playlist, before.cues], [lists.playlist, lists.cues]);
     var padsChanged = scenesChanged || !same([before.favs, before.macros], [lists.favs, lists.macros]);
     var presetsChanged = first || !same(before.presets, lists.presets);
+    if (first || !same(before.palettes, lists.palettes)) { drawPalettes(); }
     var armedName = {
       cues: armed.cues >= 0 && before && before.cues[armed.cues] ? before.cues[armed.cues].scene : null,
       scenes: armed.scenes >= 0 && before && before.scenes[armed.scenes] ? before.scenes[armed.scenes].name : null
@@ -1277,6 +1282,7 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     var cueRow = document.querySelector("#cues .row[data-current=\"true\"] .bar-fill");
     if (cueRow) { cueRow.style.width = now.progress == null ? "0" : (now.progress * 100).toFixed(1) + "%"; }
     if (before.preset !== now.preset) { drawPresets(); }
+    if (before.palette !== now.palette) { drawPalettes(); }
     faders.forEach(function (f) { f.show(now.meta ? now.meta[f.key] : null); });
   }
 
@@ -1567,6 +1573,37 @@ body[data-ready="false"] .tabs { visibility: hidden; }
       presets.appendChild(button);
     });
     if (!lists.presets.length) { presets.appendChild(span("empty-note", "The playing scene has no presets.")); }
+  }
+
+  // None and each palette with its colours (D1346). A host from before
+  // palettes sends none, and the section stays hidden.
+  function drawPalettes() {
+    var all = lists.palettes || [];
+    var box = $("palettes");
+    clear(box);
+    $("palette-box").hidden = !all.length;
+    $("palette-now").textContent = now.palette ? "now: " + now.palette : "";
+    var chosen = (now.palette || "").toLowerCase();
+    [{ name: "", colours: [] }].concat(all).forEach(function (one) {
+      var button = document.createElement("button");
+      button.type = "button";
+      if (one.colours.length) {
+        var strip = document.createElement("span");
+        strip.className = "colours";
+        strip.setAttribute("aria-hidden", "true");
+        one.colours.forEach(function (colour) {
+          var part = document.createElement("i");
+          part.style.background = colour;
+          strip.appendChild(part);
+        });
+        button.appendChild(strip);
+      }
+      button.appendChild(document.createTextNode(one.name || "None"));
+      button.setAttribute("data-palette", one.name);
+      button.setAttribute("aria-pressed", one.name.toLowerCase() === chosen ? "true" : "false");
+      button.disabled = !live;
+      box.appendChild(button);
+    });
   }
 
   // ------------------------------------------------------------ faders
@@ -1874,6 +1911,13 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     if (fav && !fav.disabled) { buzz(); act({ kind: "fav", slot: Number(fav.getAttribute("data-fav")), rev: showRevision }); return; }
     var preset = t.closest("button[data-preset]");
     if (preset) { buzz(); act({ kind: "preset", name: preset.getAttribute("data-preset") }); return; }
+    var palette = t.closest("button[data-palette]");
+    if (palette && !palette.disabled) {
+      var chosen = palette.getAttribute("data-palette");
+      buzz();
+      act(chosen ? { kind: "palette", name: chosen } : { kind: "palette" });
+      return;
+    }
   });
 
   // A macro plays while held: down on press, up on release or cancel.

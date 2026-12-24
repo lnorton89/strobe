@@ -32,7 +32,7 @@ use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 use strobe_io::MacroSet;
 use strobe_remote::bridge::ShowSections;
-use strobe_remote::show::{Act, Cue, MacroButton, SceneItem, ShowLists};
+use strobe_remote::show::{Act, Cue, MacroButton, PaletteItem, SceneItem, ShowLists};
 use strobe_scene::preset::FavSlots;
 
 /// The longest the lists go without a rebuild while a phone looks.
@@ -53,6 +53,8 @@ pub struct Sources<'a> {
     pub macros: &'a MacroSet,
     /// The theme, for the macros' colours.
     pub palette: &'a Palette,
+    /// The palettes the output can be put into.
+    pub colours: &'a strobe_scene::palette::Library,
 }
 
 /// When the lists were last built, and from what.
@@ -110,6 +112,7 @@ fn fingerprint(sources: Sources<'_>) -> u64 {
         )
             .hash(&mut hasher);
     }
+    sources.colours.revision().hash(&mut hasher);
     hasher.finish()
 }
 
@@ -171,6 +174,20 @@ fn build(sources: Sources<'_>) -> ShowLists {
             })
             .collect(),
         macros,
+        palettes: sources
+            .colours
+            .all()
+            .iter()
+            .map(|one| PaletteItem {
+                name: one.name().to_string(),
+                colours: one
+                    .colours()
+                    .iter()
+                    .copied()
+                    .map(strobe_scene::palette::to_hex)
+                    .collect(),
+            })
+            .collect(),
     }
 }
 
@@ -192,6 +209,8 @@ pub struct ActContext<'a> {
     pub favs: &'a FavSlots,
     /// The performance macros.
     pub macros: &'a MacroSet,
+    /// The palettes the output can be put into.
+    pub colours: &'a strobe_scene::palette::Library,
     /// The show revisions at which the cues and the favourite slots last
     /// changed (L-16).
     pub sections: ShowSections,
@@ -249,6 +268,18 @@ pub fn act_check(act: &Act, now: ActContext<'_>) -> ActPlan {
             Some(names) if names.contains(name) => ActPlan::Run(Action::RecallPreset(name.clone())),
             Some(_) => ActPlan::Refuse("the playing scene has no preset by that name"),
         },
+        Act::Palette { .. } if now.presets.is_none() => ActPlan::Refuse("no scene is playing"),
+        // By the name as it was sent, which may be cut to the label bound.
+        Act::Palette { name } => match name.as_ref().map(|sent| {
+            let mut all = now.colours.all().iter();
+            all.find(|one| *sent == strobe_remote::show::label(one.name()))
+        }) {
+            None => ActPlan::Run(Action::Palette(crate::colour_palettes::Act::Choose(None))),
+            Some(Some(found)) => ActPlan::Run(Action::Palette(
+                crate::colour_palettes::Act::Choose(Some(found.name().to_string())),
+            )),
+            Some(None) => ActPlan::Refuse("that palette is not there any more"),
+        },
         Act::Fav { rev, .. } if rev.is_some_and(|seen| seen < now.sections.favs) => {
             ActPlan::Refuse("the favourites changed; look again and pick the slot")
         }
@@ -281,6 +312,9 @@ mod tests {
     use strobe_remote::show::MetaKey;
     use strobe_scene::preset::Fav;
 
+    static PALETTES: std::sync::LazyLock<strobe_scene::palette::Library> =
+        std::sync::LazyLock::new(Default::default);
+
     fn context<'a>(
         favs: &'a FavSlots,
         macros: &'a MacroSet,
@@ -293,6 +327,7 @@ mod tests {
             presets,
             favs,
             macros,
+            colours: &PALETTES,
             sections: ShowSections::default(),
         }
     }
@@ -469,6 +504,23 @@ mod tests {
             ),
             "one it has not"
         );
+        let choose = |name: Option<&str>| {
+            let name = name.map(str::to_string);
+            ActPlan::Run(Action::Palette(crate::colour_palettes::Act::Choose(name)))
+        };
+        for (name, plan) in [
+            (Some("Ember"), choose(Some("Ember"))),
+            (None, choose(None)),
+            (
+                Some("Gone"),
+                ActPlan::Refuse("that palette is not there any more"),
+            ),
+        ] {
+            let act = Act::Palette {
+                name: name.map(str::to_string),
+            };
+            assert_eq!(act_check(&act, now), plan, "palette {name:?}");
+        }
         assert_eq!(
             act_check(&Act::Fav { slot: 1, rev: None }, now),
             ActPlan::Run(Action::RecallFav(1)),

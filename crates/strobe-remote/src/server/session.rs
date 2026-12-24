@@ -2012,6 +2012,7 @@ impl<'a> Session<'a> {
                     Act::Cue { .. }
                     | Act::Scene { .. }
                     | Act::Preset { .. }
+                    | Act::Palette { .. }
                     | Act::Fav { .. }
                     | Act::Meta { .. } => None,
                 };
