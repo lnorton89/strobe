@@ -1501,6 +1501,7 @@ fn draw_core(
     let mut scale = 1.0_f32;
     let mut reactivity = 1.0_f32;
     let mut speed = 1.0_f32;
+    let mut response = strobe_audio::response::Response::default();
     let mut delay = 0.0_f32;
     let mut import_text = String::new();
     let choice = DeviceChoice::DefaultInput;
@@ -1892,9 +1893,13 @@ fn draw_core(
                 source: if scenario.audio_live {
                     "live: Default input"
                 } else {
-                    "synthetic (no input device)"
+                    "no input device"
                 },
                 live: scenario.audio_live,
+                playing: scenario.audio_live,
+                response: &mut response,
+                drops: strobe_audio::response::Sensitivity::Normal,
+                songs: strobe_audio::response::Sensitivity::Normal,
                 can_capture: scenario.audio_capture,
                 devices: &[],
                 choice: &choice,
@@ -3061,7 +3066,7 @@ fn every_row_settings_search_finds_is_drawn_on_its_page() -> Result<()> {
             panes: &[Pane::Settings],
             ..BASE
         };
-        let drawn = draw(scenario, (1600.0, 3600.0), 4)?;
+        let drawn = draw(scenario, (1600.0, 4200.0), 4)?;
         let lines: Vec<String> = texts(&drawn)
             .into_iter()
             .map(|(_, line, _)| line.trim().to_string())

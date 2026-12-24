@@ -45,6 +45,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use strobe_audio::response::{Response, RoomNoise};
 
 /// The file's name in the data directory.
 pub const FILE: &str = "ui.toml";
@@ -384,7 +385,7 @@ pub struct ImportPref {
 }
 
 /// What the audio page remembers (P-20, P-22).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioPref {
     /// [`crate::audio::TempoSource::key`]; empty is the audio.
@@ -394,8 +395,77 @@ pub struct AudioPref {
     /// The input chosen in Settings, by [`crate::audio::choice_key`]; empty
     /// is the default input. Opened again at the next start (D1203).
     pub device: String,
+    /// The gain on levels and hits (D1230).
+    pub reactivity: f32,
+    /// The gain on the audio clocks.
+    pub speed: f32,
+    /// [`strobe_audio::response::RoomNoise::key`]; empty is the default.
+    pub room_noise: String,
+    /// The gain on each band: bass, mid, mid-high, high.
+    pub bands: [f32; strobe_audio::bands::BAND_COUNT],
+    /// Seconds a level takes to rise.
+    pub rise: f32,
+    /// Seconds a level takes to fall.
+    pub fall: f32,
+    /// Seconds a hit takes to fade.
+    pub hit_fade: f32,
+    /// How much quieter a quiet part reads, 0 to 1.
+    pub contrast: f32,
+    /// [`strobe_audio::response::Sensitivity::key`] of drops and breakdowns;
+    /// empty is normal.
+    pub drops: String,
+    /// The same of new songs.
+    pub songs: String,
     /// Per device, by [`crate::audio::choice_key`].
     pub devices: BTreeMap<String, DevicePref>,
+}
+
+impl Default for AudioPref {
+    /// The analyser's own numbers ([`Response::default`]).
+    fn default() -> Self {
+        let response = Response::default();
+        Self {
+            tempo_source: String::new(),
+            tempo_reading: String::new(),
+            device: String::new(),
+            reactivity: 1.0,
+            speed: 1.0,
+            room_noise: String::new(),
+            bands: response.bands,
+            rise: response.rise,
+            fall: response.fall,
+            hit_fade: response.hit_fade,
+            contrast: response.contrast,
+            drops: String::new(),
+            songs: String::new(),
+            devices: BTreeMap::new(),
+        }
+    }
+}
+
+impl AudioPref {
+    /// The saved answer to levels and hits, every value in its range.
+    pub fn response(&self) -> Response {
+        Response {
+            room: RoomNoise::from_key(&self.room_noise).unwrap_or_default(),
+            bands: self.bands,
+            rise: self.rise,
+            fall: self.fall,
+            hit_fade: self.hit_fade,
+            contrast: self.contrast,
+        }
+        .clamped()
+    }
+
+    /// Saves `response`.
+    pub fn set_response(&mut self, response: Response) {
+        self.room_noise = response.room.key().to_string();
+        self.bands = response.bands;
+        self.rise = response.rise;
+        self.fall = response.fall;
+        self.hit_fade = response.hit_fade;
+        self.contrast = response.contrast;
+    }
 }
 
 /// One audio device's saved channel choice and delay.

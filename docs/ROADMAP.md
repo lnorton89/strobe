@@ -45,6 +45,11 @@ which backend proved a claim.
 
 ### In flight
 
+- **Audio that follows the music and nothing else (D1227 to D1233, 2026-12-23).** No
+  made-up beat with no input or in a quiet room; quiet parts stay quieter than the drop;
+  beats 17 ms sooner; the bar line learned from where sections begin; a stop before the
+  drop told from a new song; and settings for all of it, saved. Measured on one real track
+  and cuts of it besides the 24 generated ones. Left: more real music (P-01, P-02, M-05).
 - **The operating-system sweep (D1290 to D1293, 2026-12-23).** A shutdown or a
   log-off of Windows saves and closes like any exit; a fullscreen output whose
   projector goes leaves the operator's screen and returns with it; saves wait for

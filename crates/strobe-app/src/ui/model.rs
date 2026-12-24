@@ -258,6 +258,12 @@ pub enum Action {
     SetTempoSource(crate::audio::TempoSource),
     /// Prefer this octave of the tempo (P-25).
     SetTempoReading(strobe_audio::TempoReading),
+    /// Answer levels and hits like this (D1230).
+    SetAudioResponse(strobe_audio::response::Response),
+    /// Call drops and breakdowns this readily.
+    SetDropSensitivity(strobe_audio::response::Sensitivity),
+    /// Call new songs this readily.
+    SetSongSensitivity(strobe_audio::response::Sensitivity),
     /// Register a tap-tempo tap.
     TapTempo,
     /// A new song started, says the operator (D489).
@@ -433,6 +439,14 @@ pub struct AudioPanel<'a> {
     pub source: &'a str,
     /// Whether a live capture is the active source.
     pub live: bool,
+    /// Whether anything is playing, rather than an empty room (D1227).
+    pub playing: bool,
+    /// How levels and hits answer (D1230).
+    pub response: &'a mut strobe_audio::response::Response,
+    /// How readily a drop or a breakdown is called.
+    pub drops: strobe_audio::response::Sensitivity,
+    /// How readily a new song is called.
+    pub songs: strobe_audio::response::Sensitivity,
     /// Whether capture was asked for (`--audio synthetic` says no).
     pub can_capture: bool,
     /// Capturable devices, inputs and (on Windows) outputs for loopback.

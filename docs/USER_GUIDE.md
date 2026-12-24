@@ -301,15 +301,28 @@ Scenes react to sound through the default **recording** device.
 
 - **Settings > Audio** chooses the device, and the choice is kept for the
   next start. A chosen device that is not plugged in is waited for; pick
-  another, or the default, to stop waiting. If none can be opened, Strobe
-  uses a built-in 120 BPM pattern so scenes still move, and the title bar
-  says *Synthetic audio*.
+  another, or the default, to stop waiting. With no input
+  open, scenes keep playing and nothing reacts; the title bar says
+  *No audio input*. It says *Listening, no music* when an input is open and
+  hears only the room.
 - **Windows privacy:** if the live device never appears, check
   *Settings > Privacy & security > Microphone*. *Microphone access* and
   *Let desktop apps access your microphone* must both be on.
-- To react to what the computer plays rather than a microphone, enable
-  *Stereo Mix* (Sound control panel > Recording, show disabled devices)
-  or use a loopback device, and choose it in Settings > Audio.
+- To react to what the computer plays rather than a microphone, choose
+  *What this computer plays* in Settings > Audio.
+- **Settings > Audio > Levels and hits** shapes the reaction. *Room noise*
+  is ignored: through a microphone, only a steady beat or loud sound
+  counts as music, so people talking do not move the picture, and quiet
+  music is picked up a few seconds in. *Ignore more* is for a noisy crowd,
+  and *React to it* for music with no beat. What the computer plays always
+  counts. Then
+  a gain for each band, how fast levels rise and fall, how long a hit
+  lasts, and *Quiet parts stay quiet*: turned down to 0, a breakdown is
+  brought up to the level of the rest.
+- **Settings > Audio > Moments in the music** says how readily drops and
+  breakdowns are called, and new songs. Raise it if they are missed; lower
+  it if they come when nothing happened. A mix that holds one tempo with no
+  gap between songs is not heard as a new song: use the New song command.
 - **Settings > Audio > Tempo reading** says which octave of the tempo to
   prefer when music can be felt at two speeds, such as drum and bass at 87
   or 174 BPM. *Automatic* picks the one a person would tap; *Prefer the

@@ -9815,8 +9815,26 @@ impl Running {
                     self.ui_state.audio.tempo_reading = reading.key().to_string();
                 }
                 Action::RefreshAudioDevices => self.audio.refresh_devices(),
-                Action::SetReactivity(gain) => self.audio.set_reactivity(gain),
-                Action::SetAudioSpeed(gain) => self.audio.set_speed(gain),
+                Action::SetReactivity(gain) => {
+                    self.audio.set_reactivity(gain);
+                    self.ui_state.audio.reactivity = gain;
+                }
+                Action::SetAudioSpeed(gain) => {
+                    self.audio.set_speed(gain);
+                    self.ui_state.audio.speed = gain;
+                }
+                Action::SetAudioResponse(response) => {
+                    self.audio.set_response(response);
+                    self.ui_state.audio.set_response(response);
+                }
+                Action::SetDropSensitivity(level) => {
+                    self.audio.set_drop_sensitivity(level);
+                    self.ui_state.audio.drops = level.key().to_string();
+                }
+                Action::SetSongSensitivity(level) => {
+                    self.audio.set_song_sensitivity(level);
+                    self.ui_state.audio.songs = level.key().to_string();
+                }
                 Action::TapTempo => self.audio.tap(),
                 Action::NewSong => self.song.ask(),
                 Action::UndoControls => self.undo_controls(),
@@ -10252,7 +10270,7 @@ impl Running {
             show_transport(show, playing, 0.0, self.blackout).cue
         });
         let cue = cue.flatten();
-        let bpm = self.audio.bpm();
+        let bpm = self.audio.known_bpm();
         self.lan.publish_live(strobe_remote::show::LiveState {
             cue: cue.and_then(|c| u32::try_from(c.index).ok()),
             scene: self.playing.and_then(|i| u32::try_from(i).ok()),
