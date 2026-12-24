@@ -132,6 +132,7 @@ const fn band_name(band: Band) -> &'static str {
         Band::Mid => "Mid",
         Band::MidHigh => "Mid-high",
         Band::High => "High",
+        Band::Window => "Window",
     }
 }
 
@@ -183,12 +184,13 @@ pub fn sentence(reaction: &Reaction) -> String {
                 Band::Mid => "the mids",
                 Band::MidHigh => "the upper mids",
                 Band::High => "the highs",
+                Band::Window => "the frequency window",
             };
             match follow {
                 Follow::Hits => format!("each hit in {what}"),
                 Follow::Level => {
                     let verb = match band {
-                        Band::All | Band::Bass => "is",
+                        Band::All | Band::Bass | Band::Window => "is",
                         Band::Mid | Band::MidHigh | Band::High => "are",
                     };
                     format!("how loud {what} {verb}")
@@ -351,7 +353,8 @@ fn source_rows(ui: &mut Ui, theme: &Palette, reaction: &mut Reaction, by_key: bo
                 theme,
                 (
                     "Band",
-                    "The same bands the scenes hear, after Reactivity and the audio delay",
+                    "The same bands the scenes hear, after Reactivity and the audio delay. Window \
+                     is your own, set in Settings, Audio",
                 ),
                 &Band::ALL.map(band_name),
                 Band::ALL.iter().position(|b| *b == band),

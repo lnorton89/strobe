@@ -61,8 +61,8 @@ fn music(time: f64) -> Signals {
     let beats = time * f64::from(BPM) / 60.0;
     let bass = (0.4 + 0.4 * (std::f64::consts::TAU * beats).cos()) as f32;
     Signals {
-        hits: [bass; 5],
-        levels: [bass; 5],
+        hits: [bass; Band::COUNT],
+        levels: [bass; Band::COUNT],
         bpm: BPM,
         beats,
         ..Signals::SILENT
@@ -509,6 +509,61 @@ fn a_bang_is_pressed_by_each_source() -> Result<()> {
         presses(lfo(Shape::Sine, Rate::Beats(2.0)), 0.5)?,
         4.0,
         "every turn"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_reaction_on_the_window_follows_it_and_no_band() -> Result<()> {
+    let window = |follow| Source::Band {
+        band: Band::Window,
+        follow,
+    };
+    let mut bank = bank(&EVERY_KIND)?;
+    bank.set_reaction(0, reaction(window(Follow::Level), 0.0, 0.0, 0.5));
+    let at_rest = 0.6;
+    let mut now = Signals::SILENT;
+    now.levels = [1.0; Band::COUNT];
+    now.hits = [1.0; Band::COUNT];
+    now.levels[Band::Window.index()] = 0.0;
+    bank.tick_with(0.016, 1.0, &now);
+    assert_eq!(out(&bank, 0), at_rest, "five loud bands are not the window");
+    now.levels[Band::Window.index()] = 1.0;
+    bank.tick_with(0.016, 1.0, &now);
+    assert!(
+        (out(&bank, 0) - (at_rest + 1.0)).abs() < 1.0e-6,
+        "it follows how loud the window is: {}",
+        out(&bank, 0)
+    );
+    bank.set_reaction(0, reaction(window(Follow::Hits), 0.0, 0.0, 0.5));
+    now.hits[Band::Window.index()] = 0.0;
+    bank.tick_with(0.016, 1.0, &now);
+    assert_eq!(out(&bank, 0), at_rest, "or its hits, when asked for those");
+    Ok(())
+}
+
+#[test]
+fn a_preset_that_names_the_window_loads_anywhere() -> Result<()> {
+    // Where the window lies is not in the file: this one loads whatever the
+    // app's is, the default included (D1330).
+    let text = r#"{ "scene": { "plain": 1.0 }, "reactions": {
+        "plain": { "on": "band", "band": "window", "follow": "level", "amount": 0.5 } } }"#;
+    let mut bank = bank(&EVERY_KIND)?;
+    let mut meta = strobe_scene::meta::bank()?;
+    let preset = Preset::from_text(text)?;
+    let problems = preset.apply(&mut bank, &mut meta);
+    assert!(problems.is_empty(), "it loads: {problems:?}");
+    assert_eq!(
+        bank.reaction(0).map(|r| r.source),
+        Some(Source::Band {
+            band: Band::Window,
+            follow: Follow::Level
+        }),
+        "and reacts to the window"
+    );
+    assert!(
+        preset.to_text()?.contains(r#""window""#),
+        "and is written as it was read"
     );
     Ok(())
 }

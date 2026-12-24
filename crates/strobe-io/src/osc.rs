@@ -45,6 +45,7 @@
 //! | `/strobe/macro/<id or name>` | float 0..1 | drives a Performance Macro |
 //! | `/strobe/deck/mix` | float 0..1 | the staged deck's fader: how much of the staged scene the output shows (ignored while a playlist is still loading) |
 //! | `/strobe/deck/mode` | float 0..1 | how the staged scene is laid over the live one: a position along mix, screen, add, multiply and mask, so 0, 0.25, 0.5, 0.75 and 1 (D1327) |
+//! | `/strobe/window/low`, `/strobe/window/high` | float 0..1 | an edge of the frequency window, 0 the lowest frequency it can be set to and 1 the highest, by octaves (D1331) |
 //!
 //! `<name>` is matched by the script API's rule (case, `_`, `-` and spaces
 //! ignored) and may be `group/name`. A mapping for an address always wins
@@ -80,7 +81,7 @@
 
 use crate::event::{Arg, OscMessage};
 use crate::macros::MacroSet;
-use crate::target::{ActionBank, ControlAction, Target, Verb};
+use crate::target::{ActionBank, ControlAction, Target, Verb, WindowEdge};
 use strobe_scene::names::normalize;
 
 /// The deepest bundle nesting accepted (a bundle in a bundle in a bundle).
@@ -333,6 +334,16 @@ pub fn builtin_target(address: &str, macros: &MacroSet) -> Option<Target> {
             "mode" => Some(Target::DeckMode),
             _ => None,
         },
+        "window" => {
+            let edge = if tail.eq_ignore_ascii_case("low") {
+                WindowEdge::Low
+            } else if tail.eq_ignore_ascii_case("high") {
+                WindowEdge::High
+            } else {
+                return None;
+            };
+            Some(Target::Window { edge })
+        }
         "cue" => number(tail)
             .filter(|n| *n >= 1)
             .map(|number| Target::Cue { number }),
@@ -1109,6 +1120,13 @@ mod tests {
             "nothing else is under deck"
         );
         assert_eq!(target("/strobe/deck/mix/x"), None, "no deeper");
+        for (address, edge) in [
+            ("/strobe/window/low", WindowEdge::Low),
+            ("/strobe/window/HIGH", WindowEdge::High),
+        ] {
+            assert_eq!(target(address), Some(Target::Window { edge }), "{address}");
+        }
+        assert_eq!(target("/strobe/window/middle"), None, "two edges");
         assert_eq!(
             target("/strobe/cue/3"),
             Some(Target::Cue { number: 3 }),

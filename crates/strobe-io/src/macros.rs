@@ -633,6 +633,7 @@ fn reach(found: &Macro, scene: Option<&ControlBank>, meta: Option<&ControlBank>)
         | Target::Preset { .. }
         | Target::Deck
         | Target::DeckMode
+        | Target::Window { .. }
         | Target::Macro { .. }
         | Target::Action(_) => return Reach::NotAControl,
     };

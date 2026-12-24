@@ -69,8 +69,8 @@ fn main() -> anyhow::Result<()> {
                 let beats = f64::from(frame) * f64::from(DT) * 2.0;
                 let kick = 1.0 - beats.fract() as f32;
                 let signals = Signals {
-                    levels: [kick; 5],
-                    hits: [kick * kick; 5],
+                    levels: [kick; Band::COUNT],
+                    hits: [kick * kick; Band::COUNT],
                     beats,
                     ..Signals::SILENT
                 };

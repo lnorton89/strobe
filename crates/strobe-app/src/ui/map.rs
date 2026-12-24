@@ -1746,6 +1746,8 @@ fn add_rows(
             AddKind::Macro,
             AddKind::Deck,
             AddKind::DeckMode,
+            AddKind::WindowLow,
+            AddKind::WindowHigh,
         ];
         let options: Vec<(AddKind, &str)> = kinds.into_iter().map(|k| (k, kind_label(k))).collect();
         let mut kind = form.kind;
@@ -1770,6 +1772,9 @@ fn add_rows(
         AddKind::DeckMode => {
             "Mix, Screen, Add, Multiply or Mask. A fader runs through them, a pad steps to the \
              next."
+        }
+        AddKind::WindowLow | AddKind::WindowHigh => {
+            "An edge of the band of your own that controls can react to, set in Settings, Audio."
         }
     };
     rows.row(Row::new("Target").description(hint), |ui| match form.kind {
@@ -1849,6 +1854,9 @@ fn add_rows(
         AddKind::DeckMode => {
             ui.label("The staged deck's blend mode");
         }
+        AddKind::WindowLow | AddKind::WindowHigh => {
+            ui.label("20 Hz to 16 kHz");
+        }
         AddKind::Macro => {
             let labels: Vec<(String, String)> = remote
                 .engine
@@ -1881,7 +1889,9 @@ fn add_rows(
         | AddKind::Preset
         | AddKind::Macro
         | AddKind::Deck
-        | AddKind::DeckMode => None,
+        | AddKind::DeckMode
+        | AddKind::WindowLow
+        | AddKind::WindowHigh => None,
     };
     if let Some(dims) = components(bank, form) {
         rows.row(
@@ -1980,6 +1990,8 @@ fn kind_label(kind: AddKind) -> &'static str {
         AddKind::Macro => "Macro",
         AddKind::Deck => "Staged deck fader",
         AddKind::DeckMode => "Staged deck blend mode",
+        AddKind::WindowLow => "Frequency window: low edge",
+        AddKind::WindowHigh => "Frequency window: high edge",
     }
 }
 
@@ -2033,13 +2045,31 @@ fn components(bank: Option<&ControlBank>, form: &super::model::AddForm) -> Optio
     matches!(def.kind, ControlKind::Xy(_) | ControlKind::Color { .. }).then_some(def.dims())
 }
 
+/// The target of a kind that names one by itself.
+fn fader_target(kind: AddKind) -> Option<Target> {
+    match kind {
+        AddKind::Deck => Some(Target::Deck),
+        AddKind::DeckMode => Some(Target::DeckMode),
+        AddKind::WindowLow => Some(Target::Window {
+            edge: strobe_io::WindowEdge::Low,
+        }),
+        AddKind::WindowHigh => Some(Target::Window {
+            edge: strobe_io::WindowEdge::High,
+        }),
+        AddKind::SceneControl
+        | AddKind::Meta
+        | AddKind::Command
+        | AddKind::Cue
+        | AddKind::Fav
+        | AddKind::Preset
+        | AddKind::Macro => None,
+    }
+}
+
 /// The target the form describes, if it is complete.
 fn form_target(form: &super::model::AddForm, targets: &Targets<'_>) -> Option<Target> {
-    if form.kind == AddKind::Deck {
-        return Some(Target::Deck);
-    }
-    if form.kind == AddKind::DeckMode {
-        return Some(Target::DeckMode);
+    if let Some(fader) = fader_target(form.kind) {
+        return Some(fader);
     }
     let text = form.text.trim();
     if text.is_empty() {
@@ -2072,8 +2102,9 @@ fn form_target(form: &super::model::AddForm, targets: &Targets<'_>) -> Option<Ta
             name: text.to_string(),
         }),
         AddKind::Macro => text.parse().ok().map(|id| Target::Macro { id }),
-        AddKind::Deck => Some(Target::Deck),
-        AddKind::DeckMode => Some(Target::DeckMode),
+        AddKind::Deck | AddKind::DeckMode | AddKind::WindowLow | AddKind::WindowHigh => {
+            fader_target(form.kind)
+        }
     }
 }
 
@@ -2091,6 +2122,7 @@ pub(super) fn learn_name(target: &Target) -> String {
         | Target::Preset { .. }
         | Target::Deck
         | Target::DeckMode
+        | Target::Window { .. }
         | Target::Macro { .. }
         | Target::Action(_) => target.label(),
     }
@@ -2107,7 +2139,9 @@ fn default_macro_name(target: &Target) -> String {
         Target::Cue { number } => format!("Cue {number}"),
         Target::FavSlot { slot } => format!("Fav {slot}"),
         Target::Macro { id } => format!("Macro {id}"),
-        Target::Action(_) | Target::Deck | Target::DeckMode => target.label(),
+        Target::Action(_) | Target::Deck | Target::DeckMode | Target::Window { .. } => {
+            target.label()
+        }
     }
 }
 

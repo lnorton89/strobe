@@ -803,6 +803,7 @@ fn pinned_names(macros: &strobe_io::MacroSet) -> (Vec<String>, Vec<String>) {
             | strobe_io::Target::Preset { .. }
             | strobe_io::Target::Deck
             | strobe_io::Target::DeckMode
+            | strobe_io::Target::Window { .. }
             | strobe_io::Target::Macro { .. }
             | strobe_io::Target::Action(_) => {}
         }

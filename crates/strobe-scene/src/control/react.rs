@@ -91,11 +91,26 @@ pub enum Band {
     MidHigh,
     /// The highs (`syn_HighLevel`, `syn_HighHits`).
     High,
+    /// The operator's frequency window, beside the others: no uniform holds
+    /// it, and where it lies is the host's setting, not the reaction's
+    /// (D1330).
+    Window,
 }
 
 impl Band {
-    /// Every band, low to high, the whole sound first.
-    pub const ALL: [Self; 5] = [Self::All, Self::Bass, Self::Mid, Self::MidHigh, Self::High];
+    /// How many there are.
+    pub const COUNT: usize = 6;
+
+    /// Every band, low to high, the whole sound first and the operator's
+    /// own last.
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::All,
+        Self::Bass,
+        Self::Mid,
+        Self::MidHigh,
+        Self::High,
+        Self::Window,
+    ];
 
     /// The band's place in [`Signals::levels`] and [`Signals::hits`].
     pub const fn index(self) -> usize {
@@ -105,6 +120,7 @@ impl Band {
             Self::Mid => 2,
             Self::MidHigh => 3,
             Self::High => 4,
+            Self::Window => 5,
         }
     }
 }
@@ -519,9 +535,9 @@ pub fn period(beats: f32, bpm: f32) -> f32 {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Signals {
     /// How loud each [`Band`] is, `0..1`.
-    pub levels: [f32; 5],
+    pub levels: [f32; Band::COUNT],
     /// Each band's hits, `0..1`.
-    pub hits: [f32; 5],
+    pub hits: [f32; Band::COUNT],
     /// The tempo, in beats a minute.
     pub bpm: f32,
     /// The beat grid's position; its whole part steps once a beat.
@@ -540,8 +556,8 @@ pub struct Signals {
 impl Signals {
     /// No sound, no beat and nothing happening.
     pub const SILENT: Self = Self {
-        levels: [0.0; 5],
-        hits: [0.0; 5],
+        levels: [0.0; Band::COUNT],
+        hits: [0.0; Band::COUNT],
         bpm: 120.0,
         beats: 0.0,
         downbeat: 0.0,

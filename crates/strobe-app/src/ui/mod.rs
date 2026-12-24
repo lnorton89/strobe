@@ -60,6 +60,7 @@
 //! resize handle that does nothing.
 
 pub mod audio;
+pub mod band_window;
 pub mod browser;
 pub mod cache;
 pub mod chrome;

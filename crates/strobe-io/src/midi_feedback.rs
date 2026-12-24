@@ -42,6 +42,7 @@
 
 pub use crate::midi_out::Sender;
 
+use crate::engine::Faders;
 use crate::event::Source;
 use crate::macros::MacroSet;
 use crate::mapping::{Encoder, Mapping};
@@ -63,15 +64,6 @@ pub struct MidiOut {
     pub device: Arc<str>,
     /// The three bytes: status, data 1, data 2.
     pub bytes: [u8; 3],
-}
-
-/// What the staged deck shows, for a controller mapped to it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DeckState {
-    /// The fader, 0 live to 1 staged.
-    pub mix: f32,
-    /// The blend mode's place along the modes, 0 the first to 1 the last.
-    pub mode: f32,
 }
 
 /// Works out what to send (see the module docs).
@@ -117,7 +109,7 @@ impl MidiDiffer {
         mappings: &[Mapping],
         macros: &MacroSet,
         banks: (Option<&ControlBank>, Option<&ControlBank>),
-        deck: Option<DeckState>,
+        faders: Faders,
         out: &mut Vec<MidiOut>,
     ) {
         out.clear();
@@ -149,7 +141,7 @@ impl MidiDiffer {
             let Some(Some(device)) = self.devices.get(index) else {
                 continue;
             };
-            let Some(message) = message_for(mapping, macros, banks, deck) else {
+            let Some(message) = message_for(mapping, macros, banks, faders) else {
                 continue;
             };
             let Some(last) = self.sent.get_mut(index) else {
@@ -189,16 +181,17 @@ fn message_for(
     mapping: &Mapping,
     macros: &MacroSet,
     banks: (Option<&ControlBank>, Option<&ControlBank>),
-    deck: Option<DeckState>,
+    faders: Faders,
 ) -> Option<[u8; 3]> {
     let (scene, meta) = banks;
     let flat = flatten(&mapping.target, macros).ok()?;
     let position = match flat.target {
         Target::Control { .. } | Target::Meta { .. } => control_position(&flat, scene, meta)?,
         // The deck fader's mix, as a fraction of its travel (U-32).
-        Target::Deck => deck?.mix,
+        Target::Deck => faders.deck?,
         // Its blend mode, as a dropdown's choice is sent (D1327).
-        Target::DeckMode => deck?.mode,
+        Target::DeckMode => faders.deck_mode?,
+        Target::Window { edge } => faders.window(*edge)?,
         Target::Command { .. }
         | Target::Cue { .. }
         | Target::FavSlot { .. }
@@ -351,7 +344,7 @@ mod tests {
             mappings,
             &MacroSet::default(),
             (Some(scene), None),
-            None,
+            Faders::default(),
             &mut out,
         );
         out
@@ -469,7 +462,7 @@ mod tests {
             &mappings,
             &macros,
             (Some(&scene), None),
-            None,
+            Faders::default(),
             &mut out,
         );
         // speed is half way, the bottom of the macro's reach: the fader's 0.
@@ -502,7 +495,11 @@ mod tests {
             mappings,
             &MacroSet::default(),
             (Some(&scene), None),
-            Some(DeckState { mix, mode }),
+            Faders {
+                deck: Some(mix),
+                deck_mode: Some(mode),
+                ..Faders::default()
+            },
             &mut out,
         );
         Ok(out)
@@ -566,6 +563,26 @@ mod tests {
             run_deck_mode(&mut differ, later, &mappings, 0.9, 0.5)?.is_empty(),
             "moving the fader does not send the mode again"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_window_edge_is_sent_back_when_a_quick_pick_moves_it() -> Result<()> {
+        let edge = crate::target::WindowEdge::High;
+        let mappings = vec![cc(Some("faders"), 7, Target::Window { edge })];
+        let mut out = Vec::new();
+        MidiDiffer::default().collect(
+            Instant::now(),
+            &mappings,
+            &MacroSet::default(),
+            (None, None),
+            Faders {
+                window: [Some(0.0), Some(1.0)],
+                ..Faders::default()
+            },
+            &mut out,
+        );
+        assert_eq!(out.first().map(|m| m.bytes[2]), Some(127), "{out:?}");
         Ok(())
     }
 

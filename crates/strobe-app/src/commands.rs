@@ -4,7 +4,7 @@
 //               rules that decide whether a key press may fire one. Pure, no
 //               egui.
 //
-// Dependencies: std only
+// Dependencies: strobe-audio (the frequency window's quick picks)
 // ============================================================================
 
 //! Commands and the focus model (UI_IMPLEMENTATION_PLAN sections 15 and 16).
@@ -33,6 +33,8 @@
 //!
 //! [`dispatch`] is that rule, and it is a pure function of the key and the
 //! focus, so every row of the table above is a unit test.
+
+use strobe_audio::window::Pick;
 
 /// A key a command can be bound to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -260,6 +262,8 @@ pub enum CommandId {
     CloseTopmostPane,
     /// Tap the tempo.
     TapTempo,
+    /// Put the frequency window on one of its quick picks (D1331).
+    PickWindow(Pick),
     /// Tell Strobe a new song has started, as if it heard one (D489): the
     /// scene's transitions change and a cue waiting for a new song ends.
     NewSong,
@@ -292,7 +296,7 @@ pub enum CommandId {
 
 impl CommandId {
     /// Every command, in the order the help text lists them.
-    pub const ALL: [CommandId; 30] = [
+    pub const ALL: [CommandId; 35] = [
         Self::PrevScene,
         Self::NextScene,
         Self::BackToScene,
@@ -314,6 +318,11 @@ impl CommandId {
         Self::ToggleControlsView,
         Self::CloseTopmostPane,
         Self::TapTempo,
+        Self::PickWindow(Pick::Sub),
+        Self::PickWindow(Pick::Kick),
+        Self::PickWindow(Pick::Snare),
+        Self::PickWindow(Pick::Vocal),
+        Self::PickWindow(Pick::Hats),
         Self::NewSong,
         Self::OpenPalette,
         Self::GenerateControls,
@@ -349,6 +358,13 @@ impl CommandId {
             Self::FocusBrowserSearch => "focus_browser_search",
             Self::CloseTopmostPane => "close_topmost_pane",
             Self::TapTempo => "tap_tempo",
+            Self::PickWindow(pick) => match pick {
+                Pick::Sub => "window_sub",
+                Pick::Kick => "window_kick",
+                Pick::Snare => "window_snare",
+                Pick::Vocal => "window_vocal",
+                Pick::Hats => "window_hats",
+            },
             Self::NewSong => "new_song",
             Self::OpenPalette => "open_palette",
             Self::GenerateControls => "generate_controls",
@@ -401,6 +417,7 @@ impl CommandId {
             | Self::BlackoutFadeOff
             | Self::ToggleFullscreen
             | Self::TapTempo
+            | Self::PickWindow(_)
             | Self::NewSong
             | Self::ToggleTestCard
             | Self::TakeStaged
@@ -432,6 +449,13 @@ impl CommandId {
             Self::FocusBrowserSearch => "Search scenes",
             Self::CloseTopmostPane => "Close pane",
             Self::TapTempo => "Tap tempo",
+            Self::PickWindow(pick) => match pick {
+                Pick::Sub => "Frequency window: sub",
+                Pick::Kick => "Frequency window: kick",
+                Pick::Snare => "Frequency window: snare",
+                Pick::Vocal => "Frequency window: vocal",
+                Pick::Hats => "Frequency window: hats",
+            },
             Self::NewSong => "New song",
             Self::OpenPalette => "Command palette",
             Self::GenerateControls => "Generate controls",
@@ -466,6 +490,7 @@ impl CommandId {
             | Self::BlackoutFadeOn
             | Self::BlackoutFadeOff
             | Self::TapTempo
+            | Self::PickWindow(_)
             | Self::NewSong => Category::Playback,
             Self::ToggleTestCard => Category::Window,
             Self::TakeStaged | Self::EjectStaged | Self::StageNext => Category::Playback,
@@ -508,6 +533,7 @@ impl CommandId {
             | Self::BlackoutFadeOn
             | Self::BlackoutFadeOff
             | Self::NewSong
+            | Self::PickWindow(_)
             | Self::BackToScene
             | Self::RecordMoves
             | Self::ClearMoves
@@ -549,6 +575,7 @@ impl CommandId {
             | Self::FocusBrowserSearch
             | Self::CloseTopmostPane
             | Self::TapTempo
+            | Self::PickWindow(_)
             | Self::NewSong
             | Self::OpenPalette
             | Self::GenerateControls
@@ -583,6 +610,7 @@ impl CommandId {
             | Self::FocusBrowserSearch
             | Self::CloseTopmostPane
             | Self::TapTempo
+            | Self::PickWindow(_)
             | Self::NewSong
             | Self::OpenPalette
             | Self::GenerateControls
@@ -977,6 +1005,11 @@ mod tests {
                 "blackout_off",
                 "blackout_fade_on",
                 "blackout_fade_off",
+                "window_sub",
+                "window_kick",
+                "window_snare",
+                "window_vocal",
+                "window_hats",
                 "new_song",
                 "generate_controls",
                 "stage_next",
