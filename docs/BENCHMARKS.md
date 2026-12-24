@@ -2387,5 +2387,7 @@ advance is the same call. `cargo run --release -p strobe-bench -- --size
 1280x720` on llvmpipe in a cloud container, master at bbbbe80 against the
 branch: all 30 PNGs byte-identical; mean frame times differ by up to 22 % in
 both directions, which is this machine's noise. The bench does not run the
-app's frame loop. The UI's steady-frame allocation ceilings (D800) hold.
+app's frame loop. The pause button under the preview is one more icon button with a tooltip:
+a steady Perform frame makes 15 more allocations (974..983 on master at
+aa62ddf, 989..998 with it), so its ceiling (D800) went from 990 to 1005.
 Not measured: any real GPU.
