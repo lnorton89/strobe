@@ -2346,3 +2346,9 @@ With no palette the stage does what it did, within the runs' spread (0.069 to
 0.072 and 0.064 to 0.081 for Invert), and at neutral the pass is still not run.
 A palette's 0.1 ms is 0.6 % of a 60 fps frame. Not measured: ANGLE, the ThinkPad T480 and an
 HD 4000 (U-37).
+
+The scene library (`--size 1280x720 --frames 30 --warmup 20`, old and new in
+turn scene by scene, lowest mean of six each) sums to 28.46 ms before and
+28.72 ms after over its 29 scenes, with 11 scenes slower, 13 faster and 5 the
+same: the spread of a shared machine, as the library's timings do not include
+the output stage.
