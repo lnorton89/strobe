@@ -95,9 +95,25 @@ pub enum Target {
     /// add, multiply or mask (D1327). It answers as a dropdown does: a fader
     /// is a position along the choices, a button the next one.
     DeckMode,
+    /// One edge of the frequency window (D1331): continuous, from the
+    /// lowest frequency it can be set to up to the highest, by octaves.
+    Window {
+        /// Which edge.
+        edge: WindowEdge,
+    },
     /// Synesthesia's default and random actions on a bank, a group of it
     /// or one control (C-06, D247).
     Action(ControlAction),
+}
+
+/// An edge of the frequency window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowEdge {
+    /// The lowest frequency heard.
+    Low,
+    /// The highest.
+    High,
 }
 
 /// What a [`ControlAction`] does to each control it covers.
@@ -221,7 +237,8 @@ impl Target {
             | Self::FavSlot { .. }
             | Self::Preset { .. }
             | Self::Deck
-            | Self::DeckMode => "SYSTEM",
+            | Self::DeckMode
+            | Self::Window { .. } => "SYSTEM",
             Self::Macro { .. } => "MACRO",
             Self::Action(action) => match action.bank {
                 ActionBank::Scene => "SCENE",
@@ -246,6 +263,12 @@ impl Target {
             Self::Macro { id } => format!("macro #{id}"),
             Self::Deck => "deck: mix".to_string(),
             Self::DeckMode => "deck: blend mode".to_string(),
+            Self::Window {
+                edge: WindowEdge::Low,
+            } => "frequency window: low edge".to_string(),
+            Self::Window {
+                edge: WindowEdge::High,
+            } => "frequency window: high edge".to_string(),
             Self::Action(action) => action.label(),
         }
     }
@@ -513,6 +536,7 @@ pub fn locate_control(
         | Target::Cue { .. }
         | Target::Deck
         | Target::DeckMode
+        | Target::Window { .. }
         | Target::FavSlot { .. }
         | Target::Preset { .. }
         | Target::Macro { .. }
@@ -613,7 +637,7 @@ pub fn resolve(target: &Target, scope: &Scope<'_>) -> Resolution {
         }
         // Whether a staged scene exists or a playlist runs is the app's to
         // say (it ignores the fader then); the mapping itself is sound.
-        Target::Deck | Target::DeckMode => Resolution::resolved(),
+        Target::Deck | Target::DeckMode | Target::Window { .. } => Resolution::resolved(),
         Target::Macro { .. } => Resolution::broken("a macro cannot point at a macro"),
         Target::Action(action) => {
             let bank = match action.bank {

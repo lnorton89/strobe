@@ -453,6 +453,7 @@ fn unavailable(command: CommandId, availability: Availability) -> Option<&'stati
         | CommandId::FocusBrowserSearch
         | CommandId::CloseTopmostPane
         | CommandId::TapTempo
+        | CommandId::PickWindow(_)
         | CommandId::NewSong
         | CommandId::OpenPalette
         | CommandId::GenerateControls
@@ -908,8 +909,16 @@ mod tests {
         let window = titles(&items, "window");
         assert_eq!(
             window,
-            vec!["Fullscreen output".to_owned(), "Test card".to_owned()],
-            "Fullscreen and the test card are the Window category, and no title says window"
+            vec![
+                "Frequency window: sub",
+                "Frequency window: kick",
+                "Frequency window: snare",
+                "Frequency window: vocal",
+                "Frequency window: hats",
+                "Fullscreen output",
+                "Test card",
+            ],
+            "Fullscreen and the test card are the Window category, after the titles that say window"
         );
         let show = titles(&items, "show");
         assert!(

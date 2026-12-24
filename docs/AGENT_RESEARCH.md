@@ -897,9 +897,9 @@ hold it. **Different here:** the way in is the right-click menu the owner asked
 for, and Photism's right-click is MIDI learn; the editor opens under the row;
 events beyond the beat (downbeat, drop, breakdown, new song); switches, lists,
 colours and buttons react, not sliders alone; an LFO and anything that jumps
-is held to three a second, where Photism warns. **It has and we do not:** a
-frequency window dragged over a spectrum, and tracks of a DAW as sources
-(U-35 lists the first; the second needs a plug-in).
+is held to three a second, where Photism warns. **It has and we do not:**
+tracks of a DAW as sources, which needs a plug-in. Its frequency window dragged
+over a spectrum we have since D1330.
 
 **What we could not find.** Synesthesia's public pages describe reactive
 shader variables and no reaction set per control; that is not proof there is

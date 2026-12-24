@@ -110,7 +110,8 @@ impl SignalReader {
         }
     }
 
-    /// What `frame` and `moments` say this frame.
+    /// What `frame` and `moments` say this frame. The window is the frame's
+    /// own number, since no uniform holds it (D1330).
     pub fn read(&self, frame: &AudioFrame, moments: Moments) -> Signals {
         let at = |index: Option<usize>| {
             index
@@ -121,9 +122,13 @@ impl SignalReader {
         let beat = self
             .beat
             .read(&frame.scalars, frame.grid_beats, frame.downbeat);
+        let [level, hit] = frame.window;
+        let with = |[all, bass, mid, mid_high, high]: [f32; 5], window: f32| {
+            [all, bass, mid, mid_high, high, window]
+        };
         Signals {
-            levels: self.levels.map(at),
-            hits: self.hits.map(at),
+            levels: with(self.levels.map(at), level),
+            hits: with(self.hits.map(at), hit),
             bpm: beat.bpm,
             beats: beat.beats,
             downbeat: beat.downbeat,
@@ -161,8 +166,8 @@ mod tests {
         );
         assert_eq!(
             Band::ALL.map(Band::index),
-            [0, 1, 2, 3, 4],
-            "and they are in the bands' order"
+            [0, 1, 2, 3, 4, 5],
+            "and they are in the bands' order, the window after them"
         );
     }
 
@@ -193,6 +198,19 @@ mod tests {
         assert!(high > 0.3, "a kick shows: {high}");
         assert!((beats - 4.0).abs() < 0.05, "two seconds at 120: {beats}");
         Ok(())
+    }
+
+    #[test]
+    fn the_windows_numbers_reach_the_reaction_that_asks_for_them() {
+        let mut frame = AudioFrame::silent(strobe_audio::Layout::default());
+        frame.window = [0.25, 0.75];
+        let signals = SignalReader::new().read(&frame, Moments::default());
+        let window = Band::Window.index();
+        assert_eq!(
+            (signals.levels[window], signals.hits[window]),
+            (0.25, 0.75),
+            "level and hits, the right way round"
+        );
     }
 
     #[test]

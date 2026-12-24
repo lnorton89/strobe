@@ -56,7 +56,7 @@ use crate::macros::MacroSet;
 use crate::mapping::{ButtonMode, Cfg, Mapping, Runtime, find_conflict, pairs};
 use crate::osc;
 use crate::takeover::{TOLERANCE, Takeover};
-use crate::target::{BankId, ControlRef, Flat, Target, flatten, locate_control};
+use crate::target::{BankId, ControlRef, Flat, Target, WindowEdge, flatten, locate_control};
 use strobe_scene::control::{ControlBank, ControlKind};
 
 /// The two banks a message can write to.
@@ -83,6 +83,9 @@ pub enum Output {
     /// Change how the staged deck's picture is laid over the live one
     /// (D1327).
     DeckMode(Pick),
+    /// Put this edge of the frequency window at this fraction of
+    /// `u16::MAX` between its lowest and highest frequency (D1331).
+    Window(WindowEdge, u16),
     /// Default or randomize a bank, a group or a control (D247); the app
     /// carries it out with [`crate::ControlAction::apply`], since the
     /// randomness is the app's.
@@ -177,6 +180,39 @@ pub struct Conflict {
     stick: Option<Box<WholeStick>>,
 }
 
+/// Where the continuous targets that are no control are, each `0..=1` and
+/// `None` while the app has not said: the engine's pickup and the MIDI
+/// feedback both measure against them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Faders {
+    /// The staged deck's fader, 0 live to 1 staged.
+    pub deck: Option<f32>,
+    /// The staged deck's blend mode, its place along the modes. Only the
+    /// feedback reads it: a mode is chosen, not picked up.
+    pub deck_mode: Option<f32>,
+    /// The frequency window's low and high edge.
+    pub window: [Option<f32>; 2],
+}
+
+impl Faders {
+    /// Where one edge of the frequency window is.
+    pub fn window(&self, edge: WindowEdge) -> Option<f32> {
+        let [low, high] = self.window;
+        match edge {
+            WindowEdge::Low => low,
+            WindowEdge::High => high,
+        }
+    }
+
+    fn window_mut(&mut self, edge: WindowEdge) -> &mut Option<f32> {
+        let [low, high] = &mut self.window;
+        match edge {
+            WindowEdge::Low => low,
+            WindowEdge::High => high,
+        }
+    }
+}
+
 /// The mapper: mappings, macros and the learn state.
 #[derive(Clone, Debug)]
 pub struct Engine {
@@ -190,9 +226,10 @@ pub struct Engine {
     conflict: Option<Conflict>,
     /// Each macro key's button state (D228), by macro id.
     keys: Vec<(u32, Runtime)>,
-    /// Where the staged deck's fader is, as the app last said and as this
-    /// engine has moved it since ([`Self::set_deck`], D1191).
-    deck: Option<f32>,
+    /// Where the staged deck's fader and the frequency window's edges are,
+    /// as the app last said and as this engine has moved them since
+    /// ([`Self::set_faders`], D1191).
+    faders: Faders,
 }
 
 impl Default for Engine {
@@ -204,21 +241,21 @@ impl Default for Engine {
             learn: None,
             conflict: None,
             keys: Vec::new(),
-            deck: None,
+            faders: Faders::default(),
         }
     }
 }
 
 impl Engine {
-    /// Tells the engine where the staged deck's fader is, 0 live to 1
-    /// staged, before the frame's messages are handled: a hardware fader
-    /// mapped to it with pickup is ignored until it reaches that position,
+    /// Tells the engine where the staged deck's fader and the frequency
+    /// window's edges are, before the frame's messages are handled: a
+    /// hardware fader mapped to one with pickup is ignored until it reaches that position,
     /// as one mapped to a control is (D1191). The mix goes back to 0 at every
     /// Take while the fader stays at the top, and the next scene staged
     /// would otherwise be thrown onto the output by the fader's first
     /// message. `None`, the start, follows the fader at once.
-    pub fn set_deck(&mut self, mix: Option<f32>) {
-        self.deck = mix;
+    pub fn set_faders(&mut self, faders: Faders) {
+        self.faders = faders;
     }
 
     // ------------------------------------------------------------- learn
@@ -368,6 +405,7 @@ impl Engine {
             | Target::Macro { .. }
             | Target::Deck
             | Target::DeckMode
+            | Target::Window { .. }
             | Target::Action(_) => None,
         };
         let (x, y) = (part(0)?, part(1)?);
@@ -615,7 +653,7 @@ impl Engine {
             let push = mapping.runtime.push;
             let by = cfg.curve.apply(push.abs()).copysign(push) * cfg.speed * dt;
             let there = flatten(&mapping.target, &self.macros)
-                .is_ok_and(|flat| carry(&cfg, &flat, by, banks, &mut self.deck, out));
+                .is_ok_and(|flat| carry(&cfg, &flat, by, banks, &mut self.faders, out));
             if !there {
                 // Its control is not in what is playing: it starts again
                 // from the stick's next move, not by surprise when a scene
@@ -662,7 +700,7 @@ impl Engine {
             &flat,
             Signal::Button(down),
             banks,
-            &mut self.deck,
+            &mut self.faders,
             out,
         ) {
             Drive::Applied => Outcome::Applied(1),
@@ -761,7 +799,7 @@ impl Engine {
                     &flat,
                     signal,
                     banks,
-                    &mut self.deck,
+                    &mut self.faders,
                     out,
                 ),
                 Err(resolution) => Drive::Unavailable(resolution.reason),
@@ -800,7 +838,7 @@ impl Engine {
                     &flat,
                     signal,
                     banks,
-                    &mut self.deck,
+                    &mut self.faders,
                     out,
                 ),
                 Err(resolution) => Drive::Unavailable(resolution.reason),
@@ -843,7 +881,7 @@ fn carry(
     flat: &Flat<'_>,
     by: f32,
     banks: &mut Banks<'_>,
-    deck: &mut Option<f32>,
+    faders: &mut Faders,
     out: &mut Vec<Output>,
 ) -> bool {
     match flat.target {
@@ -874,13 +912,25 @@ fn carry(
             true
         }
         Target::Deck => {
-            let Some(current) = *deck else {
+            let Some(current) = faders.deck else {
                 return false;
             };
             let mix = moved(cfg, flat.range, current, by);
             if mix != current {
-                *deck = Some(mix);
+                faders.deck = Some(mix);
                 out.push(deck_mix(mix));
+            }
+            true
+        }
+        Target::Window { edge } => {
+            let place = faders.window_mut(*edge);
+            let Some(current) = *place else {
+                return false;
+            };
+            let to = moved(cfg, flat.range, current, by);
+            if to != current {
+                *place = Some(to);
+                out.push(window_edge(*edge, to));
             }
             true
         }
@@ -892,6 +942,10 @@ fn carry(
         | Target::DeckMode
         | Target::Action(_) => true,
     }
+}
+
+fn window_edge(edge: WindowEdge, place: f32) -> Output {
+    Output::Window(edge, (place * f32::from(u16::MAX)).round() as u16)
 }
 
 fn deck_mix(shaped: f32) -> Output {
@@ -913,7 +967,7 @@ fn drive(
     flat: &Flat<'_>,
     signal: Signal,
     banks: &mut Banks<'_>,
-    deck: &mut Option<f32>,
+    faders: &mut Faders,
     out: &mut Vec<Output>,
 ) -> Drive {
     match flat.target {
@@ -941,8 +995,12 @@ fn drive(
         Target::FavSlot { slot } => fire(cfg, runtime, signal, out, || Output::FavSlot(*slot)),
         Target::Preset { name } => fire(cfg, runtime, signal, out, || Output::Preset(name.clone())),
         Target::Macro { .. } => Drive::Unavailable("a macro cannot point at a macro".to_string()),
-        Target::Deck => drive_deck(cfg, runtime, flat.range, signal, deck, out),
+        Target::Deck => drive_deck(cfg, runtime, flat.range, signal, &mut faders.deck, out),
         Target::DeckMode => drive_deck_mode(cfg, runtime, flat.range, signal, out),
+        Target::Window { edge } => {
+            let place = faders.window_mut(*edge);
+            drive_window(cfg, runtime, flat.range, signal, (*edge, place), out)
+        }
         Target::Action(action) => {
             fire(cfg, runtime, signal, out, || Output::Action(action.clone()))
         }
@@ -1076,6 +1134,62 @@ fn drive_deck_mode(
         }
     };
     out.push(Output::DeckMode(pick));
+    Drive::Applied
+}
+
+/// An edge of the frequency window, `0..=1` between its lowest and highest
+/// frequency: a fader or a button as for the deck, except that a fader with
+/// pickup meets an edge outside its reach at the nearest end of the reach
+/// (D373), and an encoder's clicks move it from where it is.
+fn drive_window(
+    cfg: &Cfg,
+    runtime: &mut Runtime,
+    range: Option<[f32; 2]>,
+    signal: Signal,
+    (edge, place): (WindowEdge, &mut Option<f32>),
+    out: &mut Vec<Output>,
+) -> Drive {
+    let (a, b) = (cfg.shape(0.0, range), cfg.shape(1.0, range));
+    let (low, high) = (a.min(b).clamp(0.0, 1.0), a.max(b).clamp(0.0, 1.0));
+    let pick_up = cfg.takeover == Takeover::Pickup;
+    let signal = match signal {
+        Signal::Push(push) => match travel(cfg, runtime, push) {
+            Ok(travel) => Signal::Analog(travel),
+            Err(done) => return done,
+        },
+        Signal::Analog(_) | Signal::Struck(_) | Signal::Button(_) | Signal::Delta(_) => signal,
+    };
+    let position = match signal {
+        Signal::Push(_) => return Drive::Idle,
+        Signal::Analog(value) => {
+            let wanted = cfg.shape(value, range).clamp(0.0, 1.0);
+            if pick_up
+                && let Some(current) = *place
+                && runtime
+                    .pickup
+                    .filter(cfg.takeover, wanted, current.clamp(low, high))
+                    .is_none()
+            {
+                return Drive::Waiting;
+            }
+            wanted
+        }
+        Signal::Struck(value) => cfg.shape(value, range).clamp(0.0, 1.0),
+        Signal::Button(down) => cfg
+            .shape(if down { 1.0 } else { 0.0 }, range)
+            .clamp(0.0, 1.0),
+        Signal::Delta(clicks) => {
+            let Some(current) = *place else {
+                return Drive::Idle;
+            };
+            let direction = if cfg.invert { -1.0 } else { 1.0 };
+            (current + direction * clicks * cfg.step).clamp(low, high)
+        }
+    };
+    if place.is_some() {
+        *place = Some(position);
+    }
+    out.push(window_edge(edge, position));
     Drive::Applied
 }
 
@@ -2151,7 +2265,10 @@ mod tests {
         rig.map(21, Target::Deck);
         // A scene is staged and the mix is at the live end; the fader rests
         // at the top, where the last Take left it.
-        rig.engine.set_deck(Some(0.0));
+        rig.engine.set_faders(Faders {
+            deck: Some(0.0),
+            ..Faders::default()
+        });
         let outcome = rig.cc(21, 126);
         assert!(
             rig.out.is_empty(),
@@ -2175,7 +2292,10 @@ mod tests {
         assert_eq!(rig.out.last(), Some(&Output::DeckMix(last)), "and followed");
         // A Take put the mix back at 0 with the fader still up.
         rig.out.clear();
-        rig.engine.set_deck(Some(0.0));
+        rig.engine.set_faders(Faders {
+            deck: Some(0.0),
+            ..Faders::default()
+        });
         rig.cc(21, 88);
         assert!(rig.out.is_empty(), "dropped again: {:?}", rig.out);
         // Jump is still a jump, and so is a button.
@@ -2272,6 +2392,54 @@ mod tests {
         rig.out.clear();
         rig.cc(30, 127);
         assert_eq!(rig.out, vec![Output::DeckMix(u16::MAX)], "and it drives it");
+        Ok(())
+    }
+
+    #[test]
+    fn a_fader_an_encoder_and_osc_move_the_frequency_windows_edges() -> Result<()> {
+        let (low, high) = (WindowEdge::Low, WindowEdge::High);
+        let mut rig = Rig::new()?;
+        rig.map(23, Target::Window { edge: high });
+        rig.engine.set_faders(Faders {
+            window: [Some(0.2), Some(0.5)],
+            ..Faders::default()
+        });
+        assert!(
+            matches!(rig.cc(23, 127), Outcome::Waiting),
+            "a fader waits until it reaches the edge"
+        );
+        assert!(rig.out.is_empty(), "nothing jumped: {:?}", rig.out);
+        rig.cc(23, 0);
+        assert_eq!(rig.out, vec![Output::Window(high, 0)], "then it has it");
+
+        rig.out.clear();
+        rig.osc("/strobe/window/low", Signal::Analog(1.0));
+        assert_eq!(
+            rig.out,
+            vec![Output::Window(low, u16::MAX)],
+            "OSC says a place"
+        );
+
+        rig.out.clear();
+        rig.engine.set_faders(Faders {
+            window: [Some(0.2), Some(0.5)],
+            ..Faders::default()
+        });
+        rig.map(24, Target::Window { edge: low }).step = 0.1;
+        rig.send(
+            Source::MidiCc {
+                device: None,
+                channel: 1,
+                controller: 24,
+            },
+            Signal::Delta(1.0),
+        );
+        let place = (0.3_f32 * f32::from(u16::MAX)).round() as u16;
+        assert_eq!(
+            rig.out,
+            vec![Output::Window(low, place)],
+            "a click is a step from where the edge is"
+        );
         Ok(())
     }
 
@@ -3327,7 +3495,10 @@ mod tests {
     fn a_stick_moves_the_staged_deck_from_where_it_is() -> Result<()> {
         let mut rig = Rig::new()?;
         rig.map_axis(PadAxis::LeftX, Target::Deck).speed = 0.5;
-        rig.engine.set_deck(Some(0.25));
+        rig.engine.set_faders(Faders {
+            deck: Some(0.25),
+            ..Faders::default()
+        });
         rig.push(PadAxis::LeftX, 1.0);
         assert!(rig.out.is_empty(), "no jump: {:?}", rig.out);
         rig.second(60);
@@ -3335,6 +3506,25 @@ mod tests {
             return Err(anyhow!("no mix: {:?}", rig.out));
         };
         assert!(close_to(f32::from(*mix) / 65535.0, 0.75), "{mix}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_stick_moves_an_edge_of_the_frequency_window_from_where_it_is() -> Result<()> {
+        let mut rig = Rig::new()?;
+        let edge = WindowEdge::High;
+        rig.map_axis(PadAxis::LeftX, Target::Window { edge }).speed = 0.5;
+        rig.engine.set_faders(Faders {
+            window: [Some(0.1), Some(0.25)],
+            ..Faders::default()
+        });
+        rig.push(PadAxis::LeftX, 1.0);
+        assert!(rig.out.is_empty(), "no jump: {:?}", rig.out);
+        rig.second(60);
+        let Some(Output::Window(WindowEdge::High, place)) = rig.out.last() else {
+            return Err(anyhow!("no edge: {:?}", rig.out));
+        };
+        assert!(close_to(f32::from(*place) / 65535.0, 0.75), "{place}");
         Ok(())
     }
 }

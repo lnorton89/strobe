@@ -25,8 +25,6 @@
 //! does ([`strobe_gfx::offscreen`]): headless where an EGL device exists,
 //! else one hidden window.
 
-#[cfg(feature = "llm")]
-mod anthropic;
 mod author;
 mod check;
 mod dialect;
@@ -34,16 +32,8 @@ mod dialect;
 mod fixture;
 mod forge;
 mod gate;
-#[cfg(feature = "llm")]
-mod google;
-#[cfg(feature = "llm")]
-mod http;
-#[cfg(feature = "llm")]
-mod openai;
 mod prompt;
 mod reply;
-#[cfg(feature = "llm")]
-mod stream;
 
 use anyhow::{Result, anyhow};
 use clap::{Parser, Subcommand, ValueEnum};

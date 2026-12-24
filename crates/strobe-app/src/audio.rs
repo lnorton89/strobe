@@ -49,11 +49,13 @@ use crate::ui::model::AudioPanel;
 use std::ops::RangeInclusive;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
+use strobe_audio::bands::{BAND_COUNT, Band};
 use strobe_audio::capture::{
     Capture, CaptureConfig, CaptureError, CaptureState, CaptureStatus, ChannelPick, DeviceChoice,
     DeviceInfo, list_devices,
 };
 use strobe_audio::response::{Response, Sensitivity};
+use strobe_audio::window::Window;
 use strobe_audio::{AudioFrame, Layout, TempoReading};
 use strobe_diag::failure::{self, Failure, Subsystem};
 use strobe_scene::audio::SCALARS;
@@ -277,6 +279,11 @@ pub struct AudioInput {
     ear: crate::react::Ear,
     /// How levels and hits answer (D1230).
     response: Response,
+    /// The operator's frequency window (D1330).
+    window: Window,
+    /// Where each band's level and hits are in the scalars, bass first: what
+    /// the window reads on the synthetic track ([`Self::synthetic_window`]).
+    band_slots: [[Option<usize>; 2]; BAND_COUNT],
     /// How readily a drop or a breakdown is called, and a new song.
     drop_sensitivity: Sensitivity,
     song_sensitivity: Sensitivity,
@@ -446,6 +453,14 @@ impl AudioInput {
             meta_gain: [1.0, 1.0],
             ear: crate::react::Ear::default(),
             response: Response::default(),
+            window: Window::default(),
+            band_slots: [
+                ["syn_BassLevel", "syn_BassHits"],
+                ["syn_MidLevel", "syn_MidHits"],
+                ["syn_MidHighLevel", "syn_MidHighHits"],
+                ["syn_HighLevel", "syn_HighHits"],
+            ]
+            .map(|names| names.map(|name| SCALARS.iter().position(|n| *n == name))),
             drop_sensitivity: Sensitivity::default(),
             song_sensitivity: Sensitivity::default(),
             pushed_gain: [1.0, 1.0],
@@ -582,6 +597,7 @@ impl AudioInput {
                     self.pushed_gain = gains;
                     capture.set_channels(self.channels);
                     capture.set_response(self.response);
+                    capture.set_window(self.window);
                     // Saved settings are applied at launch while the device
                     // is still opening on its thread: a capture that did not
                     // exist then is given them here (P-25).
@@ -710,10 +726,31 @@ impl AudioInput {
                 if let Some(ambient) = &self.ambient {
                     ambient.calm(time, &mut self.frame);
                 }
+                self.frame.window = self.synthetic_window();
                 self.carry_clocks(Source::Synthetic);
                 self.carry_grid();
             }
         }
+    }
+
+    /// The frequency window on the synthetic track, which is numbers for
+    /// five bands and no sound to cut a window from: what the band its
+    /// middle lies in reads (D1330).
+    fn synthetic_window(&self) -> [f32; 2] {
+        let middle = (self.window.low() * self.window.high()).sqrt();
+        let band = Band::ALL
+            .into_iter()
+            .find(|band| middle < band.edges().1)
+            .unwrap_or(Band::High);
+        self.band_slots
+            .get(band.index())
+            .copied()
+            .unwrap_or_default()
+            .map(|slot| {
+                slot.and_then(|slot| self.frame.scalars.get(slot))
+                    .copied()
+                    .unwrap_or(0.0)
+            })
     }
 
     /// Moves the frame's grid on by the beats it carries across a change of
@@ -859,6 +896,7 @@ impl AudioInput {
         self.set_tempo_source(TempoSource::from_key(&pref.tempo_source).unwrap_or_default());
         self.set_tempo_reading(TempoReading::from_key(&pref.tempo_reading).unwrap_or_default());
         self.set_response(pref.response());
+        self.set_window(pref.window());
         self.set_drop_sensitivity(Sensitivity::from_key(&pref.drops).unwrap_or_default());
         self.set_song_sensitivity(Sensitivity::from_key(&pref.songs).unwrap_or_default());
         self.set_reactivity(pref.reactivity);
@@ -871,6 +909,19 @@ impl AudioInput {
         if let Some(capture) = &self.capture {
             capture.set_response(self.response);
         }
+    }
+
+    /// Puts the frequency window somewhere (D1330).
+    pub fn set_window(&mut self, window: Window) {
+        self.window = window;
+        if let Some(capture) = &self.capture {
+            capture.set_window(window);
+        }
+    }
+
+    /// The frequency window.
+    pub fn window(&self) -> Window {
+        self.window
     }
 
     /// Chooses how readily a drop and a breakdown are called.
@@ -1263,6 +1314,10 @@ impl AudioInput {
             live: self.source == Source::Live,
             playing: self.frame.playing,
             response: &mut self.response,
+            window: self.window,
+            window_now: self.frame.window,
+            spectrum: &self.frame.spectrum,
+            sample_rate: self.frame.sample_rate,
             drops: self.drop_sensitivity,
             songs: self.song_sensitivity,
             can_capture: self.wants_capture,
@@ -1899,10 +1954,13 @@ mod tests {
             ..Default::default()
         };
         pref.set_response(response);
+        let window = Window::new(180.0, 900.0);
+        pref.set_window(window);
         let read: crate::prefs::AudioPref = toml::from_str(&toml::to_string(&pref)?)?;
         let mut input = AudioInput::new(false);
         input.apply_pref(&read);
         assert_eq!(input.response, response, "levels and hits");
+        assert_eq!(input.window(), window, "the frequency window");
         assert_eq!(input.drop_sensitivity(), Sensitivity::High, "drops");
         assert_eq!(input.song_sensitivity(), Sensitivity::Low, "songs");
         assert_eq!((input.reactivity, input.speed), (1.5, 0.5), "gains");

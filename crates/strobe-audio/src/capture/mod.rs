@@ -57,6 +57,7 @@ use crate::analyzer::Analyzer;
 use crate::frame::{AudioFrame, Layout};
 use crate::response::Response;
 use crate::tempo::TempoReading;
+use crate::window::Window;
 use worker::Shared;
 
 /// How long [`Capture::start`] waits for the first open attempt. WASAPI can
@@ -147,6 +148,19 @@ pub struct CaptureConfig {
     pub layout: Layout,
 }
 
+/// A window's two edges in one word.
+fn window_bits(window: Window) -> u64 {
+    (u64::from(window.low().to_bits()) << 32) | u64::from(window.high().to_bits())
+}
+
+/// The inverse of [`window_bits`].
+fn window_from_bits(bits: u64) -> Window {
+    Window::new(
+        f32::from_bits((bits >> 32) as u32),
+        f32::from_bits(bits as u32),
+    )
+}
+
 /// Operator controls shared with the worker.
 pub(crate) struct Controls {
     /// The channels to read, as [`ChannelPick::to_bits`]; shared with the
@@ -156,6 +170,9 @@ pub(crate) struct Controls {
     reactivity: AtomicU32,
     /// How levels and hits answer (D1230).
     response: ArcSwap<Response>,
+    /// The frequency window's edges in Hz, two `f32`s in one word so that a
+    /// move sets both at once (D1330).
+    window: AtomicU64,
     /// Audio-speed gain, as `f32` bits.
     audio_speed: AtomicU32,
     /// Microseconds since the capture epoch of an unprocessed tap.
@@ -183,6 +200,7 @@ impl Controls {
             channels: Arc::new(AtomicU32::new(ChannelPick::All.to_bits())),
             reactivity: AtomicU32::new(1.0_f32.to_bits()),
             response: ArcSwap::from_pointee(Response::default()),
+            window: AtomicU64::new(window_bits(Window::default())),
             audio_speed: AtomicU32::new(1.0_f32.to_bits()),
             tap_micros: AtomicU64::new(NO_TAP),
             nudge_centi: AtomicI32::new(0),
@@ -199,6 +217,7 @@ impl Controls {
     pub(crate) fn apply(&self, analyzer: &mut Analyzer) {
         analyzer.set_reactivity(f32::from_bits(self.reactivity.load(Ordering::Relaxed)));
         analyzer.set_response(**self.response.load());
+        analyzer.set_window(window_from_bits(self.window.load(Ordering::Relaxed)));
         analyzer.set_audio_speed(f32::from_bits(self.audio_speed.load(Ordering::Relaxed)));
         analyzer.set_tempo_reading(TempoReading::from_bits(
             self.tempo_reading.load(Ordering::Relaxed),
@@ -377,6 +396,14 @@ impl Capture {
     /// Sets how levels and hits answer (see [`Analyzer::set_response`]).
     pub fn set_response(&self, response: Response) {
         self.shared.controls.response.store(Arc::new(response));
+    }
+
+    /// Sets the frequency window (see [`Analyzer::set_window`]).
+    pub fn set_window(&self, window: Window) {
+        self.shared
+            .controls
+            .window
+            .store(window_bits(window), Ordering::Relaxed);
     }
 
     /// Sets the gain on the time clocks (see [`Analyzer::set_audio_speed`]).

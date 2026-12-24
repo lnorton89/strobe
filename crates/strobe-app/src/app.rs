@@ -9218,7 +9218,13 @@ impl Running {
     /// what it showed and says why, rather than going blank without a word.
     fn reopen_editor(&mut self, dir: &std::path::Path, name: &str) {
         match editor::Doc::open(dir, name) {
-            Ok(doc) => self.editor_doc = Some(doc),
+            Ok(mut doc) => {
+                // The same scene's files again: the pins stay (D1328).
+                if let Some(old) = self.editor_doc.as_mut().filter(|old| old.dir == doc.dir) {
+                    doc.keep_pins(old);
+                }
+                self.editor_doc = Some(doc);
+            }
             Err(error) => self.say(
                 Tone::Warning,
                 format!("The Editor could not re-read {name}; it shows the previous text: {error}"),
@@ -10034,6 +10040,10 @@ impl Running {
                     self.audio.set_response(response);
                     self.ui_state.audio.set_response(response);
                 }
+                Action::SetAudioWindow(window) => self.set_audio_window(window),
+                Action::SetAudioWindowEdge(edge, place) => {
+                    self.set_audio_window(self.audio.window().with_edge(edge, place));
+                }
                 Action::SetDropSensitivity(level) => {
                     self.audio.set_drop_sensitivity(level);
                     self.ui_state.audio.drops = level.key().to_string();
@@ -10237,6 +10247,7 @@ impl Running {
         }
         let mut outputs = std::mem::take(&mut self.remote_out);
         outputs.clear();
+        let faders = self.faders();
         {
             let (scene, meta) = match self.stack.session.as_mut() {
                 Some(session) => (Some(&mut session.controls), Some(&mut session.meta)),
@@ -10244,8 +10255,9 @@ impl Running {
             };
             let mut banks = Banks { scene, meta };
             // A fader mapped to the staged deck picks it up from where the
-            // mix is (D1191).
-            self.remote.engine.set_deck(Some(self.deck.mix()));
+            // mix is (D1191), and one mapped to an edge of the frequency
+            // window from where the edge is.
+            self.remote.engine.set_faders(faders);
             self.remote.drain(&mut banks, now, &mut outputs);
         }
         if !outputs.is_empty() {
@@ -10274,10 +10286,7 @@ impl Running {
             now,
             session.map(|s| &s.controls),
             session.map(|s| &s.meta),
-            strobe_io::midi_feedback::DeckState {
-                mix: self.deck.mix(),
-                mode: self.ui_state.deck_mode.position(),
-            },
+            self.faders(),
         );
     }
 
@@ -10511,6 +10520,22 @@ impl Running {
                 speed: meta("audio_speed"),
             },
         });
+    }
+
+    /// Puts the frequency window somewhere and keeps it as the setting.
+    fn set_audio_window(&mut self, window: strobe_audio::Window) {
+        self.audio.set_window(window);
+        self.ui_state.audio.set_window(window);
+    }
+
+    /// Where the continuous mapping targets that are no control are, for the
+    /// mapper's pickup and the controllers' feedback.
+    fn faders(&self) -> strobe_io::Faders {
+        strobe_io::Faders {
+            deck: Some(self.deck.mix()),
+            deck_mode: Some(self.ui_state.deck_mode.position()),
+            window: self.audio.window().places().map(Some),
+        }
     }
 
     /// Runs a command from the command table by its id (a mapping, a macro
@@ -12399,6 +12424,14 @@ fn output_actions(outputs: &mut Vec<Output>) -> Vec<Action> {
                 actions.push(Action::DeckMix(f32::from(position) / f32::from(u16::MAX)));
             }
             Output::DeckMode(pick) => actions.push(Action::DeckModePick(pick)),
+            Output::Window(edge, position) => {
+                let edge = match edge {
+                    strobe_io::WindowEdge::Low => strobe_audio::window::Edge::Low,
+                    strobe_io::WindowEdge::High => strobe_audio::window::Edge::High,
+                };
+                let place = f32::from(position) / f32::from(u16::MAX);
+                actions.push(Action::SetAudioWindowEdge(edge, place));
+            }
         }
     }
     actions
@@ -12929,6 +12962,7 @@ fn command_action(command: CommandId, blackout: bool) -> Option<Action> {
         CommandId::BlackoutFadeOff => Some(Action::SetBlackoutFade(false)),
         CommandId::ToggleFullscreen => Some(Action::ToggleFullscreen),
         CommandId::TapTempo => Some(Action::TapTempo),
+        CommandId::PickWindow(pick) => Some(Action::SetAudioWindow(pick.window())),
         CommandId::NewSong => Some(Action::NewSong),
         CommandId::NextPalette => Some(Action::Palette(Act::Next)),
         CommandId::ToggleTestCard => Some(Action::ToggleTestCard),

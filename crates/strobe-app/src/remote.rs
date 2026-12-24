@@ -507,7 +507,7 @@ impl Remote {
         now: Instant,
         scene: Option<&strobe_scene::control::ControlBank>,
         meta: Option<&strobe_scene::control::ControlBank>,
-        deck: strobe_io::midi_feedback::DeckState,
+        faders: strobe_io::Faders,
     ) {
         let out = &mut self.midi_feedback;
         let Some(sender) = out.sender.as_ref() else {
@@ -522,7 +522,7 @@ impl Remote {
             &self.engine.mappings,
             &self.engine.macros,
             (scene, meta),
-            Some(deck),
+            faders,
             &mut out.out,
         );
         if !out.out.is_empty() {
@@ -1373,7 +1373,7 @@ mod tests {
                 &remote.engine.mappings,
                 &remote.engine.macros,
                 (Some(&scene), None),
-                None,
+                strobe_io::Faders::default(),
                 &mut out.out,
             );
             out.out.len()

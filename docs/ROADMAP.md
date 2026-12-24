@@ -49,6 +49,12 @@ which backend proved a claim.
   itself on its frame (time, script, audio uniforms and feedback), O draws the
   next one, and an Editor reload while paused comes back at the same instant.
   A playlist keeps Hold. By tests on headless Mesa; the T480 check is U-38.
+- **One set of LLM clients for the forge and the app (D1284 to D1286,
+  2026-12-24).** The forge's Anthropic, OpenAI and Google clients are now
+  `strobe-llm`, with streamed text to a callback, cancel, typed errors,
+  OpenRouter, Ollama and custom-server presets and model lists. The forge
+  behaves as before. Tested on Linux against loopback mock servers. Left: real
+  servers (I-07, I-17) and the app's chat panel that will use it.
 - **Palettes (D1270 to D1273, 2026-12-23).** The whole output in up to five
   colours: ten built in, the operator's own, or five taken out of a picture.
   A step of Strobe's own after Limit Colors, which is unchanged; off it costs
@@ -80,6 +86,10 @@ which backend proved a claim.
   running at once, a failed save and a newer build's keys lose nothing. Four
   tests hold every new setting to being saved and findable. By tests and real
   runs on Windows.
+- **A frequency window of one's own (D1330 to D1332, 2026-12-24).** A sixth band
+  the operator sets over the live spectrum, or with five quick picks, for controls
+  to react to. No uniform changes. Its edges are saved, and can be mapped. Left:
+  real music, and the window in place of a scene's own bands (U-35).
 - **Game controllers (D1320 to D1324, 2026-12-23).** Xbox, PlayStation and
   Switch pads are a control source beside MIDI and OSC, learned the same way. A
   stick pushes a control and leaves it where it is let go, or follows if asked;
@@ -110,6 +120,10 @@ which backend proved a claim.
   replayed value, and a crash resumes in the middle of a sweep. By tests, on
   headless GL too, and over OSC in the real window on the RX 580 desktop. Left:
   a run with a real controller and music, and a timeline editor (P-32).
+- **Pinned code in the Editor (D1328, D1329, U-39).** Several parts of a
+  scene's code can be pinned, by button or Ctrl+Shift+P, and the code has line
+  numbers. This is what the planned assistant will refer to. Verified headless
+  on Mesa only; not yet tried on Windows.
 - **Small open items (D1179 to D1181, 2026-12-22).** An anchored show that plays
   once starts again every day (P-28); an NDI sender goes black on its next frame
   and a slow one is no longer two of its own frames late (M-13); a scene's script

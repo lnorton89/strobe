@@ -1,20 +1,19 @@
 // ============================================================================
-// Module:       strobe_forge::google
-// Description:  Google's Gemini `generateContent` API as an `Author`: the key
-//               from the environment, the skill as the system instruction,
-//               the picture inline.
+// Module:       strobe_llm::google
+// Description:  Google's Gemini `generateContent` API as an `Author`: the
+//               system instruction, the picture inline.
 //
-// Dependencies: anyhow, serde_json; crate::{author, http}
+// Dependencies: serde_json; crate::{author, cancel, error, http, key,
+//               provider, stream}
 // ============================================================================
 
 //! Gemini through `POST /v1beta/models/<model>:streamGenerateContent?alt=sse`
 //! (D600, streamed in D864).
 //!
-//! - **Key**: `GEMINI_API_KEY`, else `GOOGLE_API_KEY`, read once, sent only
-//!   as the `x-goog-api-key` header (never in the URL, which an error or a
-//!   log could repeat), never logged, never written (BYOK). Unset refuses
-//!   before anything runs.
-//! - **Request**: the skill as `systemInstruction`, every turn so far
+//! - **Key**: the caller's, sent only as the `x-goog-api-key` header (never
+//!   in the URL, which an error or a log could repeat), never logged, never
+//!   written (BYOK).
+//! - **Request**: the system prompt as `systemInstruction`, every turn so far
 //!   (Gemini calls the assistant `model`), and `maxOutputTokens`. A picture
 //!   is an `inline_data` part, so nothing is uploaded.
 //! - **Reply**: each server-sent event is a `GenerateContentResponse` chunk;
@@ -27,72 +26,73 @@
 //! **Not run against the real API** (backlog I-07): the shapes follow
 //! Google's documentation and are unit-tested with canned streams only.
 
-use crate::author::{Author, Part, Usage};
+use crate::author::{Author, Part, Update, Usage};
+use crate::cancel::CancelToken;
+use crate::error::Error;
 use crate::http;
-use crate::stream::{self, Event, Flow, Progress};
-use anyhow::{Result, anyhow, ensure};
+use crate::key::ApiKey;
+use crate::provider::{self, Provider};
+use crate::stream::{self, Event, Flow, Sink};
 use serde_json::{Value, json};
 use std::sync::mpsc::Receiver;
 
-/// The endpoint, before the model.
-const BASE: &str = "https://generativelanguage.googleapis.com/v1beta/models/";
-/// The variables the key is read from, in order.
-const KEY_VARS: [&str; 2] = ["GEMINI_API_KEY", "GOOGLE_API_KEY"];
 /// Room for thinking and a whole scene.
 const MAX_TOKENS: u32 = 32_000;
 
 /// A conversation with one Gemini model.
-pub(crate) struct Google {
-    key: String,
+pub struct Google {
+    key: ApiKey,
     model: String,
+    url: String,
+    max_tokens: u32,
     system: String,
     contents: Vec<Value>,
     usage: Usage,
 }
 
 impl Google {
-    /// For `model`, with the key from `GEMINI_API_KEY` or `GOOGLE_API_KEY`.
-    pub(crate) fn from_env(model: &str) -> Result<Self> {
-        let key = KEY_VARS
-            .iter()
-            .filter_map(|var| std::env::var(var).ok())
-            .map(|key| key.trim().to_owned())
-            .find(|key| !key.is_empty());
-        let Some(key) = key else {
-            return Err(anyhow!(
-                "neither {} nor {} is set: `make` sends the picture to Google with your own key \
-                 (bring your own key); set one in the environment and run again",
-                KEY_VARS[0],
-                KEY_VARS[1]
-            ));
-        };
+    /// For `model` with `key`, at `base_url` or the Gemini API.
+    pub fn new(key: ApiKey, model: &str, base_url: Option<&str>) -> Result<Self, Error> {
+        let base = provider::base_url(Provider::Google, base_url, true)?;
         let model = model_id(model)?;
         Ok(Self {
             key,
             model: model.to_owned(),
+            url: stream_url(&base, model),
+            max_tokens: MAX_TOKENS,
             system: String::new(),
             contents: Vec::new(),
             usage: Usage::default(),
         })
     }
+
+    /// With room for `max_tokens` of answer, or the default for `None`.
+    pub fn with_max_tokens(mut self, max_tokens: Option<u32>) -> Result<Self, Error> {
+        if let Some(most) = provider::budget(max_tokens)? {
+            self.max_tokens = most;
+        }
+        Ok(self)
+    }
 }
 
 /// `model` as it goes in the URL path (a leading `models/` dropped), or an
 /// error when it could reach beyond the path.
-fn model_id(model: &str) -> Result<&str> {
+fn model_id(model: &str) -> Result<&str, Error> {
     let model = model.strip_prefix("models/").unwrap_or(model);
-    ensure!(
-        !model.is_empty()
-            && model
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')),
-        "the model name {model:?} is not a Gemini model id (letters, digits, `.`, `-`, `_`)"
-    );
+    let plain = !model.is_empty()
+        && model
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if !plain {
+        return Err(Error::Other(format!(
+            "the model name {model:?} is not a Gemini model id (letters, digits, `.`, `-`, `_`)"
+        )));
+    }
     Ok(model)
 }
 
 /// One turn's parts as Gemini parts.
-pub(crate) fn parts(turn: &[Part]) -> Vec<Value> {
+fn parts(turn: &[Part]) -> Vec<Value> {
     turn.iter()
         .map(|part| match part {
             Part::Text(text) => json!({ "text": text }),
@@ -104,62 +104,72 @@ pub(crate) fn parts(turn: &[Part]) -> Vec<Value> {
 }
 
 /// The request body.
-pub(crate) fn body(system: &str, contents: &[Value]) -> Value {
+fn body(max_tokens: u32, system: &str, contents: &[Value]) -> Value {
     json!({
         "systemInstruction": { "parts": [{ "text": system }] },
         "contents": contents,
-        "generationConfig": { "maxOutputTokens": MAX_TOKENS },
+        "generationConfig": { "maxOutputTokens": max_tokens },
     })
 }
 
 /// The streaming endpoint for `model`: server-sent events, and the key not
 /// in it.
-fn stream_url(model: &str) -> String {
-    format!("{BASE}{model}:streamGenerateContent?alt=sse")
+fn stream_url(base: &str, model: &str) -> String {
+    format!("{base}/models/{model}:streamGenerateContent?alt=sse")
 }
 
 /// Judges a whole answer, built by hand from a stream: the reply's text, or
 /// an error saying why there is no usable answer.
-pub(crate) fn read_answer(
+fn read_answer(
     text: &str,
     finish: Option<&str>,
     block_reason: Option<&str>,
-) -> Result<String> {
+    max_tokens: u32,
+) -> Result<String, Error> {
     if let Some(reason) = block_reason {
-        return Err(anyhow!("the prompt was blocked (blockReason {reason})"));
+        return Err(Error::Refused(format!(
+            "the prompt was blocked (blockReason {reason})"
+        )));
     }
     match finish {
         Some("MAX_TOKENS") => {
-            return Err(anyhow!(
-                "the answer was cut off at maxOutputTokens ({MAX_TOKENS})"
-            ));
+            return Err(Error::Truncated(format!(
+                "the answer was cut off at maxOutputTokens ({max_tokens})"
+            )));
         }
         Some(
             reason @ ("SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII"
             | "IMAGE_SAFETY"),
         ) => {
-            return Err(anyhow!("the model declined (finishReason {reason})"));
+            return Err(Error::Refused(format!(
+                "the model declined (finishReason {reason})"
+            )));
         }
         Some("STOP") | None => {}
         Some(other) => {
-            return Err(anyhow!(
+            return Err(Error::Other(format!(
                 "the model stopped for a reason this client does not accept (finishReason {other})"
-            ));
+            )));
         }
     }
     if text.trim().is_empty() {
         // Kept, the empty turn would be replayed as the model's answer.
-        return Err(anyhow!(
+        return Err(Error::Other(format!(
             "the model answered with no text (finishReason {})",
             finish.unwrap_or("unstated")
-        ));
+        )));
     }
     Ok(text.to_owned())
 }
 
 /// A non-200 answer as one sentence.
-fn http_error(status: u16, text: &str) -> anyhow::Error {
-    http::error_from_body(status, text, "/error/status", "/error/message")
+fn http_error(status: u16, text: &str) -> Error {
+    let error = http::error_from_body(status, text, "/error/status", "/error/message");
+    // A key Gemini does not know is a 400, not a 401.
+    if status == 400 && text.contains("API_KEY_INVALID") {
+        return Error::Auth(error.to_string());
+    }
+    error
 }
 
 /// An answer being assembled from the stream's `GenerateContentResponse`
@@ -170,12 +180,14 @@ struct Assembly {
     finish: Option<String>,
     block_reason: Option<String>,
     chars: usize,
+    /// Answer text the last event added.
+    fresh: String,
     usage: Usage,
 }
 
 impl Assembly {
     /// Takes one chunk (or an `error` object sent in its place).
-    fn event(&mut self, event: &Event) -> Result<Flow> {
+    fn event(&mut self, event: &Event) -> Result<Flow, Error> {
         let value = stream::json_data("Google", event)?;
         if value.get("error").is_some_and(|error| !error.is_null()) {
             return Err(stream::stream_error(
@@ -214,6 +226,7 @@ impl Assembly {
                 if let Some(piece) = part.get("text").and_then(Value::as_str) {
                     self.chars += piece.chars().count();
                     self.text.push_str(piece);
+                    self.fresh.push_str(piece);
                 }
             }
         }
@@ -224,40 +237,43 @@ impl Assembly {
     }
 
     /// The stream is over: the text, or why it is not usable.
-    fn finish(self) -> Result<String> {
+    fn finish(self, max_tokens: u32) -> Result<String, Error> {
         // The stream has no sentinel: the last chunk carries `finishReason`
         // (or the prompt was blocked), and a body that ends without either
         // was cut.
         if self.finish.is_none() && self.block_reason.is_none() {
-            return Err(anyhow!(
+            return Err(Error::Truncated(format!(
                 "the Google stream ended before a finishReason, so the answer is cut short \
                  ({} chars of text had arrived)",
                 self.chars
-            ));
+            )));
         }
         read_answer(
             &self.text,
             self.finish.as_deref(),
             self.block_reason.as_deref(),
+            max_tokens,
         )
     }
 }
 
 /// Reads a whole stream: the reply's text.
-pub(crate) fn read_stream(
+fn read_stream(
     rx: &Receiver<stream::Msg>,
     limits: stream::Limits,
-    progress: &mut Progress,
-) -> Result<String> {
+    max_tokens: u32,
+    sink: &mut Sink<'_>,
+) -> Result<String, Error> {
     let mut assembly = Assembly::default();
-    let ran = stream::run(rx, "Google", limits, |event| {
+    let cancel = sink.cancel.clone();
+    let ran = stream::run(rx, "Google", limits, &cancel, |event| {
         let flow = assembly.event(event)?;
-        progress.update(assembly.chars);
+        sink.event(&std::mem::take(&mut assembly.fresh), assembly.chars);
         Ok(flow)
     });
-    progress.usage = assembly.usage;
+    sink.usage = assembly.usage;
     ran?;
-    assembly.finish()
+    assembly.finish(max_tokens)
 }
 
 impl Author for Google {
@@ -274,21 +290,27 @@ impl Author for Google {
         self.contents.clear();
     }
 
-    fn send(&mut self, turn: Vec<Part>) -> Result<String> {
+    fn send(
+        &mut self,
+        turn: Vec<Part>,
+        cancel: &CancelToken,
+        on_update: &mut dyn FnMut(Update<'_>),
+    ) -> Result<String, Error> {
         self.contents
             .push(json!({ "role": "user", "parts": parts(&turn) }));
-        let body = body(&self.system, &self.contents);
-        let url = stream_url(&self.model);
-        let mut progress = Progress::new("Google");
-        let outcome = stream::open(
-            "Google",
-            &url,
-            &[("x-goog-api-key", self.key.as_str())],
-            &body,
+        let max_tokens = self.max_tokens;
+        let body = body(max_tokens, &self.system, &self.contents);
+        let headers = [("x-goog-api-key", self.key.expose())];
+        let request = stream::Request {
+            url: &self.url,
+            headers: &headers,
+            body: &body,
             http_error,
-        )
-        .and_then(|rx| read_stream(&rx, stream::LIMITS, &mut progress));
-        self.usage = self.usage.plus(progress.usage);
+        };
+        let mut sink = Sink::new("Google", cancel, on_update);
+        let outcome = stream::open(&request, &mut sink)
+            .and_then(|rx| read_stream(&rx, stream::LIMITS, max_tokens, &mut sink));
+        self.usage = self.usage.plus(sink.usage);
         match outcome {
             Ok(text) => {
                 self.contents
@@ -299,7 +321,7 @@ impl Author for Google {
                 // The turn got no answer: take it back, so a retry does not
                 // send two user turns in a row.
                 self.contents.pop();
-                Err(error)
+                Err(error.redacted(Some(&self.key)))
             }
         }
     }
@@ -308,6 +330,7 @@ impl Author for Google {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::{Result, ensure};
 
     #[test]
     fn the_body_carries_the_system_instruction_and_the_inline_picture() -> Result<()> {
@@ -319,7 +342,7 @@ mod tests {
             Part::Text("Make a scene.".to_owned()),
         ];
         let contents = vec![json!({ "role": "user", "parts": parts(&turn) })];
-        let body = body("the skill", &contents);
+        let body = body(MAX_TOKENS, "the skill", &contents);
         ensure!(
             body["systemInstruction"]["parts"][0]["text"] == "the skill",
             "system: {body}"
@@ -345,7 +368,7 @@ mod tests {
 
     fn read(body: &str, size: usize) -> Result<String> {
         let (_tx, rx) = stream::canned(body, size, true);
-        read_stream(&rx, stream::LIMITS, &mut Progress::new("Test"))
+        Ok(stream::quietly(|sink| read_stream(&rx, stream::LIMITS, MAX_TOKENS, sink)).0?)
     }
 
     fn normal() -> String {
@@ -456,7 +479,7 @@ mod tests {
             total: std::time::Duration::from_secs(30),
             ..stream::LIMITS
         };
-        let got = read_stream(&rx, limits, &mut Progress::new("Test"));
+        let got = stream::quietly(|sink| read_stream(&rx, limits, MAX_TOKENS, sink)).0;
         ensure!(
             got.as_ref()
                 .err()
@@ -483,7 +506,10 @@ mod tests {
 
     #[test]
     fn the_stream_url_asks_for_sse_and_keeps_the_key_out_of_it() -> Result<()> {
-        let url = stream_url("gemini-2.5-pro");
+        let url = stream_url(
+            "https://generativelanguage.googleapis.com/v1beta",
+            "gemini-2.5-pro",
+        );
         ensure!(
             url == "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
             "{url}"
@@ -520,16 +546,17 @@ mod tests {
     fn usage_is_read_with_thinking_counted_as_output() -> Result<()> {
         let body = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"x\"}]},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":800,\"candidatesTokenCount\":30,\"thoughtsTokenCount\":200,\"totalTokenCount\":1030}}\r\n\r\n";
         let (_tx, rx) = stream::canned(body, 50, true);
-        let mut progress = Progress::new("Test");
-        read_stream(&rx, stream::LIMITS, &mut progress)?;
+        let (read, usage) =
+            stream::quietly(|sink| read_stream(&rx, stream::LIMITS, MAX_TOKENS, sink));
+        read?;
         ensure!(
-            progress.usage
+            usage
                 == Usage {
                     input: 800,
                     output: 230
                 },
             "{:?}",
-            progress.usage
+            usage
         );
         Ok(())
     }

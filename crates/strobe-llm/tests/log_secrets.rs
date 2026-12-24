@@ -3,7 +3,8 @@
 // Description:  With `STROBE_LOG` at its loudest, a request's key (a header,
 //               or a `?key=` in the address) never reaches the session log.
 //
-// Dependencies: anyhow, ureq; strobe-diag (the logger and its filter)
+// Dependencies: anyhow, ureq; strobe-llm, strobe-diag (the logger and its
+//               filter)
 // ============================================================================
 
 //! The HTTP client's trace lines and the log (D1197).
@@ -19,7 +20,7 @@
 //! installs the real one, with the loudest filter a person can ask for, sends
 //! a request to a loopback server and reads the file back.
 
-#![cfg(feature = "llm")]
+#![cfg(feature = "net")]
 
 use anyhow::{Context as _, Result, ensure};
 use std::io::{Read, Write};
@@ -27,11 +28,26 @@ use std::net::{Shutdown, TcpListener};
 use std::time::Duration;
 use strobe_diag::filter::Filter;
 use strobe_diag::logger::{self, LoggerConfig};
+use strobe_llm::{ApiKey, CancelToken, Config, Part, Provider};
 
 /// A header value no real key has.
 const HEADER_KEY: &str = "sk-not-a-real-key-HEADERSECRET0123456789";
 /// A query value no real key has.
 const URL_KEY: &str = "URLSECRET9876543210notarealkey";
+
+/// The length of a request whose bytes so far are `seen`: the head plus its
+/// `content-length` body, once the head has fully arrived.
+fn request_len(seen: &[u8]) -> Option<usize> {
+    let head_end = seen.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+    let head = String::from_utf8_lossy(&seen[..head_end]);
+    let body = head
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    Some(head_end + body)
+}
 
 /// A loopback server that reads one request and answers 200 with `ok`.
 fn serve_once() -> Result<String> {
@@ -43,8 +59,7 @@ fn serve_once() -> Result<String> {
         };
         let mut seen = Vec::new();
         let mut buf = [0u8; 4096];
-        // The request has no body: the head is all of it.
-        while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+        while request_len(&seen).is_none_or(|len| seen.len() < len) {
             match socket.read(&mut buf) {
                 Ok(0) | Err(_) => return,
                 Ok(n) => seen.extend_from_slice(&buf[..n]),
@@ -80,7 +95,7 @@ fn wire_text(log: &str) -> String {
 #[test]
 fn the_loudest_log_filter_writes_no_key_from_a_header_or_an_address() -> Result<()> {
     let dir = std::env::temp_dir()
-        .join("strobe-forge-tests")
+        .join("strobe-llm-tests")
         .join(format!("log-secrets-{}", std::process::id()));
     // Absent the first time; create_dir_all below reports a real problem.
     let _ = std::fs::remove_dir_all(&dir);
@@ -120,6 +135,24 @@ fn the_loudest_log_filter_writes_no_key_from_a_header_or_an_address() -> Result<
     ensure!(body == "ok", "the request was answered: {body:?}");
     drop(response);
     drop(agent);
+
+    // Each client's whole turn, against a server that answers with nothing
+    // usable: whatever it logs on the way is in the same file.
+    for provider in Provider::ALL {
+        let address = serve_once()?;
+        let base = address.split('?').next().unwrap_or_default();
+        let mut author = strobe_llm::connect(Config {
+            provider,
+            key: ApiKey::new(HEADER_KEY),
+            model: "a-model".to_owned(),
+            base_url: Some(base.to_owned()),
+            max_tokens: None,
+        })?;
+        author.start("system");
+        let turn = vec![Part::Text("hello".to_owned())];
+        let got = author.send(turn, &CancelToken::new(), &mut |_| {});
+        ensure!(got.is_err(), "{provider:?}: `ok` is no answer: {got:?}");
+    }
 
     ensure!(
         logger::flush(Duration::from_secs(10)),

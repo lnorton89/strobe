@@ -67,6 +67,21 @@ GPUs.
 
 ## Results
 
+### 2026-12-24: the analyser with a frequency window to measure, before and after D1330, RX 580 desktop
+
+`cargo run --release -p strobe-audio --example analyze-cost`, the two builds in turn, three runs
+each, 3600 calls a run.
+
+| | Before (818bbafe) | After |
+|---|---|---|
+| mean of a call | 92.8, 92.0 and 94.4 us | 90.3, 95.7 and 90.7 us |
+| 99th percentile | 251.3, 251.1 and 252.2 us | 250.3, 254.2 and 250.6 us |
+| share of one core at 60 calls a second | 0.55 to 0.57 % | 0.54 to 0.57 % |
+
+A sixth channel over the same spectrum costs less than the runs differ by. `strobe-bench` at
+1280x720 draws every scene byte for byte the same; the scenes' mean times add up to 23.8 and
+23.6 ms before, 23.9 and 23.9 ms after.
+
 ### 2026-12-23: a scene's own full-size frame under the render scale, before and after D1240, RX 580
 
 RX 580, `release-fast`, native GL, 59 Hz, synthetic audio, the output shown at 960x540, no
@@ -849,6 +864,22 @@ before and after alike.
   2,053 ms and 58 late frames; after, it finished in 32.4 s with a worst
   gap of 587 ms and 74 late frames. The 587 ms is a scene's finish and
   first draw, which still run on the frame (D555's cold gap).
+
+### 2026-12-24: the Editor with pins and line numbers (D1328, D1329), cloud container
+
+The same count as below, for a fifth state: the Editor beside the side panel,
+two ranges pinned. Before is master at a3daf12, which has no pins.
+
+| State | Before | After | Ceiling |
+|---|---:|---:|---:|
+| Editor | 1128 | 1150 | 1170 |
+
+The first version made 1225: the Pin selection button and each chip's two
+Material widgets cost about 20 to 30 a frame. They are painted instead, one
+string for each label. The gutter is one shared galley, laid out again only
+when the line count, font or colour changes or egui drops its layouts, and
+pins that did not move cost a text comparison. The other four states are
+unchanged by this.
 
 ### 2026-12-10: control-window allocations per frame (D800), cloud container
 
@@ -2389,5 +2420,7 @@ branch: all 30 PNGs byte-identical; mean frame times differ by up to 22 % in
 both directions, which is this machine's noise. The bench does not run the
 app's frame loop. The pause button under the preview is one more icon button with a tooltip:
 a steady Perform frame makes 15 more allocations (974..983 on master at
-aa62ddf, 989..998 with it), so its ceiling (D800) went from 990 to 1005.
+aa62ddf, 989..998 with it), so its ceiling (D800) went from 990 to 1005. The
+Editor state, added since, pays the same (1159..1168 without the button,
+1174..1183 with it): 1170 to 1190.
 Not measured: any real GPU.

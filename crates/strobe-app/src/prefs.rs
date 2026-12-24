@@ -45,6 +45,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use strobe_audio::Window;
 use strobe_audio::response::{Response, RoomNoise};
 
 /// The file's name in the data directory.
@@ -457,6 +458,8 @@ pub struct AudioPref {
     pub hit_fade: f32,
     /// How much quieter a quiet part reads, 0 to 1.
     pub contrast: f32,
+    /// The frequency window's low and high edge in Hz (D1330).
+    pub window: [f32; 2],
     /// [`strobe_audio::response::Sensitivity::key`] of drops and breakdowns;
     /// empty is normal.
     pub drops: String,
@@ -470,7 +473,9 @@ impl Default for AudioPref {
     /// The analyser's own numbers ([`Response::default`]).
     fn default() -> Self {
         let response = Response::default();
+        let window = Window::default();
         Self {
+            window: [window.low(), window.high()],
             tempo_source: String::new(),
             tempo_reading: String::new(),
             device: String::new(),
@@ -501,6 +506,17 @@ impl AudioPref {
             contrast: self.contrast,
         }
         .clamped()
+    }
+
+    /// The saved frequency window, in its range.
+    pub fn window(&self) -> Window {
+        let [low, high] = self.window;
+        Window::new(low, high)
+    }
+
+    /// Saves `window`.
+    pub fn set_window(&mut self, window: Window) {
+        self.window = [window.low(), window.high()];
     }
 
     /// Saves `response`.
@@ -1987,7 +2003,7 @@ width = 0.0
     fn a_bad_audio_value_costs_itself_and_a_wild_one_is_brought_into_range() -> Result<()> {
         let text = "[audio]\nreactivity = \"loud\"\nspeed = 0.5\nroom_noise = \"heard\"\n\
                     bands = [1.0, \"x\", 1.0, 1.0]\nrise = 0.2\nfall = false\nhit_fade = nan\n\
-                    contrast = 900.0\ndrops = 3\nsongs = \"low\"\n";
+                    contrast = 900.0\nwindow = [9e9, nan]\ndrops = 3\nsongs = \"low\"\n";
         let (prefs, dropped) = Prefs::parse(text).map_err(anyhow::Error::msg)?;
         assert_eq!(
             dropped,
@@ -2010,11 +2026,18 @@ width = 0.0
                     rise: 0.2,
                     hit_fade: f32::NAN,
                     contrast: 900.0,
+                    window: [9e9, f32::NAN],
                     songs: "low".to_string(),
                     ..AudioPref::default()
                 }
             ),
             "the rest is kept and the bad ones are the defaults"
+        );
+        let window = prefs.audio.window();
+        assert_eq!(
+            (window.low(), window.high()),
+            (Window::default().high(), Window::HIGHEST),
+            "a wild window is brought into range, the right way up"
         );
         let response = prefs.audio.response();
         assert_eq!(response, response.clamped(), "in range: {response:?}");

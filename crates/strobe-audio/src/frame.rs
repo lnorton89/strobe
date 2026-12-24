@@ -109,6 +109,9 @@ pub struct AudioFrame {
     /// breakdown back up; song-structure events compare these raw values
     /// with their own averages instead (`events`, D226). Not a uniform.
     pub energy: [f32; 2],
+    /// The frequency window's level and its hits, each 0..1 and made as
+    /// `syn_BassLevel` and `syn_BassHits` are (D1330). Not a uniform.
+    pub window: [f32; 2],
     /// The beat grid's position in beats since it started: continuous, it
     /// follows the tempo and is nudged toward the detected beats, and its
     /// integer part steps once per beat (D1128). The playlist clock counts
@@ -145,6 +148,7 @@ impl Clone for AudioFrame {
             level_trail: self.level_trail.clone(),
             shadertoy: self.shadertoy.clone(),
             energy: self.energy,
+            window: self.window,
             grid_beats: self.grid_beats,
             downbeat: self.downbeat,
             playing: self.playing,
@@ -162,6 +166,7 @@ impl Clone for AudioFrame {
         self.level_trail.clone_from(&source.level_trail);
         self.shadertoy.clone_from(&source.shadertoy);
         self.energy = source.energy;
+        self.window = source.window;
         self.grid_beats = source.grid_beats;
         self.downbeat = source.downbeat;
         self.playing = source.playing;
@@ -197,6 +202,7 @@ impl AudioFrame {
             ]
             .concat(),
             energy: [0.0; 2],
+            window: [0.0; 2],
             grid_beats: 0.0,
             downbeat: [0.0; 2],
             playing: false,
@@ -219,6 +225,7 @@ impl AudioFrame {
             *byte = if index < width { 0 } else { 128 };
         }
         self.energy = [0.0; 2];
+        self.window = [0.0; 2];
         self.grid_beats = 0.0;
         self.downbeat = [0.0; 2];
         self.playing = false;
@@ -305,6 +312,7 @@ mod tests {
         source.level_trail.fill([0.75; 4]);
         source.shadertoy.fill(7);
         source.energy = [0.1, 0.2];
+        source.window = [0.3, 0.4];
         source.downbeat = [2.0, 0.5];
         let mut destination = AudioFrame::silent(Layout::default());
         let before = (

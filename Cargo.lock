@@ -4440,8 +4440,8 @@ dependencies = [
  "strobe-autocontrol",
  "strobe-diag",
  "strobe-gfx",
+ "strobe-llm",
  "strobe-scene",
- "ureq 3.6.0",
 ]
 
 [[package]]
@@ -4478,6 +4478,17 @@ dependencies = [
  "strobe-net",
  "strobe-scene",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "strobe-llm"
+version = "0.7.1"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "strobe-diag",
+ "thiserror 2.0.21",
+ "ureq 3.6.0",
 ]
 
 [[package]]

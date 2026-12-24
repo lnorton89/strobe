@@ -94,6 +94,7 @@ No mapping is needed. Values are normalised 0 to 1.
 | `/strobe/cue/<n>` | none, `1` | jumps to cue `n`, from 1 |
 | `/strobe/fav/<n>` | none, `1` | recalls fav slot `n`, 1 to 8 |
 | `/strobe/preset/<name>` | none, `1` | recalls a preset of the playing scene (`_` reads as a space) |
+| `/strobe/window/low`, `/strobe/window/high` | float | an edge of the frequency window, 0 to 1 by octaves over 20 Hz to 16 kHz (D1331) |
 | `/strobe/macro/<id or name>` | float | drives a Performance Macro |
 | `/strobe/deck/mix` | float | the staged deck's fader, 0 live to 1 staged |
 | `/strobe/deck/mode` | float | the staged deck's blend mode: 0, 0.25, 0.5, 0.75 and 1 are Mix, Screen, Add, Multiply and Mask (D1327) |

@@ -252,7 +252,11 @@ until you change it, it follows Windows' *Show animations in Windows*.
   keeps what it has; *Save and reload* writes them and loads the scene
   again. *Revert* and *Restore backup* are in the **...** menu. If
   `scene.json` would not load, *Save and reload* writes nothing and shows
-  the error with a button to its line and column.
+  the error with a button to its line and column. Lines are numbered. Select
+  some code and press *Pin selection* (Ctrl+Shift+P) to keep it marked: pin as
+  many parts as you like, click a pin's chip to go to it, and its cross to
+  remove it. Pins follow their code as you edit, and last while the scene is
+  open.
 
 ### Making a control react
 
@@ -260,8 +264,8 @@ Right-click any control, on its row or on its card along the bottom, and
 choose **React to the music**. It starts moving
 with the bass at once, and its settings open under the row:
 
-- **React to**: a *Band* of the sound (all of it, bass, mid, mid-high, high),
-  by each hit or by loudness; an *Event* (beat, downbeat, drop, breakdown, new
+- **React to**: a *Band* of the sound (all of it, bass, mid, mid-high, high,
+  or a window of your own, below), by each hit or by loudness; an *Event* (beat, downbeat, drop, breakdown, new
   song), with *Try it* to see a drop without waiting for one; or an *LFO*, a
   steady movement in time with the music (one turn in 1 beat to 16 bars) or
   *Free*, at a speed you set.
@@ -282,6 +286,13 @@ Sliders, knobs, pads and colours move; a colour goes lighter, or darker below
 zero. A speed control runs faster or slower. A switch flips, a list steps
 through its options and a button is pressed. Three output controls stay in your hands:
 Master, Reactivity and Audio speed.
+
+**A band of your own.** *Settings > Audio > Frequency window* shows the sound now.
+Drag an edge, or the lit part whole, or press *Sub*, *Kick*, *Snare*, *Vocal* or
+*Hats*; then set a control's Band to *Window*. There is one window for the whole
+app, kept across restarts, and it changes nothing else a scene hears. A preset
+remembers that a control follows the window, not where the window was. Its two
+edges can be mapped to faders, and the five picks to keys, buttons and pads.
 
 A preset saves what reacts as well as the values, so a playlist cue with a
 preset brings its reactions. A cue without one starts still.

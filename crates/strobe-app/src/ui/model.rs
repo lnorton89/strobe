@@ -274,6 +274,11 @@ pub enum Action {
     SetTempoReading(strobe_audio::TempoReading),
     /// Answer levels and hits like this (D1230).
     SetAudioResponse(strobe_audio::response::Response),
+    /// Put the frequency window here (D1330).
+    SetAudioWindow(strobe_audio::Window),
+    /// Put one edge of it at this share of the way from its lowest to its
+    /// highest frequency: a mapped fader or OSC (D1331).
+    SetAudioWindowEdge(strobe_audio::window::Edge, f32),
     /// Call drops and breakdowns this readily.
     SetDropSensitivity(strobe_audio::response::Sensitivity),
     /// Call new songs this readily.
@@ -461,6 +466,15 @@ pub struct AudioPanel<'a> {
     pub playing: bool,
     /// How levels and hits answer (D1230).
     pub response: &'a mut strobe_audio::response::Response,
+    /// The frequency window, as set (D1330).
+    pub window: strobe_audio::Window,
+    /// Its level and its hits in the latest frame.
+    pub window_now: [f32; 2],
+    /// `syn_Spectrum` of the latest frame.
+    pub spectrum: &'a [[f32; 4]],
+    /// The rate the latest frame's spectrum was taken at, 0 when no
+    /// analyser made it.
+    pub sample_rate: f32,
     /// How readily a drop or a breakdown is called.
     pub drops: strobe_audio::response::Sensitivity,
     /// How readily a new song is called.
@@ -838,6 +852,10 @@ pub enum AddKind {
     Deck,
     /// The staged deck's blend mode (D1327).
     DeckMode,
+    /// The frequency window's low edge (D1331).
+    WindowLow,
+    /// Its high edge.
+    WindowHigh,
 }
 
 /// The MAP pane's "add" form.
@@ -1103,6 +1121,23 @@ pub struct EditorPanel<'a> {
     pub read_only: bool,
 }
 
+impl EditorPanel<'_> {
+    /// Every pin's text and place, oldest first, for whatever sends them
+    /// to a model (D1328). Places the pins first, so an edit made this
+    /// frame is taken in.
+    pub fn excerpts(&mut self) -> Vec<crate::editor::pins::Excerpt> {
+        let Some(doc) = self.doc.as_deref_mut() else {
+            return Vec::new();
+        };
+        doc.sync_pins();
+        doc.pins
+            .list()
+            .iter()
+            .filter_map(|pin| doc.excerpt(pin.id))
+            .collect()
+    }
+}
+
 /// The Inspector's "Generate controls" strip.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GeneratePanel<'a> {
@@ -1259,6 +1294,8 @@ mod kept_tests {
             | Action::SetReactivity(_)
             | Action::SetAudioSpeed(_)
             | Action::SetAudioResponse(_)
+            | Action::SetAudioWindow(_)
+            | Action::SetAudioWindowEdge(..)
             | Action::SetDropSensitivity(_)
             | Action::SetSongSensitivity(_)
             | Action::SetAudioChannels(_)

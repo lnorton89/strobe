@@ -26,6 +26,7 @@ live capture from an audio device.
 | `Analyzer` | The pure analyser. `push(samples)`, then `analyze(dt)` returns the latest `&AudioFrame`. Also `set_reactivity`, `set_audio_speed`, `tap`, `nudge_bpm`, `clear_manual_tempo`. `FFT_LEN` is 2048 and `HOP` is 512. |
 | `AudioFrame`, `Layout` | One snapshot: `scalars` (in `SCALARS` order, `scalar(name)` looks one up), `spectrum`, `level_trail` and `shadertoy` buffers. `Layout` sizes the textures (default 1024 / 256 / 512 texels for the spectrum, level trail and Shadertoy row). |
 | `Band`, `BandLayout`, `BAND_COUNT` | The four bands: Bass, Mid, MidHigh, High. |
+| `window::Window`, `Pick`, `Edge` | The operator's frequency window (D1330): measured like a band after `Analyzer::set_window` or `Capture::set_window`, and read from `AudioFrame::window` as `[level, hits]`. Not a uniform. |
 | `BPM_MIN`, `BPM_MAX`, `BPM_DEFAULT` | 50, 220 and 120. |
 | `AudioFrame::downbeat`, `downbeat::Downbeat` | `[offset, confidence]`: a bar starts when `syn_BeatTime` reaches `4n + offset`. Confidence 0 means no estimate (D233). Not a uniform. |
 | `events::EventDetector`, `song::SongDetector` | Breakdown and drop events from the frame's raw bass and total energies (D226), and a song change from a gap or a held new tempo (D237). Pure, stepped by the app once a frame. |

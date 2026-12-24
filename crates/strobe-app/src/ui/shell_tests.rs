@@ -81,6 +81,8 @@ const ZOOMED_SIZES: [(f32, f32); 6] = [
 /// One state of the app to draw.
 #[derive(Clone, Copy, Debug)]
 struct Scenario {
+    /// The scene is paused (D1342).
+    paused: bool,
     /// A screen reader sets the value bar of this name to this value once
     /// the tree has been built (U-10, D999).
     screen_reader_sets: Option<(&'static str, f64)>,
@@ -89,8 +91,6 @@ struct Scenario {
     playing: bool,
     failed: bool,
     blackout: bool,
-    /// The scene is paused (D1342).
-    paused: bool,
     output_visible: bool,
     /// Shown, and minimised (D1176).
     output_minimised: bool,
@@ -166,6 +166,8 @@ struct Scenario {
     editor_invalid: bool,
     /// The Editor pane is open with nothing in it, while a scene plays.
     editor_empty: bool,
+    /// The Editor's scene has code pinned in two of its files (D1328).
+    pinned: bool,
     /// Tag fields are open: the Inspector's for the playing scene, the
     /// browser's for its selected scene (the third) and the Import pane's
     /// for the scene just imported (D264).
@@ -210,6 +212,8 @@ struct Scenario {
     /// The Settings page, where the scenario's other state does not decide
     /// it.
     settings_page: Option<crate::ui::settings::SettingsPage>,
+    /// The frequency window.
+    window: strobe_audio::Window,
     /// The MAP pane has the first macro's options, the first mapping's
     /// options and the add form open (D467).
     map_open: bool,
@@ -247,13 +251,13 @@ struct Scenario {
 }
 
 const BASE: Scenario = Scenario {
+    paused: false,
     screen_reader_sets: None,
     name: "playing",
     scenes: 6,
     playing: true,
     failed: false,
     blackout: false,
-    paused: false,
     output_visible: true,
     output_minimised: false,
     audio_live: true,
@@ -289,6 +293,7 @@ const BASE: Scenario = Scenario {
     trust_form: false,
     editor_invalid: false,
     editor_empty: false,
+    pinned: false,
     tagging: false,
     generate: false,
     browser_selected: false,
@@ -305,6 +310,7 @@ const BASE: Scenario = Scenario {
     recovered: false,
     recent: false,
     settings_page: None,
+    window: strobe_audio::window::Pick::Kick.window(),
     map_open: false,
     gamepads: false,
     credits_open: false,
@@ -577,6 +583,18 @@ fn scenarios() -> Vec<Scenario> {
         Scenario {
             name: "editor refused a reload, scene.json does not parse",
             editor_invalid: true,
+            panes: &[Pane::Editor],
+            ..BASE
+        },
+        Scenario {
+            name: "editor with code pinned in two files",
+            pinned: true,
+            panes: &[Pane::Editor, Pane::Inspector],
+            ..BASE
+        },
+        Scenario {
+            name: "editor alone, code pinned",
+            pinned: true,
             panes: &[Pane::Editor],
             ..BASE
         },
@@ -1055,6 +1073,27 @@ fn sample_doc() -> crate::editor::Doc {
         tab.text.push_str("// edited\n");
     }
     doc
+}
+
+/// Pins two ranges of [`sample_doc`]: the lines that make the colour, and
+/// the title in scene.json.
+fn pin_sample(doc: &mut crate::editor::Doc) -> Result<()> {
+    for (file, part) in [
+        (
+            "main.glsl",
+            "    float t = TIME * 0.5;\n    vec3 c = vec3(0.2, 0.5, 0.9) * (0.5 + 0.5 * sin(_uv.x * 6.0 + t));\n",
+        ),
+        ("scene.json", "\"Aurora\""),
+    ] {
+        let at = doc
+            .tab_index(file)
+            .and_then(|index| doc.tabs.get(index))
+            .and_then(|tab| tab.text.find(part))
+            .ok_or_else(|| anyhow::anyhow!("the sample {file} holds what is pinned"))?;
+        doc.pin(file, at..at + part.len())
+            .ok_or_else(|| anyhow::anyhow!("{file} takes the pin"))?;
+    }
+    Ok(())
 }
 
 /// A worker's result for the review card.
@@ -1624,6 +1663,15 @@ fn draw_core(
     let mut reactivity = 1.0_f32;
     let mut speed = 1.0_f32;
     let mut response = strobe_audio::response::Response::default();
+    // A made-up sound: a loud bass, a voice, and a little air.
+    let spectrum: Vec<[f32; 4]> = (0..1024)
+        .map(|n| {
+            let at = n as f32 / 1024.0;
+            let hump = |centre: f32, wide: f32| (-((at - centre) / wide).powi(2)).exp();
+            let height = 0.85 * hump(0.12, 0.06) + 0.55 * hump(0.5, 0.14) + 0.35 * hump(0.9, 0.1);
+            [0.0, height * (0.85 + 0.15 * (at * 190.0).sin()), 0.0, 0.5]
+        })
+        .collect();
     let mut delay = 0.0_f32;
     let mut import_text = String::new();
     let choice = DeviceChoice::DefaultInput;
@@ -1792,6 +1840,11 @@ fn draw_core(
         .then(|| sample_generated(scenario.unmeasured));
     let mut editor_doc =
         (scenario.panes.contains(&Pane::Editor) && !scenario.editor_empty).then(sample_doc);
+    if scenario.pinned
+        && let Some(doc) = editor_doc.as_mut()
+    {
+        pin_sample(doc)?;
+    }
     let playing_dir = std::path::PathBuf::from("scenes/01-aurora.synScene");
     if scenario.editor_invalid
         && let Some(doc) = editor_doc.as_mut()
@@ -1991,6 +2044,7 @@ fn draw_core(
                 })
             },
             transport: TransportPanel {
+                paused: scenario.paused,
                 now: scenario.playing.then_some("01-scene-0"),
                 next: (scenario.scenes > 1).then_some("02-scene-1"),
                 next_note: (scenario.scenes > 1 && scenario.playlist).then_some("Dim the house"),
@@ -2006,7 +2060,6 @@ fn draw_core(
                     waiting: None,
                 }),
                 scene_time: 41.0,
-                paused: scenario.paused,
                 blackout: scenario.blackout,
                 can_step: scenario.scenes > 1,
                 back: scenario.back.then_some("04-scene-3"),
@@ -2031,6 +2084,10 @@ fn draw_core(
                 live: scenario.audio_live,
                 playing: scenario.audio_live,
                 response: &mut response,
+                window: scenario.window,
+                window_now: [0.7, 0.4],
+                spectrum: &spectrum,
+                sample_rate: 48_000.0,
                 drops: strobe_audio::response::Sensitivity::Normal,
                 songs: strobe_audio::response::Sensitivity::Normal,
                 can_capture: scenario.audio_capture,
@@ -2202,7 +2259,7 @@ fn draw_core(
 /// breaks is re-measured with
 /// `cargo test -p strobe-app --lib steady_frames -- --nocapture` and the
 /// new numbers recorded in BENCHMARKS.md, not raised blindly.
-const STEADY_STATES: [(&str, Scenario, u64); 4] = [
+const STEADY_STATES: [(&str, Scenario, u64); 5] = [
     (
         "Perform",
         Scenario {
@@ -2242,6 +2299,17 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             ..BASE
         },
         1220,
+    ),
+    (
+        "Editor",
+        Scenario {
+            name: "editor, steady",
+            panes: &[Pane::Inspector, Pane::Editor],
+            pinned: true,
+            mapped: true,
+            ..BASE
+        },
+        1190,
     ),
 ];
 
@@ -4764,6 +4832,12 @@ fn keyboard_scenarios() -> Vec<Scenario> {
         },
         Scenario {
             name: "editor",
+            panes: &[Pane::Inspector, Pane::Editor],
+            ..BASE
+        },
+        Scenario {
+            name: "editor with pins",
+            pinned: true,
             panes: &[Pane::Inspector, Pane::Editor],
             ..BASE
         },
@@ -8283,6 +8357,147 @@ fn stopping_every_reaction_can_be_undone() -> Result<()> {
     Ok(())
 }
 
+/// Settings' Audio page with the frequency window on it.
+fn window_page() -> Drive {
+    let scenario = Scenario {
+        name: "frequency window",
+        settings_page: Some(crate::ui::settings::SettingsPage::Audio),
+        audio_capture: true,
+        panes: &[Pane::Settings],
+        ..BASE
+    };
+    Drive {
+        scenario,
+        // Tall enough that the group is on the screen unscrolled.
+        size: (1440.0, 1600.0),
+        frames: vec![Vec::new(); 6],
+    }
+}
+
+/// Where a frequency is on the drawn spectrum, half way up it: worked out
+/// from the words its grid carries.
+fn on_the_spectrum(page: &Drive, hz: f32) -> Result<egui::Pos2> {
+    use strobe_audio::Window;
+    let drawn = page.drawn()?;
+    let mark = |words: &str| {
+        texts(&drawn)
+            .into_iter()
+            .find(|(_, line, _)| line == words)
+            .map(|(_, _, rect)| rect.right_top())
+            .ok_or_else(|| anyhow::anyhow!("the grid says {words:?}"))
+    };
+    let (left, right) = (mark("100")?, mark("10k")?);
+    let (from, to) = (Window::place(100.0), Window::place(10_000.0));
+    let wide = (right.x - left.x) / (to - from);
+    let x = left.x + 3.0 + (Window::place(hz) - from) * wide;
+    Ok(egui::pos2(x, left.y + 50.0))
+}
+
+/// The last place the frequency window was asked to be.
+fn window_asked(drawn: &Drawn) -> Option<strobe_audio::Window> {
+    drawn.all_actions.iter().rev().find_map(|action| {
+        if let Action::SetAudioWindow(window) = action {
+            Some(*window)
+        } else {
+            None
+        }
+    })
+}
+
+#[test]
+fn the_frequency_windows_quick_picks_put_it_there() -> Result<()> {
+    for pick in strobe_audio::window::Pick::ALL {
+        let mut page = window_page();
+        page.click(pick.label())?;
+        assert_eq!(
+            window_asked(&page.drawn()?),
+            Some(pick.window()),
+            "{} is one click",
+            pick.label()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_frequency_window_is_dragged_over_the_spectrum() -> Result<()> {
+    // The default, 40 to 120 Hz. Each drag: from, to, and the edges wanted.
+    let drags = [
+        ("the high edge", 120.0, 400.0, (40.0, 400.0)),
+        ("the low edge", 40.0, 80.0, (80.0, 120.0)),
+        ("the whole of it", 70.0, 140.0, (80.0, 240.0)),
+        ("a press beyond it", 1_000.0, 2_000.0, (40.0, 2_000.0)),
+    ];
+    for (what, from, to, (low, high)) in drags {
+        let mut page = window_page();
+        let start = on_the_spectrum(&page, from)?;
+        let end = on_the_spectrum(&page, to)?;
+        page.then(vec![
+            vec![egui::Event::PointerMoved(start)],
+            vec![button(start, true)],
+            vec![egui::Event::PointerMoved(start.lerp(end, 0.5))],
+            vec![egui::Event::PointerMoved(end)],
+            vec![button(end, false)],
+        ]);
+        let Some(window) = window_asked(&page.drawn()?) else {
+            return Err(anyhow::anyhow!("{what}: nothing moved"));
+        };
+        let near = |got: f32, wanted: f32| (got / wanted - 1.0).abs() < 0.04;
+        assert!(
+            near(window.low(), low) && near(window.high(), high),
+            "{what}: {} to {} Hz, wanted {low} to {high}",
+            window.low(),
+            window.high()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_click_beside_the_frequency_window_brings_the_near_edge() -> Result<()> {
+    let mut page = window_page();
+    let at = on_the_spectrum(&page, 1_000.0)?;
+    page.then(click_at(at));
+    let asked = window_asked(&page.drawn()?).map(|w| (w.low(), (w.high() / 50.0).round()));
+    assert_eq!(asked, Some((40.0, 20.0)), "the high edge came to 1 kHz");
+    let mut page = window_page();
+    let at = on_the_spectrum(&page, 70.0)?;
+    page.then(click_at(at));
+    assert_eq!(
+        window_asked(&page.drawn()?),
+        None,
+        "a click inside is no move"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_picture_of_the_frequency_window_when_asked() -> Result<()> {
+    let Some(dir) = std::env::var_os("STROBE_UI_SHOTS") else {
+        return Ok(());
+    };
+    let dir = PathBuf::from(dir);
+    let page = window_page();
+    shoot(
+        &mut page.drawn()?,
+        page.size,
+        &dir.join("frequency-window.png"),
+    )?;
+    let mut window = Drive::new();
+    window.right_click("Speed")?;
+    window.click("React to the music")?;
+    window.click("Bass")?;
+    shoot(
+        &mut window.drawn()?,
+        Drive::SIZE,
+        &dir.join("react-bands.png"),
+    )?;
+    window.click("Window")?;
+    let drawn = &mut window.drawn()?;
+    shoot(drawn, Drive::SIZE, &dir.join("react-window.png"))?;
+    Ok(())
+}
+
 /// Pictures of a reacting row of each kind with an editor open, in the
 /// folder `STROBE_UI_SHOTS` names; without the variable it does nothing.
 #[test]
@@ -8314,6 +8529,120 @@ fn the_reaction_pictures_when_asked() -> Result<()> {
         &mut window.drawn()?,
         Drive::SIZE,
         &dir.join("react-menu-card.png"),
+    )?;
+    Ok(())
+}
+
+/// The Editor alone, with the keyboard not yet anywhere.
+fn editor_window(pinned: bool) -> Drive {
+    let mut window = Drive::new();
+    window.scenario = Scenario {
+        name: "editor selection",
+        pinned,
+        panes: &[Pane::Editor],
+        ..BASE
+    };
+    window
+}
+
+/// Puts the cursor at the start of the shader and selects its first line.
+fn select_first_line(window: &mut Drive) -> Result<()> {
+    let start = texts(&window.drawn()?)
+        .into_iter()
+        .find(|(_, text, _)| text.starts_with("// Aurora"))
+        .map(|(_, _, rect)| rect.left_top() + egui::vec2(1.0, 6.0))
+        .ok_or_else(|| anyhow::anyhow!("the shader is drawn"))?;
+    window.then(click_at(start));
+    window.then(vec![vec![press(
+        egui::Key::ArrowDown,
+        egui::Modifiers::SHIFT,
+    )]]);
+    Ok(())
+}
+
+/// Clicks the widget a screen reader calls `name`.
+fn click_named(window: &mut Drive, name: &str) -> Result<()> {
+    let drawn = window.drawn()?;
+    let bounds = drawn
+        .tree
+        .as_ref()
+        .and_then(|tree| {
+            tree.nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(name))
+                .and_then(|(_, node)| node.bounds())
+        })
+        .ok_or_else(|| anyhow::anyhow!("nothing is called {name:?}"))?;
+    #[expect(clippy::cast_possible_truncation, reason = "screen coordinates")]
+    let centre = egui::pos2(
+        f64::midpoint(bounds.x0, bounds.x1) as f32,
+        f64::midpoint(bounds.y0, bounds.y1) as f32,
+    );
+    window.then(click_at(centre));
+    Ok(())
+}
+
+#[test]
+fn a_selection_is_pinned_by_the_shortcut() -> Result<()> {
+    let mut window = editor_window(false);
+    assert!(!window.has("main.glsl 1")?, "nothing pinned yet");
+    select_first_line(&mut window)?;
+    window.then(vec![vec![press(
+        egui::Key::P,
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+    )]]);
+    assert!(window.has("main.glsl 1")?, "a chip for the first line");
+    click_named(&mut window, "Remove pin main.glsl 1")?;
+    assert!(!window.has("main.glsl 1")?, "its cross removes it");
+    Ok(())
+}
+
+#[test]
+fn a_selection_outlives_focus_and_the_button_pins_it() -> Result<()> {
+    let mut window = editor_window(false);
+    select_first_line(&mut window)?;
+    // A click on the scene's name takes the keyboard from the code.
+    window.click("02-scene-1")?;
+    window.click("Pin selection")?;
+    assert!(window.has("main.glsl 1")?, "what was selected is pinned");
+    Ok(())
+}
+
+#[test]
+fn a_pins_chip_goes_to_its_file() -> Result<()> {
+    let mut window = editor_window(true);
+    assert!(window.has("main.glsl 4-5")?, "the shader's pin");
+    assert!(window.has("scene.json 1")?, "and the other file's");
+    window.click("scene.json 1")?;
+    assert!(
+        texts(&window.drawn()?)
+            .iter()
+            .any(|(_, text, _)| text.starts_with("{ \"TITLE\"")),
+        "its tab is shown"
+    );
+    Ok(())
+}
+
+/// Pictures of the Editor with pins and its line numbers, in the folder
+/// `STROBE_UI_SHOTS` names; without the variable it does nothing.
+#[test]
+fn the_editor_pin_pictures_when_asked() -> Result<()> {
+    let Some(dir) = std::env::var_os("STROBE_UI_SHOTS") else {
+        return Ok(());
+    };
+    let dir = PathBuf::from(dir);
+    let mut window = editor_window(true);
+    window.size = (1366.0, 768.0);
+    shoot(
+        &mut window.drawn()?,
+        window.size,
+        &dir.join("editor-pins.png"),
+    )?;
+    select_first_line(&mut window)?;
+    shoot(
+        &mut window.drawn()?,
+        window.size,
+        &dir.join("editor-pins-selection.png"),
     )?;
     Ok(())
 }
