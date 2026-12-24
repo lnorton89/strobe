@@ -172,7 +172,8 @@ sequencer and needs `/dev/snd/seq`; with none, Strobe says MIDI is
 unavailable and carries on ([`DEBUGGING.md`](DEBUGGING.md)).
 If the default input will not open, Strobe tries an input named `pulse`,
 then `pipewire`, and logs which it used, before falling back to synthetic
-audio. No MIDI hardware has been tried on Linux yet; audio is verified only
+audio. Game controllers are not read on Linux yet (D1320).
+No MIDI hardware has been tried on Linux yet; audio is verified only
 through the WSLg route below.
 
 ### WSL2

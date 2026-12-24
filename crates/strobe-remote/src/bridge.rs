@@ -73,7 +73,7 @@ pub struct Snapshot {
     pub held: bool,
     /// Whether the output is blacked out.
     pub blackout: bool,
-    /// Whether the scene is paused (D1286).
+    /// Whether the scene is paused (D1330).
     pub paused: bool,
     /// Whether the output window is shown.
     pub output_visible: bool,

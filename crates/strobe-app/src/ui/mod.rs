@@ -63,6 +63,7 @@ pub mod audio;
 pub mod browser;
 pub mod cache;
 pub mod chrome;
+pub mod clipboard;
 pub mod command_palette;
 pub mod control_layout;
 pub mod control_undo;

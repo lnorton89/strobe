@@ -1,6 +1,7 @@
 // ============================================================================
 // Module:       strobe_app::ui::map
-// Description:  The MAP pane: OSC and MIDI connections, the activity monitor,
+// Description:  The MAP pane: OSC, MIDI and game controllers, the activity
+//               monitor,
 //               the Performance Macro set, and the mapping list with learn,
 //               in the form grammar.
 //
@@ -15,7 +16,7 @@
 //!
 //! ```text
 //! Mappings
-//! Drive scenes from MIDI controllers and OSC ...
+//! Drive scenes from MIDI controllers, game controllers and OSC ...
 //! (a banner while learn is armed, or when a source is already mapped)
 //! Sources      [ Add a mapping                               [Add...]   ]
 //!              [ CC 21 ch 1 [nanoKONTROL2] (Resolved) [>] (on) [Learn][x]]
@@ -26,6 +27,8 @@
 //!              [ Port                                          [9000]   ]
 //! MIDI         [ MIDI input ...                                    (on) ]
 //!              [ nanoKONTROL2  (Connected)                         (on) ]
+//! Gamepads     [ Game controllers ...                              (on) ]
+//!              [ Xbox Controller  (Connected)                      (on) ]
 //! ```
 //!
 //! What a show reaches for comes first; the connections, set up once, come
@@ -57,6 +60,7 @@ use crate::workspace::Pane;
 use egui::Ui;
 use egui_material3::MaterialNumberField;
 use strobe_io::engine::Armed;
+use strobe_io::gamepad::{AxisMode, MAX_SPEED};
 use strobe_io::target::{Resolution, State};
 use strobe_io::{ButtonMode, Curve, Encoder, Mapping, OscSettings, Source, Takeover, Target};
 use strobe_scene::control::{ControlBank, ControlKind};
@@ -133,8 +137,9 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
                 theme,
                 "",
                 Some(
-                    "Drive scenes from MIDI controllers and OSC: choose what to control, then \
-                     move a fader, press a pad or send a message.",
+                    "Drive scenes from MIDI controllers, game controllers and OSC: choose what \
+                     to control, then move a fader or a stick, press a pad or a button, or send \
+                     a message.",
                 ),
                 |ui| {
                     // What a show uses first, what is set up once last.
@@ -149,6 +154,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
                     activity_group(ui, theme, remote);
                     osc_group(ui, theme, remote, map, actions);
                     midi_group(ui, theme, remote, actions);
+                    pads_group(ui, theme, remote, actions);
                     ui.add_space(theme::SPACE_LG);
                 },
             );
@@ -287,7 +293,10 @@ fn learn_banner(ui: &mut Ui, theme: &Palette, remote: &mut Remote) {
         ui,
         theme,
         Tone::Info,
-        &format!("Learning {what}: move a fader, press a pad or send an OSC message."),
+        &format!(
+            "Learning {what}: move a fader or a stick, press a pad or a button, or send an OSC \
+             message."
+        ),
         |ui| {
             cancel = widgets::button(ui, theme, None, "Cancel").clicked();
         },
@@ -561,6 +570,49 @@ fn midi_group(ui: &mut Ui, theme: &Palette, remote: &Remote, actions: &mut Vec<A
     });
 }
 
+/// Game controllers (D1320): on or off, and the ones that are there.
+fn pads_group(ui: &mut Ui, theme: &Palette, remote: &Remote, actions: &mut Vec<Action>) {
+    form::group(ui, theme, "Gamepads", |group| {
+        let mut enabled = remote.gamepad.enabled;
+        let mut row = Row::new("Game controllers").description(if cfg!(windows) {
+            "Listen to Xbox, PlayStation and Switch controllers. Windows sends them only to the \
+             program in front, so they work while a Strobe window has the keyboard."
+        } else {
+            "Listen to Xbox, PlayStation and Switch controllers."
+        });
+        let unavailable;
+        if !remote.workers_running() {
+            row = row.note(
+                "Game controllers are not opened in this mode (a screenshot or test run).",
+                theme.text_muted,
+            );
+        } else if let Some(why) = &remote.pads_note {
+            unavailable = format!("Not available here: {why}");
+            row = row.note(&unavailable, theme.warning);
+        } else if enabled && remote.pads.is_empty() {
+            row = row.note(
+                "None found. Plug one in or pair it; its mappings wait for it.",
+                theme.text_muted,
+            );
+        }
+        if group.toggle(row, &mut enabled).changed() {
+            actions.push(Action::SetPadsEnabled(enabled));
+        }
+        for pad in &remote.pads {
+            let (icon, word, colour) = if pad.disabled {
+                (Icon::Close, "Off", theme.text_faint)
+            } else {
+                (Icon::Check, "Connected", theme.success)
+            };
+            let row = Row::new(&pad.key).status(icon, word, colour);
+            let mut used = !pad.disabled;
+            if group.toggle(row, &mut used).changed() {
+                actions.push(Action::SetPad(pad.key.clone(), used));
+            }
+        }
+    });
+}
+
 // ------------------------------------------------------------- activity
 
 fn activity_group(ui: &mut Ui, theme: &Palette, remote: &mut Remote) {
@@ -571,8 +623,8 @@ fn activity_group(ui: &mut Ui, theme: &Palette, remote: &mut Remote) {
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(
-                            "Nothing heard yet. Move a fader, press a pad, or send an OSC \
-                             message and it appears here with what it did.",
+                            "Nothing heard yet. Move a fader or a stick, press a pad or a \
+                             button, or send an OSC message and it appears here with what it did.",
                         )
                         .font(theme::description_font())
                         .color(theme::rgb(theme.text_muted)),
@@ -682,7 +734,7 @@ fn macros_group(
                 .map(|m| m.source.label())
                 .collect();
             let sources = if sources.is_empty() {
-                "no MIDI or OSC source".to_string()
+                "nothing mapped to it".to_string()
             } else {
                 sources.join(", ")
             };
@@ -753,7 +805,7 @@ fn macros_group(
                     Icon::Mapping,
                     "Learn",
                     learning,
-                    "Then move a fader, press a pad or send an OSC message",
+                    "Then move a fader or a stick, press a pad or a button, or send an OSC message",
                 )
                 .clicked()
                 {
@@ -1270,7 +1322,10 @@ fn mappings_group(
             );
         });
         let needle = map.search.trim().to_lowercase();
-        let known_devices: Vec<String> = remote.devices.iter().map(|d| d.key.clone()).collect();
+        let keys = |devices: &[strobe_io::DeviceInfo]| -> Vec<String> {
+            devices.iter().map(|d| d.key.clone()).collect()
+        };
+        let (midi_devices, pads) = (keys(&remote.devices), keys(&remote.pads));
         for index in 0..remote.engine.mappings.len() {
             let Some(row) = remote.engine.mappings.get(index) else {
                 continue;
@@ -1315,7 +1370,7 @@ fn mappings_group(
                     Icon::Mapping,
                     "Learn",
                     relearning,
-                    "Bind a different MIDI or OSC source to this target",
+                    "Bind a different fader, stick, button or OSC message to this target",
                 )
                 .clicked()
                 {
@@ -1331,7 +1386,12 @@ fn mappings_group(
                 group.block(|ui| {
                     ui.push_id(("mapping-options", index), |ui| {
                         form::inset(ui, theme, |options| {
-                            mapping_options(options, theme, mapping, &known_devices);
+                            let devices = if mapping.source.is_pad() {
+                                &pads
+                            } else {
+                                &midi_devices
+                            };
+                            mapping_options(options, theme, mapping, devices);
                         });
                     });
                 });
@@ -1421,6 +1481,8 @@ fn mapping_options(
                         Some(device) => mapping.source.for_device(&device),
                         None => mapping.source.for_any_device(),
                     };
+                    // What the other one held is not this one's to let go.
+                    mapping.runtime = strobe_io::mapping::Runtime::default();
                 }
             },
         );
@@ -1468,26 +1530,10 @@ fn mapping_options(
             );
         },
     );
-    group.row(
-        Row::new("Fader").description(
-            "Pickup ignores the fader until it reaches the control's value, so nothing jumps. \
-             Jump follows at once.",
-        ),
-        |ui| {
-            let options = [
-                (Takeover::Pickup, Takeover::Pickup.label()),
-                (Takeover::Jump, Takeover::Jump.label()),
-            ];
-            widgets::select(
-                ui,
-                "mapping-takeover",
-                "Fader",
-                &mut mapping.takeover,
-                &options,
-                SELECT,
-            );
-        },
-    );
+    axis_options(group, theme, mapping);
+    if !mapping.is_rate() {
+        takeover_row(group, mapping);
+    }
     group.row(
         Row::new("Button").description(
             "Toggle flips the control on each press; momentary follows the button while it is \
@@ -1573,6 +1619,80 @@ fn mapping_options(
     }
 }
 
+/// What a fader does about being somewhere else than its control.
+fn takeover_row(group: &mut form::Group<'_>, mapping: &mut Mapping) {
+    group.row(
+        Row::new("Fader").description(
+            "Pickup ignores the fader until it reaches the control's value, so nothing jumps. \
+             Jump follows at once.",
+        ),
+        |ui| {
+            let options = [
+                (Takeover::Pickup, Takeover::Pickup.label()),
+                (Takeover::Jump, Takeover::Jump.label()),
+            ];
+            widgets::select(
+                ui,
+                "mapping-takeover",
+                "Fader",
+                &mut mapping.takeover,
+                &options,
+                SELECT,
+            );
+        },
+    );
+}
+
+/// How a stick or trigger drives (D1321, D1322): nothing for any other
+/// source.
+fn axis_options(group: &mut form::Group<'_>, theme: &Palette, mapping: &mut Mapping) {
+    let (Some(axis), Some(mut mode)) = (mapping.source.pad_axis(), mapping.axis_mode()) else {
+        return;
+    };
+    group.row(
+        Row::new(if axis.is_stick() { "Stick" } else { "Trigger" }).description(
+            "Push to move: the control moves while it is pushed, further is faster, and stays \
+             where it is let go. Follow position: letting go takes the control back.",
+        ),
+        |ui| {
+            let options: Vec<(AxisMode, &str)> =
+                AxisMode::ALL.into_iter().map(|m| (m, m.label())).collect();
+            if widgets::select(ui, "mapping-axis", "Stick", &mut mode, &options, SELECT).changed() {
+                mapping.axis = Some(mode);
+            }
+        },
+    );
+    if mode == AxisMode::Rate {
+        group.row(
+            Row::new("Speed")
+                .description("How much of the control's range one second of full push covers."),
+            |ui| {
+                ui.label(egui::RichText::new("a second").color(theme::rgb(theme.text_muted)));
+                fraction(
+                    ui,
+                    "Speed",
+                    "mapping-speed",
+                    &mut mapping.speed,
+                    (0.05, MAX_SPEED),
+                );
+            },
+        );
+    }
+    group.row(
+        Row::new("Dead zone").description(
+            "How much of its travel counts as rest. Raise it if the control drifts by itself.",
+        ),
+        |ui| {
+            let mut zone = mapping.rest();
+            let before = zone;
+            fraction(ui, "Dead zone", "mapping-dead-zone", &mut zone, (0.0, 0.5));
+            if zone != before {
+                mapping.dead_zone = Some(zone);
+            }
+        },
+    );
+}
+
 // ------------------------------------------------------------ add form
 
 fn add_form(
@@ -1585,11 +1705,12 @@ fn add_form(
     let open = map.add.open;
     group.row(
         Row::new("Add a mapping").description(
-            "Choose what to control, then move a fader, press a pad or send an OSC message.",
+            "Choose what to control, then move a fader or a stick, press a pad or a button, or \
+             send an OSC message.",
         ),
         |ui| {
             if widgets::button(ui, theme, Some(Icon::Mapping), "Add...")
-                .on_hover_text("Choose what to control, then learn a MIDI or OSC source for it")
+                .on_hover_text("Choose what to control, then learn what moves it")
                 .clicked()
             {
                 map.add.open = !open;
@@ -1799,7 +1920,7 @@ fn add_rows(
                         Icon::Mapping,
                         "Learn a source",
                         false,
-                        "Then move a fader, press a pad or send an OSC message",
+                        "Then move a fader or a stick, press a pad or a button, or send an OSC message",
                     )
                 })
                 .inner;

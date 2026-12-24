@@ -313,7 +313,7 @@ pub fn bar(
     // The identity comes from `id_salt`, as the rail's does, so a drag or a
     // typed value stays with its control when the rows above it change.
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, spec.height), Sense::hover());
-    let response = ui
+    let mut response = ui
         .interact(
             rect,
             ui.scope_id().with(("bar", id_salt)),
@@ -442,6 +442,11 @@ pub fn bar(
             }
             ui.data_mut(|d| d.insert_temp(typing_id, text));
         }
+    }
+    if out.changed {
+        // Both ways of asking say so: a caller that kept only the response
+        // saw a slider that never changed, and saved nothing (D1268).
+        response.mark_changed();
     }
     (response, out)
 }
@@ -751,7 +756,7 @@ pub struct Extras<'a> {
     /// What was chosen this frame: a control's name, and pin (`true`) or
     /// unpin.
     pub chosen: Option<(String, bool)>,
-    /// A control whose menu chose "Map to MIDI or OSC" this frame: learn is
+    /// A control whose menu chose "Map to MIDI, gamepad or OSC" this frame: learn is
     /// armed for it (U-19).
     pub learn: Option<String>,
     /// What was asked of a control's reaction this frame (D1224).
@@ -773,8 +778,9 @@ fn marks_of<'a>(pins: &Option<&mut Extras<'a>>, index: usize) -> &'a [Mark] {
 }
 
 /// The menu line that arms learn for a control, and its hover line (U-19).
-const MAP_ITEM: &str = "Map to MIDI or OSC";
-const MAP_HINT: &str = "Move a fader or press a pad next to bind it to this control";
+const MAP_ITEM: &str = "Map to MIDI, gamepad or OSC";
+const MAP_HINT: &str =
+    "Move a fader or a stick, or press a pad or a button, next to bind it to this control";
 
 /// What a row's menu needs to know about its control's reaction.
 #[derive(Clone, Copy)]

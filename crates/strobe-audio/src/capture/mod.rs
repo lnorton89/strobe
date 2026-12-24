@@ -55,6 +55,7 @@ pub use tap::{
 
 use crate::analyzer::Analyzer;
 use crate::frame::{AudioFrame, Layout};
+use crate::response::Response;
 use crate::tempo::TempoReading;
 use worker::Shared;
 
@@ -153,6 +154,8 @@ pub(crate) struct Controls {
     pub(crate) channels: Arc<AtomicU32>,
     /// Reactivity gain, as `f32` bits.
     reactivity: AtomicU32,
+    /// How levels and hits answer (D1230).
+    response: ArcSwap<Response>,
     /// Audio-speed gain, as `f32` bits.
     audio_speed: AtomicU32,
     /// Microseconds since the capture epoch of an unprocessed tap.
@@ -179,6 +182,7 @@ impl Controls {
         Self {
             channels: Arc::new(AtomicU32::new(ChannelPick::All.to_bits())),
             reactivity: AtomicU32::new(1.0_f32.to_bits()),
+            response: ArcSwap::from_pointee(Response::default()),
             audio_speed: AtomicU32::new(1.0_f32.to_bits()),
             tap_micros: AtomicU64::new(NO_TAP),
             nudge_centi: AtomicI32::new(0),
@@ -194,6 +198,7 @@ impl Controls {
     /// Applies pending controls to `analyzer`. Worker thread only.
     pub(crate) fn apply(&self, analyzer: &mut Analyzer) {
         analyzer.set_reactivity(f32::from_bits(self.reactivity.load(Ordering::Relaxed)));
+        analyzer.set_response(**self.response.load());
         analyzer.set_audio_speed(f32::from_bits(self.audio_speed.load(Ordering::Relaxed)));
         analyzer.set_tempo_reading(TempoReading::from_bits(
             self.tempo_reading.load(Ordering::Relaxed),
@@ -367,6 +372,11 @@ impl Capture {
             .controls
             .reactivity
             .store(gain.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Sets how levels and hits answer (see [`Analyzer::set_response`]).
+    pub fn set_response(&self, response: Response) {
+        self.shared.controls.response.store(Arc::new(response));
     }
 
     /// Sets the gain on the time clocks (see [`Analyzer::set_audio_speed`]).

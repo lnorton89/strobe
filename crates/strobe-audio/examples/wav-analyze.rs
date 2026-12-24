@@ -14,7 +14,8 @@
 //! ```
 //!
 //! One row per simulated render frame, columns `time` then every name in
-//! `strobe_scene::audio::SCALARS` in order. Plot the CSV in any tool to see
+//! `strobe_scene::audio::SCALARS` in order, then `event` (1 a breakdown, 2 a
+//! drop), and the bar estimate's `bar_offset` and `bar_confidence`. Plot the CSV in any tool to see
 //! what a scene would see: whether `syn_BPM` settles, whether `syn_OnBeat`
 //! lands on the kick, how fast `syn_BassLevel` falls. The analysis path is
 //! exactly the one the live renderer uses ([`strobe_audio::offline::run`]),
@@ -28,6 +29,8 @@ use std::io::{BufWriter, Write};
 
 use anyhow::{Context, Result, bail};
 use hound::{SampleFormat, WavReader};
+use strobe_audio::events::{Event, EventDetector};
+use strobe_audio::song::SongDetector;
 use strobe_audio::{Analyzer, offline};
 use strobe_scene::audio::SCALARS;
 
@@ -101,8 +104,12 @@ fn main() -> Result<()> {
     for name in SCALARS {
         write!(out, ",{name}")?;
     }
-    writeln!(out)?;
+    writeln!(out, ",event,bar_offset,bar_confidence,grid,level,song")?;
 
+    let mut detector = EventDetector::default();
+    let mut songs = SongDetector::new();
+    let slot = |name: &str| SCALARS.iter().position(|scalar| *scalar == name);
+    let tempo = [slot("syn_BPM"), slot("syn_BPMConfidence")];
     let mut analyzer = Analyzer::new(rate);
     let mut failure = None;
     offline::run(&mut analyzer, &samples, fps, |time, frame| {
@@ -113,6 +120,22 @@ fn main() -> Result<()> {
         for value in &frame.scalars {
             row.push_str(&format!(",{value:.5}"));
         }
+        let event = match detector.hear(1.0 / fps, frame.heard()) {
+            Some(Event::Breakdown) => 1,
+            Some(Event::Drop) => 2,
+            None => 0,
+        };
+        let [offset, confidence] = frame.downbeat;
+        row.push_str(&format!(",{event},{offset:.3},{confidence:.3}"));
+        let [bpm, sure] =
+            tempo.map(|i| i.and_then(|i| frame.scalars.get(i)).copied().unwrap_or(0.0));
+        let song = songs.step(1.0 / fps, frame.heard().energy[0], [bpm, sure], frame.pulse);
+        row.push_str(&format!(
+            ",{:.3},{:.5},{}",
+            frame.grid_beats,
+            frame.energy[0],
+            u8::from(song)
+        ));
         if let Err(error) = writeln!(out, "{row}") {
             failure = Some(error);
         }

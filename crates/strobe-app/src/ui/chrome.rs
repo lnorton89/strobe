@@ -248,8 +248,12 @@ impl Readouts {
 /// is hearing anything.
 fn audio_text(model: &Model<'_>) -> String {
     let audio = &model.audio;
-    if audio.live {
+    if audio.live && audio.playing && audio.bpm > 0.0 {
         format!("Audio live  {:.0} BPM", audio.bpm)
+    } else if audio.live && audio.playing {
+        "Audio live".to_string()
+    } else if audio.live {
+        "Listening, no music".to_string()
     } else if audio.can_capture {
         "No audio input".to_string()
     } else {
@@ -261,7 +265,11 @@ fn audio_text(model: &Model<'_>) -> String {
 /// the visuals continue without reacting.
 fn audio_level(model: &Model<'_>) -> Level {
     if model.audio.live {
-        Level::Good
+        if model.audio.playing {
+            Level::Good
+        } else {
+            Level::Quiet
+        }
     } else if model.audio.can_capture {
         Level::Warn
     } else {
@@ -400,7 +408,9 @@ fn learning_chip(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
     };
     let label = format!("LEARNING {what}");
     if widgets::button(ui, theme, None, &label)
-        .on_hover_text("Move a fader or press a pad to bind it. Click to cancel.")
+        .on_hover_text(
+            "Move a fader or a stick, or press a pad or a button, to bind it. Click to cancel.",
+        )
         .clicked()
     {
         engine.cancel_learn();
@@ -654,7 +664,7 @@ fn health(
     }
 
     // A paused scene shows in every view too: the projector is on one
-    // frame (D1286).
+    // frame (D1330).
     if model.transport.paused {
         widgets::status_chip_over(ui, Icon::Pause, "Paused", theme.warning, Some(theme.app))
             .on_hover_text("PAUSED: the output is on one frame. Press P to resume.");
@@ -960,7 +970,7 @@ const RAIL: [(Icon, &str, Option<Pane>, &str); 8] = [
         Icon::Mapping,
         "Mappings",
         Some(Pane::Map),
-        "MIDI and OSC: devices, mappings with learn, macros and the activity monitor",
+        "MIDI, game controllers and OSC: devices, mappings with learn, macros and the activity monitor",
     ),
     (
         Icon::Diagnostics,

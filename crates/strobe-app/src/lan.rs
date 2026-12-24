@@ -231,6 +231,9 @@ pub struct Lan {
     pub address: String,
     /// The port field.
     pub port: String,
+    /// Both fields as last looked at, to tell a person's edit from what the
+    /// command line filled in (D1263).
+    seen: [String; 2],
     /// The operator's HTTPS reverse proxy's public name (D258), if any.
     proxied: Option<String>,
     /// The venue trust file's secret, read once at launch (D288). There is
@@ -315,9 +318,11 @@ fn off_frame(name: &str, work: impl FnOnce() + Send + 'static) {
 }
 
 impl Lan {
-    /// The remote, off, with the command line's address and port.
-    pub fn new(data_dir: PathBuf, bind: Option<IpAddr>, port: u16, persist: bool) -> Self {
+    /// The remote, off, at `address` (empty for this computer's LAN address)
+    /// and `port`.
+    pub fn new(data_dir: PathBuf, address: String, port: u16, persist: bool) -> Self {
         Self {
+            seen: [address.clone(), port.to_string()],
             desktop_enabled: false,
             server: None,
             app_end: None,
@@ -326,7 +331,7 @@ impl Lan {
             clients: None,
             data_dir,
             persist,
-            address: bind.map(|ip| ip.to_string()).unwrap_or_default(),
+            address,
             port: port.to_string(),
             proxied: None,
             trust: None,
@@ -341,6 +346,26 @@ impl Lan {
             published: None,
             snapshot: Snapshot::default(),
             name: None,
+        }
+    }
+
+    /// Puts what was typed in the address and port fields since the last call
+    /// in `saved` (D1263). What the command line filled in is not an edit. A
+    /// port that is not one yet (it is being typed) changes nothing.
+    pub fn keep_edits(&mut self, saved: &mut crate::prefs::LanPref) {
+        let [address, port] = &mut self.seen;
+        if *address != self.address {
+            address.clone_from(&self.address);
+            self.address.trim().clone_into(&mut saved.address);
+        }
+        if *port != self.port {
+            port.clone_from(&self.port);
+            let typed = self.port.trim();
+            if typed.is_empty() {
+                saved.port = None;
+            } else if let Some(typed) = typed.parse().ok().filter(|port| *port != 0) {
+                saved.port = Some(typed);
+            }
         }
     }
 
@@ -960,8 +985,38 @@ mod tests {
     };
 
     #[test]
+    fn what_a_person_types_for_the_address_is_kept_and_a_flags_is_not() {
+        let mut saved = crate::prefs::LanPref::default();
+        let mut lan = Lan::new(std::env::temp_dir(), "127.0.0.1".to_string(), 50_000, false);
+        lan.keep_edits(&mut saved);
+        assert_eq!(
+            saved,
+            crate::prefs::LanPref::default(),
+            "the command line's address and port are for this run (D1260)"
+        );
+        lan.port = "4790".to_string();
+        lan.keep_edits(&mut saved);
+        assert_eq!(
+            (saved.address.as_str(), saved.port),
+            ("", Some(4_790)),
+            "a typed port is kept, and only that"
+        );
+        lan.port = "4790x".to_string();
+        lan.address = " 192.168.1.7 ".to_string();
+        lan.keep_edits(&mut saved);
+        assert_eq!(
+            (saved.address.as_str(), saved.port),
+            ("192.168.1.7", Some(4_790)),
+            "a port that is not one keeps the last good one"
+        );
+        lan.port.clear();
+        lan.keep_edits(&mut saved);
+        assert_eq!(saved.port, None, "an empty field is the usual port");
+    }
+
+    #[test]
     fn stopping_hands_the_app_every_pad_still_held() -> Result<()> {
-        let mut lan = Lan::new(std::env::temp_dir(), None, 0, false);
+        let mut lan = Lan::new(std::env::temp_dir(), String::new(), 0, false);
         let (remote, app_end) = bridge::bridge(4);
         lan.app_end = Some(app_end);
         remote.hold_pad(3);
@@ -1067,7 +1122,7 @@ mod tests {
 
     #[test]
     fn a_running_remote_does_not_ask_for_its_address_every_frame() -> Result<()> {
-        let mut lan = Lan::new(std::env::temp_dir(), None, 0, false);
+        let mut lan = Lan::new(std::env::temp_dir(), String::new(), 0, false);
         lan.address = "127.0.0.1".into();
         lan.port = "47815".into();
         lan.start();
@@ -1104,7 +1159,7 @@ mod tests {
 
     #[test]
     fn nothing_listens_until_the_remote_is_started() {
-        let mut lan = Lan::new(std::env::temp_dir(), None, 0, false);
+        let mut lan = Lan::new(std::env::temp_dir(), String::new(), 0, false);
         assert!(!lan.running(), "off");
         assert!(lan.next_command().is_none(), "no bridge");
         assert!(!lan.publish_due(Instant::now()), "nothing to publish to");
@@ -1204,7 +1259,7 @@ mod tests {
 
     #[test]
     fn a_bad_address_or_port_is_refused_with_a_reason() -> Result<()> {
-        let mut lan = Lan::new(std::env::temp_dir(), None, 0, false);
+        let mut lan = Lan::new(std::env::temp_dir(), String::new(), 0, false);
         lan.address = "phone.local".into();
         lan.port = "47812".into();
         lan.start();
@@ -1224,7 +1279,7 @@ mod tests {
 
     #[test]
     fn the_remote_starts_publishes_and_stops() -> Result<()> {
-        let mut lan = Lan::new(std::env::temp_dir(), None, 0, false);
+        let mut lan = Lan::new(std::env::temp_dir(), String::new(), 0, false);
         lan.address = "127.0.0.1".into();
         lan.port = "0".into();
         lan.start();
@@ -1264,7 +1319,8 @@ mod tests {
     #[test]
     fn launch_flags_turn_desktop_access_on_once_and_the_view_says_venue() -> Result<()> {
         let secret = TrustSecret::generate()?;
-        let mut lan = Lan::new(std::env::temp_dir(), None, 0, false).venue(Some(secret), true);
+        let mut lan =
+            Lan::new(std::env::temp_dir(), String::new(), 0, false).venue(Some(secret), true);
         assert!(lan.view().venue, "a trust file is loaded");
         assert!(
             !lan.desktop_enabled,
@@ -1292,7 +1348,7 @@ mod tests {
             );
         }
         lan.stop_and_wait();
-        let mut plain = Lan::new(std::env::temp_dir(), None, 0, false);
+        let mut plain = Lan::new(std::env::temp_dir(), String::new(), 0, false);
         assert!(!plain.view().venue, "no trust file, no venue");
         Ok(())
     }
@@ -1304,7 +1360,7 @@ mod tests {
         // answers. The stand-ins here are two loopback addresses.
         let old: IpAddr = "127.0.0.2".parse()?;
         let new: IpAddr = "127.0.0.1".parse()?;
-        let mut lan = Lan::new(std::env::temp_dir(), None, 0, false)
+        let mut lan = Lan::new(std::env::temp_dir(), String::new(), 0, false)
             .venue(Some(TrustSecret::generate()?), true);
         lan.port = "47818".into();
         // The address field is empty: the system chose `old`.
@@ -1357,7 +1413,7 @@ mod tests {
         );
         lan.stop_and_wait();
 
-        let mut typed = Lan::new(std::env::temp_dir(), None, 0, false);
+        let mut typed = Lan::new(std::env::temp_dir(), String::new(), 0, false);
         typed.address = "127.0.0.2".into();
         typed.port = "47819".into();
         typed.start();
@@ -1396,7 +1452,7 @@ mod tests {
             std::fs::remove_dir_all(&dir)?;
             return Ok(());
         }
-        let mut lan = Lan::new(dir.clone(), None, 0, true);
+        let mut lan = Lan::new(dir.clone(), String::new(), 0, true);
         let clients = lan.clients();
         assert!(lan.view_at(Instant::now()).clients.is_empty(), "none yet");
         let saving = std::thread::spawn(move || clients.pair("iPhone at 192.168.1.23").is_ok());
@@ -1438,7 +1494,7 @@ mod tests {
 
     #[test]
     fn a_launch_time_start_that_fails_is_retried_until_it_works() -> Result<()> {
-        let mut lan = Lan::new(std::env::temp_dir(), None, 0, false);
+        let mut lan = Lan::new(std::env::temp_dir(), String::new(), 0, false);
         lan.address = "not an address".into();
         lan.port = "47815".into();
         let t0 = Instant::now();
@@ -1456,7 +1512,7 @@ mod tests {
         assert!(lan.retry_at.is_none(), "and stops once it works");
         lan.stop_and_wait();
         // A hand start or stop ends the retrying.
-        let mut again = Lan::new(std::env::temp_dir(), None, 0, false);
+        let mut again = Lan::new(std::env::temp_dir(), String::new(), 0, false);
         again.address = "not an address".into();
         again.start_at_launch(t0);
         again.stop_and_wait();
@@ -1477,7 +1533,7 @@ mod tests {
         // Best effort: a leftover from an earlier run.
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
-        let mut lan = Lan::new(dir.clone(), None, 0, true);
+        let mut lan = Lan::new(dir.clone(), String::new(), 0, true);
         let clients = lan.clients();
         let (id, _) = clients.pair("iPhone at 192.168.1.23")?;
         let fifo = dir.join("remote-clients.json.tmp");
@@ -1519,7 +1575,7 @@ mod tests {
         // Best effort: a leftover from an earlier run.
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
-        let mut lan = Lan::new(dir.clone(), None, 0, true);
+        let mut lan = Lan::new(dir.clone(), String::new(), 0, true);
         let clients = lan.clients();
         let (id, _) = clients.pair("iPhone at 192.168.1.23")?;
         lan.revoke(&id);

@@ -32,6 +32,9 @@
 //! 3. An OSC address no mapping claims falls back to the built-in
 //!    `/strobe/...` space ([`crate::osc::builtin_target`]) when that is on.
 //!
+//! A stick held over sends nothing, but goes on moving its control:
+//! [`Engine::tick`], once per frame, is that (D1322).
+//!
 //! What a signal does to what kind of control:
 //!
 //! | Control | Analog (fader, knob) | Button (pad, key) |
@@ -41,6 +44,12 @@
 //! | bang | presses when it crosses the threshold | presses |
 //! | dropdown | position picks the option | steps to the next option |
 //! | command, cue, fav slot, preset | fires when it crosses the threshold | fires on press |
+//!
+//! A game controller's stick or trigger (D1321) is sprung, so it is a fader
+//! to a control with a position and a **button** to anything else: pushed
+//! past the threshold it presses, let go it releases. A stick presses up or
+//! to the right, and down or to the left when its mapping is inverted. On a
+//! dropdown each push steps to the next option or the one before.
 
 use crate::event::{Arg, OscMessage, Signal, Source};
 use crate::macros::MacroSet;
@@ -122,6 +131,9 @@ pub enum Armed {
     Relearn(usize),
 }
 
+/// Both directions of a stick, and the part of an XY pad each drives.
+type WholeStick = [(Source, Target); 2];
+
 /// A learned source that is already mapped, waiting for an answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conflict {
@@ -131,6 +143,9 @@ pub struct Conflict {
     pub existing: usize,
     /// What it was going to be bound to.
     pub armed: Armed,
+    /// Both directions of the stick, when it was going to drive a whole XY
+    /// pad (D1324).
+    stick: Option<Box<WholeStick>>,
 }
 
 /// The mapper: mappings, macros and the learn state.
@@ -183,14 +198,24 @@ impl Engine {
     /// binds.
     pub fn arm_new(&mut self, target: Target) {
         self.conflict = None;
+        self.still();
         self.learn = Some(Armed::New(target));
     }
 
     /// Arms learn to replace the source of mapping `index`.
     pub fn arm_relearn(&mut self, index: usize) {
         self.conflict = None;
+        self.still();
         if index < self.mappings.len() {
             self.learn = Some(Armed::Relearn(index));
+        }
+    }
+
+    /// Stops what every stick is pushing until it moves again: while learn
+    /// waits nothing hears a stick let go.
+    fn still(&mut self) {
+        for mapping in &mut self.mappings {
+            mapping.runtime.push = 0.0;
         }
     }
 
@@ -228,6 +253,15 @@ impl Engine {
         if !replace {
             return None;
         }
+        if let Some(stick) = conflict.stick {
+            self.mappings.retain(|m| {
+                !m.enabled
+                    || stick
+                        .iter()
+                        .all(|(source, target)| !m.source.overlaps(source) || m.target == *target)
+            });
+            return Some(self.bind_stick(*stick));
+        }
         let keep = match &conflict.armed {
             Armed::Relearn(i) => Some(*i),
             Armed::New(_) => None,
@@ -254,9 +288,7 @@ impl Engine {
         match armed {
             Armed::New(target) => {
                 let mut mapping = Mapping::new(source, target);
-                if mapping.source.is_osc() {
-                    // OSC senders are absolute and have no way to be picked
-                    // up; a jump is what they expect.
+                if jumps(&mapping.source) {
                     mapping.takeover = Takeover::Jump;
                 }
                 self.mappings.push(mapping);
@@ -264,7 +296,7 @@ impl Engine {
             }
             Armed::Relearn(index) => {
                 if let Some(mapping) = self.mappings.get_mut(index) {
-                    if source.is_osc() && !mapping.source.is_osc() {
+                    if jumps(&source) && !jumps(&mapping.source) {
                         mapping.takeover = Takeover::Jump;
                     }
                     mapping.source = source;
@@ -275,11 +307,77 @@ impl Engine {
         }
     }
 
-    fn capture(&mut self, source: &Source, signal: Signal) -> Outcome {
-        let learnable = matches!(
-            signal,
-            Signal::Analog(_) | Signal::Button(true) | Signal::Struck(_) | Signal::Delta(_)
-        );
+    /// What learning `source` for `armed` means when `source` is one
+    /// direction of a stick and the target is a whole XY pad: the stick
+    /// drives the pad, across and up (D1324). `None` for anything else.
+    fn whole_stick(&self, armed: &Armed, source: &Source, banks: &Banks<'_>) -> Option<WholeStick> {
+        let (Armed::New(target), Source::PadAxis { device, axis }) = (armed, source) else {
+            return None;
+        };
+        let [across, up] = axis.stick()?;
+        let part = |component| match target {
+            Target::Control {
+                name,
+                component: None,
+            } => Some(Target::Control {
+                name: name.clone(),
+                component: Some(component),
+            }),
+            Target::Meta {
+                name,
+                component: None,
+            } => Some(Target::Meta {
+                name: name.clone(),
+                component: Some(component),
+            }),
+            Target::Control { .. }
+            | Target::Meta { .. }
+            | Target::Command { .. }
+            | Target::Cue { .. }
+            | Target::FavSlot { .. }
+            | Target::Preset { .. }
+            | Target::Macro { .. }
+            | Target::Deck
+            | Target::Action(_) => None,
+        };
+        let (x, y) = (part(0)?, part(1)?);
+        let flat = flatten(&x, &self.macros).ok()?;
+        let found = locate_control(&flat, banks.scene.as_deref(), banks.meta.as_deref()).ok()?;
+        let bank = match found.bank {
+            BankId::Scene => banks.scene.as_deref(),
+            BankId::Meta => banks.meta.as_deref(),
+        }?;
+        let ControlKind::Xy(_) = bank.defs().get(found.index)?.kind else {
+            return None;
+        };
+        let on = |axis| Source::PadAxis {
+            device: device.clone(),
+            axis,
+        };
+        Some([(on(across), x), (on(up), y)])
+    }
+
+    /// Adds the mappings of `stick` that are not there yet, and returns the
+    /// index of the last of the two.
+    fn bind_stick(&mut self, stick: WholeStick) -> usize {
+        let mut at = 0;
+        for (source, target) in stick {
+            let there = self
+                .mappings
+                .iter()
+                .position(|m| m.enabled && m.source.overlaps(&source) && m.target == target);
+            at = there.unwrap_or_else(|| self.bind(Armed::New(target), source));
+        }
+        at
+    }
+
+    fn capture(&mut self, source: &Source, signal: Signal, banks: &Banks<'_>) -> Outcome {
+        let learnable = match signal {
+            Signal::Analog(_) | Signal::Button(true) | Signal::Struck(_) | Signal::Delta(_) => true,
+            Signal::Button(false) => false,
+            // A deliberate push, not a thumb resting on the stick.
+            Signal::Push(push) => push.abs() >= LEARN_PUSH,
+        };
         let Some(armed) = self.learn.clone() else {
             return Outcome::Ignored;
         };
@@ -291,6 +389,24 @@ impl Engine {
             // The row was deleted while learn waited: there is nothing to
             // rebind, and "learned" would name a mapping that is not there.
             return Outcome::Ignored;
+        }
+        if let Some(stick) = self.whole_stick(&armed, source, banks) {
+            let taken = stick.iter().find_map(|(source, target)| {
+                self.mappings
+                    .iter()
+                    .position(|m| m.enabled && m.source.overlaps(source) && m.target != *target)
+                    .map(|existing| (source.clone(), existing))
+            });
+            if let Some((source, existing)) = taken {
+                self.conflict = Some(Conflict {
+                    source,
+                    existing,
+                    armed,
+                    stick: Some(Box::new(stick)),
+                });
+                return Outcome::Conflict;
+            }
+            return Outcome::Learned(self.bind_stick(stick));
         }
         let except = match &armed {
             Armed::Relearn(i) => Some(*i),
@@ -310,6 +426,7 @@ impl Engine {
                 source: source.clone(),
                 existing,
                 armed,
+                stick: None,
             });
             return Outcome::Conflict;
         }
@@ -333,7 +450,9 @@ impl Engine {
                 | Source::MidiPressure { .. }
                 | Source::MidiKeyPressure { .. }
                 | Source::MidiProgram { .. }
-                | Source::Osc { .. } => None,
+                | Source::Osc { .. }
+                | Source::PadAxis { .. }
+                | Source::PadButton { .. } => None,
             })
     }
 
@@ -420,10 +539,58 @@ impl Engine {
                 | Source::MidiNote { device: named, .. } => {
                     named.as_deref().is_none_or(|named| named == device)
                 }
-                Source::MidiProgram { .. } | Source::Osc { .. } => false,
+                Source::MidiProgram { .. }
+                | Source::Osc { .. }
+                | Source::PadAxis { .. }
+                | Source::PadButton { .. } => false,
             };
             if theirs {
                 mapping.runtime.pickup.reset();
+            }
+        }
+    }
+
+    /// The game controller `device` went away or was switched off. Its worker
+    /// lets go of what it held; this is the same for what learn or a full
+    /// queue kept from being heard (D1323).
+    pub fn pad_lost(&mut self, device: &str) {
+        for mapping in &mut self.mappings {
+            if mapping.source.is_pad() && mapping.source.device().is_none_or(|d| d == device) {
+                mapping.runtime = Runtime::default();
+            }
+        }
+    }
+
+    /// Once per frame, after its messages: every stick or trigger held over
+    /// moves its control on by `dt` seconds of its push (D1322). Costs a
+    /// comparison per mapping while nothing is pushed, and never allocates
+    /// while something is.
+    pub fn tick(&mut self, dt: f32, banks: &mut Banks<'_>, out: &mut Vec<Output>) {
+        if self.learn.is_some() || !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        for mapping in &mut self.mappings {
+            if mapping.runtime.push == 0.0 {
+                continue;
+            }
+            if !mapping.enabled {
+                // Nothing hears it let go while it is off.
+                mapping.runtime.push = 0.0;
+                continue;
+            }
+            let cfg = mapping.cfg();
+            if !cfg.rate {
+                continue;
+            }
+            let push = mapping.runtime.push;
+            let by = cfg.curve.apply(push.abs()).copysign(push) * cfg.speed * dt;
+            let there = flatten(&mapping.target, &self.macros)
+                .is_ok_and(|flat| carry(&cfg, &flat, by, banks, &mut self.deck, out));
+            if !there {
+                // Its control is not in what is playing: it starts again
+                // from the stick's next move, not by surprise when a scene
+                // that has it comes on.
+                mapping.runtime.push = 0.0;
             }
         }
     }
@@ -542,7 +709,7 @@ impl Engine {
         out: &mut Vec<Output>,
     ) -> Outcome {
         if self.learn.is_some() {
-            return self.capture(source, signal);
+            return self.capture(source, signal, banks);
         }
         let mut matched = false;
         let mut applied = 0_usize;
@@ -628,6 +795,78 @@ impl Engine {
     }
 }
 
+/// How far a stick or trigger must be pushed for learn to take it.
+const LEARN_PUSH: f32 = 0.5;
+
+/// Whether a mapping learned from `source` follows at once: an OSC sender is
+/// absolute and has no way to be picked up, and a stick or trigger always
+/// starts from its rest, so there is no position it was left at to wait for.
+fn jumps(source: &Source) -> bool {
+    source.is_osc() || source.pad_axis().is_some()
+}
+
+/// Moves what `flat` names by `by` of its reach, if it has a position; a
+/// button-like target was driven by the push itself. `false` when it is not
+/// in what is playing.
+fn carry(
+    cfg: &Cfg,
+    flat: &Flat<'_>,
+    by: f32,
+    banks: &mut Banks<'_>,
+    deck: &mut Option<f32>,
+    out: &mut Vec<Output>,
+) -> bool {
+    match flat.target {
+        Target::Control { .. } | Target::Meta { .. } => {
+            let Ok(found) = locate_control(flat, banks.scene.as_deref(), banks.meta.as_deref())
+            else {
+                return false;
+            };
+            let bank = match found.bank {
+                BankId::Scene => banks.scene.as_deref_mut(),
+                BankId::Meta => banks.meta.as_deref_mut(),
+            };
+            let Some(bank) = bank else {
+                return false;
+            };
+            let positioned = bank.defs().get(found.index).is_some_and(|def| {
+                matches!(
+                    def.kind,
+                    ControlKind::Slider(_)
+                        | ControlKind::Knob(_)
+                        | ControlKind::Xy(_)
+                        | ControlKind::Color { .. }
+                )
+            });
+            if positioned {
+                nudge(cfg, *flat, bank, found, by);
+            }
+            true
+        }
+        Target::Deck => {
+            let Some(current) = *deck else {
+                return false;
+            };
+            let mix = moved(cfg, flat.range, current, by);
+            if mix != current {
+                *deck = Some(mix);
+                out.push(deck_mix(mix));
+            }
+            true
+        }
+        Target::Command { .. }
+        | Target::Cue { .. }
+        | Target::FavSlot { .. }
+        | Target::Preset { .. }
+        | Target::Macro { .. }
+        | Target::Action(_) => true,
+    }
+}
+
+fn deck_mix(shaped: f32) -> Output {
+    Output::DeckMix((shaped * f32::from(u16::MAX)).round() as u16)
+}
+
 /// What driving one target did.
 #[derive(Debug)]
 enum Drive {
@@ -697,6 +936,10 @@ fn drive_deck(
         Signal::Struck(value) => (value, false),
         Signal::Button(down) => (if down { 1.0 } else { 0.0 }, false),
         Signal::Delta(_) => return Drive::Idle,
+        Signal::Push(push) => match travel(cfg, runtime, push) {
+            Ok(travel) => (travel, true),
+            Err(done) => return done,
+        },
     };
     let shaped = cfg.shape(position, range).clamp(0.0, 1.0);
     if continuous
@@ -714,10 +957,43 @@ fn drive_deck(
     if deck.is_some() {
         *deck = Some(shaped);
     }
-    out.push(Output::DeckMix(
-        (shaped * f32::from(u16::MAX)).round() as u16
-    ));
+    out.push(deck_mix(shaped));
     Drive::Applied
+}
+
+/// Where a push puts a control that has a position, for a mapping that
+/// follows the stick or trigger. `Err` is what the push did when there is no
+/// position to set: it has not moved, or it moves the control instead, which
+/// [`Engine::tick`] does.
+fn travel(cfg: &Cfg, runtime: &Runtime, push: f32) -> Result<f32, Drive> {
+    if !runtime.pushed {
+        // A trembling thumb inside the dead zone must not hold the control
+        // where the stick rests, against the mouse or a preset.
+        return Err(Drive::Idle);
+    }
+    if cfg.rate {
+        return Err(if push == 0.0 {
+            Drive::Idle
+        } else {
+            Drive::Applied
+        });
+    }
+    Ok(if cfg.centred {
+        (push + 1.0) / 2.0
+    } else {
+        push
+    })
+}
+
+/// How far a push presses something that is only on or off: a stick one way,
+/// the other way when the mapping is inverted; a trigger as far as it is
+/// pulled.
+fn press(cfg: &Cfg, push: f32) -> f32 {
+    if cfg.centred && cfg.invert {
+        -push
+    } else {
+        push
+    }
 }
 
 fn fire(
@@ -727,6 +1003,10 @@ fn fire(
     out: &mut Vec<Output>,
     make: impl FnOnce() -> Output,
 ) -> Drive {
+    let signal = match signal {
+        Signal::Push(push) => Signal::Push(press(cfg, push)),
+        Signal::Analog(_) | Signal::Button(_) | Signal::Struck(_) | Signal::Delta(_) => signal,
+    };
     if runtime.edge(signal, cfg.threshold).pressed {
         out.push(make());
         Drive::Applied
@@ -754,9 +1034,18 @@ fn drive_control(
     // mode (the mapping already turned it into a position if it was).
     let signal = match signal {
         Signal::Struck(_) => Signal::Button(true),
-        Signal::Analog(_) | Signal::Button(_) | Signal::Delta(_) => signal,
+        Signal::Analog(_) | Signal::Button(_) | Signal::Delta(_) | Signal::Push(_) => signal,
     };
-    let edge = runtime.edge(signal, cfg.threshold);
+    let edge = match signal {
+        // Either way steps a dropdown; one way presses a button.
+        Signal::Push(push) if matches!(kind, ControlKind::Dropdown { .. }) => {
+            runtime.edge(Signal::Push(push.abs()), cfg.threshold)
+        }
+        Signal::Push(push) => runtime.edge(Signal::Push(press(cfg, push)), cfg.threshold),
+        Signal::Analog(_) | Signal::Button(_) | Signal::Struck(_) | Signal::Delta(_) => {
+            runtime.edge(signal, cfg.threshold)
+        }
+    };
     match kind {
         ControlKind::Bang(_) => {
             if edge.pressed {
@@ -767,8 +1056,10 @@ fn drive_control(
             }
         }
         ControlKind::Toggle { .. } => {
-            if matches!(signal, Signal::Button(_) | Signal::Delta(_))
-                && cfg.button == ButtonMode::Toggle
+            if matches!(
+                signal,
+                Signal::Button(_) | Signal::Delta(_) | Signal::Push(_)
+            ) && cfg.button == ButtonMode::Toggle
             {
                 if edge.pressed {
                     bank.press(index);
@@ -777,6 +1068,11 @@ fn drive_control(
                 return Drive::Idle;
             }
             if edge.pressed || edge.released || cfg.stateless {
+                // An inverted stick has already chosen its way by inverting.
+                let cfg = Cfg {
+                    invert: cfg.invert && !cfg.centred,
+                    ..*cfg
+                };
                 let value = cfg.shape(if edge.down { 1.0 } else { 0.0 }, outer);
                 bank.set_normalized(index, Some(0), &[value]);
                 Drive::Applied
@@ -785,16 +1081,22 @@ fn drive_control(
             }
         }
         ControlKind::Dropdown { .. } => match signal {
-            Signal::Delta(clicks) => {
-                // Each click moves to the next option or the one before.
-                let current = bank
-                    .target(index)
-                    .map_or(0, |target| target[0].round().max(0.0) as i64);
-                let moved = current + clicks.round() as i64;
-                let next = moved.rem_euclid(options as i64);
-                bank.set(index, Some(0), &[next as f32]);
-                Drive::Applied
+            // Each click moves to the next option or the one before.
+            Signal::Delta(clicks) => step_option(bank, index, options, clicks.round() as i64),
+            Signal::Push(push) if cfg.rate => {
+                if !edge.pressed {
+                    return Drive::Idle;
+                }
+                let forward = (push > 0.0) != cfg.invert;
+                step_option(bank, index, options, if forward { 1 } else { -1 })
             }
+            Signal::Push(push) => match travel(cfg, runtime, push) {
+                Ok(travel) => {
+                    bank.set_normalized(index, Some(0), &[cfg.shape(travel, outer)]);
+                    Drive::Applied
+                }
+                Err(done) => done,
+            },
             Signal::Analog(x) => {
                 let value = cfg.shape(x, outer);
                 bank.set_normalized(index, Some(0), &[value]);
@@ -817,10 +1119,14 @@ fn drive_control(
         | ControlKind::Xy(_)
         | ControlKind::Color { .. } => {
             if let Signal::Delta(clicks) = signal {
-                return nudge(cfg, flat, bank, found, clicks);
+                return nudge(cfg, flat, bank, found, clicks * cfg.step);
             }
             let (travel, continuous) = match signal {
                 Signal::Analog(x) => (x, true),
+                Signal::Push(push) => match travel(cfg, runtime, push) {
+                    Ok(travel) => (travel, true),
+                    Err(done) => return done,
+                },
                 Signal::Delta(_) | Signal::Struck(_) => return Drive::Idle,
                 Signal::Button(_) => {
                     if cfg.button == ButtonMode::Toggle {
@@ -872,6 +1178,16 @@ fn drive_control(
     }
 }
 
+/// Moves a dropdown `by` options on, round the end.
+fn step_option(bank: &mut ControlBank, index: usize, options: usize, by: i64) -> Drive {
+    let current = bank
+        .target(index)
+        .map_or(0, |target| target[0].round().max(0.0) as i64);
+    let next = (current + by).rem_euclid(options as i64);
+    bank.set(index, Some(0), &[next as f32]);
+    Drive::Applied
+}
+
 /// Where the driven part of a control is, `0..=1` of its range.
 fn position(bank: &ControlBank, found: ControlRef) -> f32 {
     let component = found.component.unwrap_or(0);
@@ -883,18 +1199,20 @@ fn position(bank: &ControlBank, found: ControlRef) -> f32 {
         })
 }
 
-/// Moves a continuous control by `clicks` of an encoder: each is
-/// [`Cfg::step`] of its reach, towards the other end when the mapping is
-/// inverted, and never out of the part of the range the mapping can reach
-/// (D942). The control's own position is the start, so there is nothing to
+/// `current` moved `by` of the whole range: towards the other end when the
+/// mapping is inverted, and never out of the part of the range the mapping
+/// can reach.
+fn moved(cfg: &Cfg, outer: Option<[f32; 2]>, current: f32, by: f32) -> f32 {
+    let (a, b) = (cfg.shape(0.0, outer), cfg.shape(1.0, outer));
+    let (low, high) = if a <= b { (a, b) } else { (b, a) };
+    let direction = if cfg.invert { -1.0 } else { 1.0 };
+    (current + direction * by).clamp(low, high)
+}
+
+/// Moves a continuous control by `by`, an encoder's clicks (D942) or a
+/// frame's worth of a stick's push (D1322), as [`moved`] says. The control's own position is the start, so there is nothing to
 /// pick up.
-fn nudge(
-    cfg: &Cfg,
-    flat: Flat<'_>,
-    bank: &mut ControlBank,
-    found: ControlRef,
-    clicks: f32,
-) -> Drive {
+fn nudge(cfg: &Cfg, flat: Flat<'_>, bank: &mut ControlBank, found: ControlRef, by: f32) -> Drive {
     let component = found.component.unwrap_or(0);
     let Some(current) = bank
         .defs()
@@ -906,11 +1224,7 @@ fn nudge(
     else {
         return Drive::Idle;
     };
-    let outer = flat.range;
-    let (a, b) = (cfg.shape(0.0, outer), cfg.shape(1.0, outer));
-    let (low, high) = if a <= b { (a, b) } else { (b, a) };
-    let direction = if cfg.invert { -1.0 } else { 1.0 };
-    let value = (current + direction * clicks * cfg.step).clamp(low, high);
+    let value = moved(cfg, flat.range, current, by);
     match flat.glide {
         Some(seconds) => {
             bank.set_normalized_gliding(found.index, found.component, &[value], seconds)
@@ -2526,6 +2840,346 @@ mod tests {
         assert!(near(rig.value("speed")?, 5.1), "one click up");
         rig.cc(1, 127);
         assert!(near(rig.value("speed")?, 5.0), "one click down");
+        Ok(())
+    }
+
+    // ------------------------------------------------- game controllers
+
+    use crate::gamepad::{AxisMode, PadAxis, PadButton};
+
+    fn stick(axis: PadAxis) -> Source {
+        Source::PadAxis {
+            device: Some("xbox".into()),
+            axis,
+        }
+    }
+
+    impl Rig {
+        fn push(&mut self, axis: PadAxis, value: f32) -> Outcome {
+            self.send(stick(axis), Signal::Push(value))
+        }
+
+        fn pad(&mut self, button: PadButton, down: bool) -> Outcome {
+            let source = Source::PadButton {
+                device: Some("xbox".into()),
+                button,
+            };
+            self.send(source, Signal::Button(down))
+        }
+
+        /// A second of frames at `fps`.
+        fn second(&mut self, fps: u16) {
+            for _ in 0..fps {
+                let mut banks = Banks {
+                    scene: Some(&mut self.scene),
+                    meta: Some(&mut self.meta),
+                };
+                self.engine
+                    .tick(1.0 / f32::from(fps), &mut banks, &mut self.out);
+            }
+        }
+
+        fn map_axis(&mut self, axis: PadAxis, target: Target) -> &mut Mapping {
+            self.engine.mappings.push(Mapping::new(stick(axis), target));
+            let last = self.engine.mappings.len() - 1;
+            &mut self.engine.mappings[last]
+        }
+
+        fn at(&self, control: usize, component: usize) -> f32 {
+            self.scene.target(control).map_or(-1.0, |v| v[component])
+        }
+    }
+
+    /// Closer than a frame's worth of a push.
+    fn close_to(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.01
+    }
+
+    #[test]
+    fn a_stick_moves_a_slider_while_pushed_and_leaves_it_when_let_go() -> Result<()> {
+        for fps in [30, 60, 144] {
+            let mut rig = Rig::new()?;
+            rig.map_axis(PadAxis::LeftX, Target::control("speed")).speed = 0.25;
+            assert_eq!(rig.at(0, 0), 5.0, "the default");
+            assert_eq!(rig.push(PadAxis::LeftX, 1.0), Outcome::Applied(1), "pushed");
+            assert_eq!(rig.at(0, 0), 5.0, "no jump");
+            rig.second(fps);
+            assert!(
+                close_to(rig.at(0, 0), 7.5),
+                "a quarter of 0..10 in a second at {fps} fps: {}",
+                rig.at(0, 0)
+            );
+            rig.push(PadAxis::LeftX, 0.0);
+            rig.second(fps);
+            assert!(close_to(rig.at(0, 0), 7.5), "it stays");
+            rig.push(PadAxis::LeftX, -1.0);
+            for _ in 0..4 {
+                rig.second(fps);
+            }
+            assert_eq!(rig.at(0, 0), 0.0, "and stops at the end");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn half_a_push_is_slower_and_inverting_turns_it_round() -> Result<()> {
+        let mut rig = Rig::new()?;
+        let mapping = rig.map_axis(PadAxis::LeftY, Target::control("speed"));
+        mapping.speed = 0.4;
+        mapping.dead_zone = Some(0.05);
+        mapping.invert = true;
+        // Half way between the dead zone's edge and all the way.
+        rig.push(PadAxis::LeftY, 0.5);
+        rig.second(60);
+        assert!(close_to(rig.at(0, 0), 3.0), "{}", rig.at(0, 0));
+        Ok(())
+    }
+
+    #[test]
+    fn a_stick_in_its_dead_zone_moves_nothing() -> Result<()> {
+        let mut rig = Rig::new()?;
+        rig.map_axis(PadAxis::LeftX, Target::control("speed"));
+        assert_eq!(rig.push(PadAxis::LeftX, 0.14), Outcome::Applied(0), "rest");
+        rig.second(60);
+        assert_eq!(rig.at(0, 0), 5.0, "nothing moved");
+        // Nor does a stick that follows its position hold the control in the
+        // middle against the mouse.
+        rig.engine.mappings[0].axis = Some(AxisMode::Position);
+        rig.scene.set(0, None, &[9.0]);
+        for noise in [0.1, -0.12, 0.08] {
+            rig.push(PadAxis::LeftX, noise);
+        }
+        assert_eq!(rig.at(0, 0), 9.0, "the mouse's value stays");
+        Ok(())
+    }
+
+    #[test]
+    fn a_trigger_follows_its_position_and_a_stick_can() -> Result<()> {
+        let mut rig = Rig::new()?;
+        rig.map_axis(PadAxis::RightTrigger, Target::control("speed"))
+            .takeover = Takeover::Jump;
+        rig.push(PadAxis::RightTrigger, 1.0);
+        assert_eq!(rig.at(0, 0), 10.0, "pulled");
+        rig.push(PadAxis::RightTrigger, 0.0);
+        assert_eq!(rig.at(0, 0), 0.0, "let go");
+        let mapping = rig.map_axis(PadAxis::RightX, Target::control("speed"));
+        mapping.axis = Some(AxisMode::Position);
+        mapping.takeover = Takeover::Jump;
+        rig.push(PadAxis::RightX, 1.0);
+        assert_eq!(rig.at(0, 0), 10.0, "right");
+        rig.push(PadAxis::RightX, 0.0);
+        assert_eq!(rig.at(0, 0), 5.0, "the middle");
+        rig.second(60);
+        assert_eq!(rig.at(0, 0), 5.0, "a position does not run on");
+        Ok(())
+    }
+
+    #[test]
+    fn pad_buttons_toggle_press_step_and_run_commands() -> Result<()> {
+        let mut rig = Rig::new()?;
+        for (button, target) in [
+            (PadButton::South, Target::control("on")),
+            (PadButton::East, Target::control("flash")),
+            (PadButton::DPadRight, Target::control("mode")),
+            (PadButton::Start, Target::command("next_scene")),
+            (PadButton::LeftShoulder, Target::FavSlot { slot: 2 }),
+        ] {
+            let source = Source::PadButton {
+                device: None,
+                button,
+            };
+            rig.engine.mappings.push(Mapping::new(source, target));
+        }
+        for button in PadButton::ALL {
+            rig.pad(button, true);
+            rig.pad(button, false);
+        }
+        assert_eq!(rig.at(2, 0), 1.0, "the toggle is on");
+        assert_eq!(rig.scene.presses(3), 1, "the bang fired once");
+        assert_eq!(rig.at(4, 0), 1.0, "the next option");
+        rig.out.sort_by_key(|output| format!("{output:?}"));
+        assert_eq!(
+            rig.out,
+            [Output::Command("next_scene".into()), Output::FavSlot(2)],
+            "each once"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_stick_is_a_button_to_what_is_only_on_or_off() -> Result<()> {
+        let mut rig = Rig::new()?;
+        rig.map_axis(PadAxis::LeftY, Target::command("next_scene"));
+        rig.map_axis(PadAxis::LeftY, Target::command("previous_scene"))
+            .invert = true;
+        rig.map_axis(PadAxis::RightX, Target::control("mode"));
+        rig.map_axis(PadAxis::RightTrigger, Target::control("on"));
+        for value in [0.3, 0.9, 1.0, 0.9, 0.0, -1.0, 0.0] {
+            rig.push(PadAxis::LeftY, value);
+            rig.second(10);
+        }
+        assert_eq!(
+            rig.out,
+            [
+                Output::Command("next_scene".into()),
+                Output::Command("previous_scene".into())
+            ],
+            "up once, down once, and nothing at rest"
+        );
+        for value in [1.0, 0.0, 1.0, 0.0, -1.0, 0.0] {
+            rig.push(PadAxis::RightX, value);
+        }
+        assert_eq!(rig.at(4, 0), 1.0, "two options on and one back");
+        rig.push(PadAxis::RightTrigger, 1.0);
+        rig.push(PadAxis::RightTrigger, 0.0);
+        assert_eq!(rig.at(2, 0), 1.0, "a pull flips a toggle, and it stays");
+        Ok(())
+    }
+
+    #[test]
+    fn learn_takes_a_push_or_a_press_and_not_a_resting_thumb() -> Result<()> {
+        let mut rig = Rig::new()?;
+        rig.engine.arm_new(Target::control("speed"));
+        assert_eq!(rig.push(PadAxis::LeftX, 0.3), Outcome::Ignored, "a thumb");
+        assert_eq!(
+            rig.push(PadAxis::LeftX, -0.6),
+            Outcome::Learned(0),
+            "a push"
+        );
+        assert_eq!(rig.engine.mappings[0].source, stick(PadAxis::LeftX), "it");
+        assert!(rig.engine.mappings[0].is_rate(), "push to move");
+        rig.engine.arm_new(Target::control("on"));
+        assert_eq!(rig.pad(PadButton::North, false), Outcome::Ignored, "up");
+        assert_eq!(rig.pad(PadButton::North, true), Outcome::Learned(1), "down");
+        rig.engine.arm_new(Target::control("glow"));
+        assert_eq!(rig.push(PadAxis::LeftX, 1.0), Outcome::Conflict, "taken");
+        assert_eq!(rig.engine.resolve_conflict(true), Some(1), "replaced");
+        assert_eq!(rig.engine.mappings.len(), 2, "the old one is gone");
+        rig.engine.arm_relearn(1);
+        assert_eq!(
+            rig.push(PadAxis::LeftTrigger, 0.9),
+            Outcome::Learned(1),
+            "another source"
+        );
+        assert!(!rig.engine.mappings[1].is_rate(), "a trigger follows");
+        assert_eq!(rig.engine.mappings[1].takeover, Takeover::Jump, "at once");
+        Ok(())
+    }
+
+    #[test]
+    fn a_stick_learned_for_an_xy_pad_drives_both_ways() -> Result<()> {
+        let mut rig = Rig::new()?;
+        rig.scene.set(5, None, &[0.5, 5.0]);
+        rig.engine.arm_new(Target::control("pad"));
+        assert_eq!(
+            rig.push(PadAxis::RightY, 1.0),
+            Outcome::Learned(1),
+            "learned"
+        );
+        assert_eq!(rig.engine.mappings.len(), 2, "one for each way");
+        rig.push(PadAxis::RightX, -1.0);
+        rig.push(PadAxis::RightY, 1.0);
+        rig.second(60);
+        rig.second(60);
+        assert_eq!((rig.at(5, 0), rig.at(5, 1)), (0.0, 10.0), "a corner");
+        // Again is no second pair, and for something else it is asked about.
+        rig.engine.arm_new(Target::control("pad"));
+        rig.push(PadAxis::RightX, 1.0);
+        assert_eq!(rig.engine.mappings.len(), 2, "already there");
+        rig.engine.mappings.clear();
+        rig.map_axis(PadAxis::RightY, Target::control("speed"));
+        rig.engine.arm_new(Target::control("pad"));
+        assert_eq!(
+            rig.push(PadAxis::RightX, 1.0),
+            Outcome::Conflict,
+            "Y is taken"
+        );
+        assert_eq!(
+            rig.engine
+                .conflict()
+                .map(|c| (c.source.clone(), c.existing)),
+            Some((stick(PadAxis::RightY), 0)),
+            "it says which"
+        );
+        rig.engine.resolve_conflict(true);
+        let targets: Vec<String> = rig
+            .engine
+            .mappings
+            .iter()
+            .map(|m| m.target.label())
+            .collect();
+        assert_eq!(targets.len(), 2, "{targets:?}");
+        assert!(!targets.contains(&"speed".to_string()), "{targets:?}");
+        // A trigger has one direction, and stays one mapping.
+        rig.engine.mappings.clear();
+        rig.engine.arm_new(Target::control("pad"));
+        rig.push(PadAxis::LeftTrigger, 1.0);
+        assert_eq!(rig.engine.mappings.len(), 1, "one");
+        Ok(())
+    }
+
+    #[test]
+    fn nothing_runs_on_when_a_stick_is_let_go_unheard() -> Result<()> {
+        let pushed = || -> Result<Rig> {
+            let mut rig = Rig::new()?;
+            rig.map_axis(PadAxis::LeftX, Target::control("speed"));
+            rig.push(PadAxis::LeftX, 1.0);
+            Ok(rig)
+        };
+        // Its mapping was off when it was let go.
+        let mut rig = pushed()?;
+        rig.engine.mappings[0].enabled = false;
+        rig.second(10);
+        rig.push(PadAxis::LeftX, 0.0);
+        rig.engine.mappings[0].enabled = true;
+        rig.second(10);
+        assert_eq!(rig.at(0, 0), 5.0, "off");
+        // Learn was listening.
+        let mut rig = pushed()?;
+        rig.engine.arm_new(Target::control("glow"));
+        rig.push(PadAxis::LeftX, 0.0);
+        rig.engine.cancel_learn();
+        rig.second(10);
+        assert_eq!(rig.at(0, 0), 5.0, "learn");
+        // The pad went away.
+        let mut rig = pushed()?;
+        rig.engine.pad_lost("another pad");
+        rig.second(1);
+        assert!(rig.at(0, 0) > 5.0, "not this one");
+        let at = rig.at(0, 0);
+        rig.engine.pad_lost("xbox");
+        rig.second(10);
+        assert_eq!(rig.at(0, 0), at, "unplugged");
+        // The scene without the control was playing.
+        let mut rig = pushed()?;
+        let mut elsewhere = Banks {
+            scene: None,
+            meta: None,
+        };
+        let mut out = Vec::new();
+        rig.engine.handle(
+            &stick(PadAxis::LeftX),
+            Signal::Push(0.0),
+            &mut elsewhere,
+            &mut out,
+        );
+        rig.second(10);
+        assert_eq!(rig.at(0, 0), 5.0, "another scene");
+        Ok(())
+    }
+
+    #[test]
+    fn a_stick_moves_the_staged_deck_from_where_it_is() -> Result<()> {
+        let mut rig = Rig::new()?;
+        rig.map_axis(PadAxis::LeftX, Target::Deck).speed = 0.5;
+        rig.engine.set_deck(Some(0.25));
+        rig.push(PadAxis::LeftX, 1.0);
+        assert!(rig.out.is_empty(), "no jump: {:?}", rig.out);
+        rig.second(60);
+        let Some(Output::DeckMix(mix)) = rig.out.last() else {
+            return Err(anyhow!("no mix: {:?}", rig.out));
+        };
+        assert!(close_to(f32::from(*mix) / 65535.0, 0.75), "{mix}");
         Ok(())
     }
 }

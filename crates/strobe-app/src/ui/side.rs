@@ -307,7 +307,7 @@ fn status_strip(
     });
 }
 
-/// Pause, or Resume and Step while paused (D1286). None with a playlist
+/// Pause, or Resume and Step while paused (D1330). None with a playlist
 /// loaded, whose control is Hold, or with no scene playing.
 fn pause_buttons(ui: &mut Ui, model: &Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
     let paused = model.transport.paused;
@@ -317,12 +317,12 @@ fn pause_buttons(ui: &mut Ui, model: &Model<'_>, theme: &Palette, actions: &mut 
     let (icon, tip) = if paused {
         (
             Icon::Play,
-            "Resume the scene (P; Ctrl+Shift+P while typing)",
+            "Resume the scene (P; Ctrl+Shift+Space while typing)",
         )
     } else {
         (
             Icon::Pause,
-            "Pause the scene: the output stays on this frame (P; Ctrl+Shift+P while typing)",
+            "Pause the scene: the output stays on this frame (P; Ctrl+Shift+Space while typing)",
         )
     };
     if widgets::icon_button(ui, theme, icon, tip).clicked() {
@@ -377,8 +377,11 @@ fn audio_reading(
     reserve: f32,
 ) {
     let audio = &model.audio;
-    let colour = if audio.live {
+    let heard = audio.live && audio.playing;
+    let colour = if heard {
         theme.success
+    } else if audio.live {
+        theme.text_faint
     } else if audio.can_capture {
         theme.warning
     } else {
@@ -389,7 +392,7 @@ fn audio_reading(
     let level = audio_level(audio.input_rms);
     let room = (ui.available_width() - reserve - icons::DISCLOSURE).max(0.0);
     let meter_width = room.clamp(24.0, 220.0);
-    let fill = if audio.live {
+    let fill = if heard {
         theme.accent
     } else {
         theme.text_faint

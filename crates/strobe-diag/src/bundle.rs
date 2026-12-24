@@ -612,16 +612,17 @@ pub fn start(job: Job) {
 
 /// Opens `path` (a folder or a file) with the system's own opener, without
 /// waiting for it.
+///
+/// # Errors
+///
+/// When nothing is at `path` (Explorer is not asked: it opens Documents for
+/// a path it cannot find, and says nothing), when Explorer could not open the
+/// path that is there, or when the opener does not start.
 pub fn open_in_system(path: &Path) -> io::Result<()> {
-    let program = if cfg!(windows) {
-        "explorer"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    std::process::Command::new(program)
-        .arg(path)
+    let path = std::path::absolute(path)?;
+    fs::metadata(&path)?;
+    let path = openable(&path).map_err(io::Error::other)?;
+    opener(&path)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -629,10 +630,161 @@ pub fn open_in_system(path: &Path) -> io::Result<()> {
         .map(drop)
 }
 
+/// `path`, a whole path, in a form Explorer opens, or why there is none
+/// (D1296). For these it opens Documents and says nothing, as for a path that
+/// is not there: one over 260 characters, however it is written, and one with
+/// a folder ending in a dot or a last name ending in a space, which only the `\\?\` form can say.
+#[cfg(windows)]
+fn openable(path: &Path) -> Result<PathBuf, String> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::path::{Component, Prefix};
+    /// The longest path Windows 10's Explorer opened, in UTF-16 units.
+    const LONGEST: usize = 260;
+    let mut parts = path.components();
+    let plain = match parts.next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::VerbatimDisk(drive) => Some(PathBuf::from(format!("{}:\\", char::from(drive)))),
+            Prefix::VerbatimUNC(server, share) => {
+                let mut root = std::ffi::OsString::from("\\\\");
+                root.push(server);
+                root.push("\\");
+                root.push(share);
+                root.push("\\");
+                Some(PathBuf::from(root))
+            }
+            Prefix::Verbatim(_) | Prefix::DeviceNS(_) | Prefix::UNC(..) | Prefix::Disk(_) => None,
+        },
+        Some(
+            Component::RootDir | Component::CurDir | Component::ParentDir | Component::Normal(_),
+        )
+        | None => None,
+    };
+    let path = plain.map_or_else(
+        || path.to_path_buf(),
+        |mut root| {
+            root.extend(parts.filter(|part| *part != Component::RootDir));
+            root
+        },
+    );
+    let length = path.as_os_str().encode_wide().count();
+    if length > LONGEST {
+        return Err(format!(
+            "Explorer opens paths of up to {LONGEST} characters and this one has {length}"
+        ));
+    }
+    if std::path::absolute(&path).ok().as_ref() != Some(&path) {
+        return Err("Explorer cannot open a name that ends in a dot or a space".to_string());
+    }
+    Ok(path)
+}
+
+/// `path` as it is: the other systems' openers take any.
+#[cfg(not(windows))]
+#[expect(clippy::unnecessary_wraps, reason = "Windows' form of it can refuse")]
+fn openable(path: &Path) -> Result<PathBuf, String> {
+    Ok(path.to_path_buf())
+}
+
+/// The command that shows `path`, a whole path, to a person.
+///
+/// Explorer reads its command line itself: an unquoted comma or equals sign
+/// ends the path there, and it opens Documents instead of
+/// `C:\Users\Smith,Jo\...`. The usual quoting only quotes for spaces, so the
+/// quotes are written here (D1290). A Windows path cannot hold a quote.
+#[cfg(windows)]
+fn opener(path: &Path) -> std::process::Command {
+    use std::os::windows::process::CommandExt as _;
+    let mut quoted = std::ffi::OsString::from("\"");
+    quoted.push(path);
+    quoted.push("\"");
+    let mut command = std::process::Command::new("explorer");
+    command.raw_arg(quoted);
+    command
+}
+
+/// The command that shows `path`, a whole path, to a person.
+#[cfg(not(windows))]
+fn opener(path: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    });
+    command.arg(path);
+    command
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use anyhow::Result;
+
+    #[test]
+    fn a_folder_that_is_not_there_is_said_not_opened_as_documents() {
+        let missing = std::env::temp_dir().join("strobe-no-such-folder").join("x");
+        assert!(
+            open_in_system(&missing).is_err(),
+            "Explorer would open Documents and Strobe would say it opened the folder"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_explorer_cannot_open_is_said_not_opened_as_documents() -> Result<()> {
+        let of = |length: usize| {
+            let mut path = String::from("C:\\");
+            path.push_str(&"d".repeat(length - path.len()));
+            PathBuf::from(path)
+        };
+        assert_eq!(openable(&of(260)), Ok(of(260)), "the longest it opens");
+        assert!(openable(&of(261)).is_err(), "one more");
+        for (given, plain) in [
+            (r"\\?\C:\Sets\Friday", r"C:\Sets\Friday"),
+            (r"\\?\UNC\server\share\Sets", r"\\server\share\Sets"),
+            (r"\\server\share\Sets", r"\\server\share\Sets"),
+            (r"C:\", r"C:\"),
+        ] {
+            assert_eq!(
+                openable(Path::new(given)),
+                Ok(PathBuf::from(plain)),
+                "{given}"
+            );
+        }
+        for given in [
+            r"\\?\C:\Sets\Set 1.",
+            r"\\?\C:\Sets\Set 1.\in it",
+            r"\\?\C:\Sets\Set 2 ",
+        ] {
+            let refused = openable(Path::new(given));
+            assert!(refused.is_err(), "{given}: {refused:?}");
+        }
+        // On the disk, as Open folder asks it.
+        let root = std::env::temp_dir().join(format!("strobe-too-long-{}", std::process::id()));
+        let deep = root.join("d".repeat(120)).join("e".repeat(120));
+        fs::create_dir_all(&deep)?;
+        let refused = open_in_system(&deep).err().map(|error| error.to_string());
+        fs::remove_dir_all(&root)?;
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|why| why.contains("260 characters")),
+            "it is there, and is not opened as something else: {refused:?}"
+        );
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn explorer_gets_a_path_with_commas_whole() -> Result<()> {
+        let path = std::path::absolute("C:/Users/Smith,Jo/a=b/100% [x] & y")?;
+        // `Command`'s debug form is the command line as it will be given.
+        let line = format!("{:?}", opener(&path));
+        assert!(
+            line.ends_with(r#""C:\Users\Smith,Jo\a=b\100% [x] & y""#),
+            "quoted whole, with backslashes: {line}"
+        );
+        Ok(())
+    }
 
     fn found(path: &str, size: u64) -> Found {
         Found {

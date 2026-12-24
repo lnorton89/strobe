@@ -53,6 +53,7 @@ postcard.workspace = true
 flate2.workspace = true
 egui_glow.workspace = true
 egui-winit.workspace = true
+arboard.workspace = true
 egui-material3.workspace = true
 jiff.workspace = true
 serde.workspace = true

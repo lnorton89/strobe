@@ -1,15 +1,17 @@
 // ============================================================================
 // Module:       strobe_io (library crate root)
-// Description:  Show control for Strobe: MIDI and OSC input on worker
-//               threads, the mapping model with learn and soft takeover, and
+// Description:  Show control for Strobe: MIDI, OSC and game controller
+//               input on worker threads, the mapping model with learn and soft takeover, and
 //               the Performance Macro set. No GL, no windows.
 //
-// Dependencies: strobe-scene, serde, serde_json, rosc, midir (feature midi)
+// Dependencies: strobe-scene, serde, serde_json, rosc, midir (feature midi),
+//               gilrs (feature gamepad, not Linux)
 // ============================================================================
 
 //! Show control (Phase 6, D170 to D177).
 //!
-//! A controller (a fader bank, a pad grid, a phone running TouchOSC) moves
+//! A controller (a fader bank, a pad grid, a phone running TouchOSC, a game
+//! controller) moves
 //! controls, recalls presets and runs transport commands. This crate is
 //! everything about that which is not the UI and not the renderer:
 //!
@@ -17,6 +19,7 @@
 //! |---|---|---|
 //! | MIDI bytes | [`message`] | parse note, CC, pitch bend, program change; a device name reduced to a key that survives a replug |
 //! | OSC bytes | [`osc`] | decode a datagram, bounded; the built-in `/strobe/...` address space |
+//! | game controllers | [`gamepad`], [`pad_worker`] | sticks, triggers and buttons by where they are; dead zone; the thread that hears them (D1320) |
 //! | events | [`event`] | what the workers deliver; [`Source`] and [`Signal`], the pair a mapping works on |
 //! | workers | [`hub`], [`midi`], [`listener`] | a MIDI thread (poll, open, hot-plug) and an OSC thread, one bounded queue |
 //! | clock | [`clock`] | tempo and running state from MIDI clock ticks (D915) |
@@ -30,11 +33,12 @@
 //! # How the app uses it
 //!
 //! ```text
-//! start     Hub::start(&midi, &osc)                       (two worker threads)
+//! start     Hub::start(&midi, &osc, &gamepad)             (three worker threads)
 //! per scene frame:
 //!           hub.drain(MAX, &mut events)                   (never blocks)
 //!           for each Event::Input: Source::of -> (source, signal)
 //!                                  engine.handle(&source, signal, &mut banks, &mut out)
+//!           engine.tick(dt, &mut banks, &mut out)         (sticks held over)
 //!           for each Output: the same Action a button would send
 //! ```
 //!
@@ -80,6 +84,7 @@ pub mod curve;
 pub mod engine;
 pub mod event;
 pub mod feedback;
+pub mod gamepad;
 pub mod hub;
 mod listener;
 pub mod macros;
@@ -89,13 +94,15 @@ mod midi;
 pub mod midi_feedback;
 mod midi_out;
 pub mod osc;
+pub mod pad_worker;
 pub mod takeover;
 pub mod target;
 
-pub use config::{MidiSettings, OscSettings, ShowControl};
+pub use config::{MidiSettings, OscSettings, PadSettings, ShowControl};
 pub use curve::Curve;
 pub use engine::{Armed, Banks, Conflict, Engine, Outcome, Output};
 pub use event::{Arg, DeviceInfo, Event, InputEvent, OscMessage, Signal, Source, Status};
+pub use gamepad::{AxisMode, PadAxis, PadButton, PadMessage};
 pub use hub::Hub;
 pub use macros::{Macro, MacroSet};
 pub use mapping::{ButtonMode, Encoder, Mapping};

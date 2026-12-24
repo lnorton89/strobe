@@ -98,7 +98,7 @@ const FINAL_PASS_CALL: &str = "textureFinalPass";
 /// The step the script's load-time frame takes: one frame at 60 Hz.
 const FIRST_FRAME_DT: f32 = 1.0 / 60.0;
 
-/// The one frame a step of a paused scene takes (D1286): the nominal 60 Hz
+/// The one frame a step of a paused scene takes (D1330): the nominal 60 Hz
 /// frame, whatever the output's rate.
 pub const STEP_DT: f32 = FIRST_FRAME_DT;
 
@@ -1028,7 +1028,7 @@ impl Session {
 
     /// Takes a freshly loaded session to the moment `from`, the same scene
     /// before an edit, stopped at, and draws it there without stepping
-    /// anything (D1287): the clock and an import's clock, the controls, the
+    /// anything (D1331): the clock and an import's clock, the controls, the
     /// pointer and date. The script starts over at that time, as a reload
     /// starts it. `FRAMECOUNT` counts from 0 again, so a shader that fills
     /// its buffers on the first frame does, and the buffers hold no history.

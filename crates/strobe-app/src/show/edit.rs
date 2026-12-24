@@ -126,8 +126,12 @@ pub fn apply(
             same
         }
         CueEdit::SetMedia(media) => {
-            FieldValue::Media(media.as_deref().map(std::path::PathBuf::from))
-                .write(cue_at(section, at.cue)?);
+            FieldValue::Media(
+                media
+                    .as_deref()
+                    .map(|path| crate::trusted::clean_path(path).into()),
+            )
+            .write(cue_at(section, at.cue)?);
             same
         }
         CueEdit::SetEnabled(enabled) => {

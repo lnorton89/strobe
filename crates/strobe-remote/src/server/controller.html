@@ -1202,7 +1202,7 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     document.body.setAttribute("data-held", state.held ? "true" : "false");
     var audio = AUDIO[state.audio_status] || AUDIO.unknown;
     $("f-audio").textContent = audio[0];
-    // Paused, the output shows one frame until the host resumes (D1286).
+    // Paused, the output shows one frame until the host resumes (D1330).
     $("f-output").textContent = (state.output_visible ? "Shown" : "Hidden") + (state.paused ? ", paused" : "");
     blackout = !!state.blackout;
     var button = $("blackout");

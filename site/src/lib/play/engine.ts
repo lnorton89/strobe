@@ -68,6 +68,8 @@ export interface Engine {
   setAudioSource(name: "synthetic" | "live" | "silent"): boolean;
   pushSamples(samples: Float32Array): void;
   setSampleRate(rate: number): void;
+  /** Whether the live input hears a room, and not only music (D1227). */
+  setMicrophone(microphone: boolean): void;
   audioScalars(): Float32Array;
   resize(width: number, height: number): void;
   restart(): void;

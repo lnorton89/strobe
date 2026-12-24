@@ -29,3 +29,7 @@ hound.workspace = true
 
 [lints]
 workspace = true
+
+[[example]]
+name = "listen"
+required-features = ["capture"]

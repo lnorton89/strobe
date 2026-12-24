@@ -67,6 +67,31 @@ GPUs.
 
 ## Results
 
+### 2026-12-23: a scene's own full-size frame under the render scale, before and after D1240, RX 580
+
+RX 580, `release-fast`, native GL, 59 Hz, synthetic audio, the output shown at 960x540, no
+prerender. Two imported scenes whose picture is a literal 1920x1080 buffer: a path trace read
+texel by texel (pinned, D280), and a ray march read by uv. The `perf:` line's minute.
+
+| Run | Before (bbbbe806) | After |
+|---|---|---|
+| path trace, first minute | 15.5 and 14.3 fps, GPU 61 ms, scale 1.00 | 55.9 fps, GPU 11.6 ms, scale 1.00 to 0.40 |
+| path trace, second minute | the same: nothing could lower it | 58.9 fps, 0 missed, GPU 10.4 ms, scale 0.40 |
+| ray march, first minute | 36.0 fps, 62.8% missed, GPU 18.4 ms, every drop undone as futile | 55.2 fps, 6.3% missed, GPU 10.9 ms, scale 0.65 to 1.00 |
+
+The first "before" run was on a quiet machine. The others shared it with builds that held the
+CPU at 100%, with Strobe at high priority, and the best of the runs is given: the worst were
+2.5 fps before and 38.7 after for the path trace, and 4.3 before for the ray march. On a quiet
+machine the scale should settle higher.
+
+Where the path trace's time goes (`strobe-bench`, 1920x1080, 90 frames, lowest of three): whole
+61.9 ms; its buffers at 1280x720 29.0 ms, at 960x540 16.7 ms; without the traced pass 1.6 ms.
+Half the march steps takes 30.5 ms. The same shader through ANGLE takes 45.0 ms on Direct3D 11
+and 41.4 ms on Vulkan: on native, the driver's compiler does badly with a loop over an eight-slot
+array of which two are used, and with that loop bounded at two, native takes 41.4 ms.
+
+At scale 1 the bench's frame is byte for byte the same before and after.
+
 ### 2026-12-22: programs new to the graphics driver, before and after D1178 (G-15), RX 580
 
 RX 580, `release-fast`, 06-feedback-trails playing on a shown output, a constant in every
@@ -2298,7 +2323,7 @@ Forty reactions are 0.005 % of a 60 fps frame. No frame allocates
 (`react::tests::a_frame_of_forty_reactions_allocates_nothing`), and none asks
 the driver anything. Not measured: the ThinkPad T480.
 
-## 2026-12-24: pause (D1286)
+## 2026-12-24: pause (D1330)
 
 A running scene takes the same path as before: one flag is read, and the
 advance is the same call. `cargo run --release -p strobe-bench -- --size

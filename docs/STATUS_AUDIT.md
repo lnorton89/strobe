@@ -449,8 +449,8 @@ driver, AMD.md Task A14, below).
 
 ## P1: performer-facing UI
 
-- [ ] Pause, step and the paused reload (D1286, D1287) on real hardware
-  (U-37). Built and tested on headless Mesa only: session tests (TIME,
+- [ ] Pause, step and the paused reload (D1330, D1331) on real hardware
+  (U-38). Built and tested on headless Mesa only: session tests (TIME,
   FRAMECOUNT and the feedback buffer stand, one step is one frame, a paused
   reload restores time and controls) and shell tests on the buttons, keys and
   marks. No Windows run, no real GPU, no projector.
@@ -1471,6 +1471,8 @@ what one still owes; the backlog's entries say what each change was.
 - [ ] The same with a real stuck driver, a hand load and the thumbnail pass.
 - [ ] MIDI: the releases on unplug (D1161), the clock's lost ticks (D1163) and
   its bar (D1155) on a real controller (P-04).
+- [ ] A real game controller: learned, used, unplugged and back mid-show (D1320
+  to D1324, P-31). Only a scripted one has been played.
 - [ ] Projector power: that a warming PT-DZ6700 reads as on over NTCONTROL
   (D1147, L-09).
 - [ ] Bars on real music (P-01, P-02, P-27): D1155's figures are generated

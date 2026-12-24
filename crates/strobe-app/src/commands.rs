@@ -236,7 +236,7 @@ pub enum CommandId {
     RestartCue,
     /// Go to the first cue of the next section (needs a playlist).
     SkipSection,
-    /// Stop the free-running scene on its frame, or let it run (D1286).
+    /// Stop the free-running scene on its frame, or let it run (D1330).
     TogglePause,
     /// Draw one frame of a paused scene.
     StepFrame,
@@ -377,7 +377,7 @@ impl CommandId {
             | Self::GenerateControls
             | Self::UndoControls
             | Self::ToggleControlsView => false,
-            // A pad must not freeze the projector mid-show (D1286).
+            // A pad must not freeze the projector mid-show (D1330).
             Self::TogglePause | Self::StepFrame => false,
             Self::NextScene
             | Self::PrevScene
@@ -524,7 +524,7 @@ impl CommandId {
             // The Editor is where a shader is stepped through.
             Self::TogglePause => Some(Chord {
                 shift: true,
-                ..Chord::command(Key::Letter('P'))
+                ..Chord::command(Key::Space)
             }),
             Self::StepFrame => Some(Chord {
                 shift: true,

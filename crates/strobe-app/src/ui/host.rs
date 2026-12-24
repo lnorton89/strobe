@@ -22,6 +22,7 @@
 //! `replace_native_texture` is avoided because it queues the replaced
 //! texture for deletion, which would delete the player's.
 
+use super::clipboard::{self, Clipboard};
 use egui::{TextureId, ViewportId, ViewportOutput};
 use egui_glow::{Painter, glow};
 use egui_winit::winit::event::WindowEvent;
@@ -50,6 +51,10 @@ impl From<egui_winit::accesskit_winit::Event> for UserEvent {
 pub struct UiHost {
     ctx: egui::Context,
     input: State,
+    /// Copy and paste, where they are not egui-winit's (D1294).
+    clipboard: Option<Clipboard>,
+    /// A paste refused for its length, until it is said.
+    refused: Option<String>,
     painter: Painter,
     shapes: Vec<egui::epaint::ClippedShape>,
     pixels_per_point: f32,
@@ -91,6 +96,8 @@ impl UiHost {
             event_loop.system_theme(),
             Some(painter.max_texture_side()),
         );
+        let clipboard = Clipboard::TAKEN_OVER.then(Clipboard::system);
+        input.set_clipboard_shortcuts(clipboard.is_none());
         // The adapter must exist before the window is first shown, or it
         // panics, and the release build aborts on a panic: a window that is
         // already up goes without a screen reader and says so.
@@ -102,6 +109,8 @@ impl UiHost {
         Ok(Self {
             ctx,
             input,
+            clipboard,
+            refused: None,
             painter,
             shapes: Vec::new(),
             pixels_per_point: 1.0,
@@ -157,6 +166,9 @@ impl UiHost {
     /// Runs one UI pass. Call [`Self::paint`] afterwards.
     pub fn run(&mut self, window: &Window, run_ui: impl FnMut(&mut egui::Ui)) {
         let mut raw_input = self.input.take_egui_input(window);
+        if let Some(clipboard) = &self.clipboard {
+            clipboard.shortcuts(&mut raw_input.events);
+        }
         if self.remote_painting {
             // The font atlas is as wide as the GPU allows (16384 on an
             // RX 580); the controller may be a 2012 laptop. egui lays its
@@ -171,8 +183,11 @@ impl UiHost {
         raw_input.focused = viewport_focused(self.remote_painting, raw_input.focused);
         self.remote_pass = !self.desktop_events.is_empty();
         raw_input.events.append(&mut self.desktop_events);
+        if let Some(refused) = clipboard::refuse_long(&self.ctx, &mut raw_input.events) {
+            self.refused = Some(refused);
+        }
         let egui::FullOutput {
-            platform_output,
+            mut platform_output,
             textures_delta,
             shapes,
             pixels_per_point,
@@ -206,6 +221,9 @@ impl UiHost {
                 }
             }
         }
+        if let Some(clipboard) = &self.clipboard {
+            clipboard.copies(&mut platform_output.commands);
+        }
         self.cursor = platform_output.cursor_icon;
         self.ime = platform_output.ime.map(|ime| {
             let caret = ime.cursor_rect;
@@ -215,6 +233,14 @@ impl UiHost {
         self.shapes = shapes;
         self.pixels_per_point = pixels_per_point;
         self.textures_delta.append(textures_delta);
+    }
+
+    /// A copy or a paste that could not be done since the last call, in
+    /// words for a notice.
+    pub fn clipboard_trouble(&mut self) -> Option<String> {
+        self.refused
+            .take()
+            .or_else(|| self.clipboard.as_ref().and_then(Clipboard::trouble))
     }
 
     /// The mouse cursor the last pass asked for, which the desktop paint

@@ -89,7 +89,7 @@ struct Scenario {
     playing: bool,
     failed: bool,
     blackout: bool,
-    /// The scene is paused (D1286).
+    /// The scene is paused (D1330).
     paused: bool,
     output_visible: bool,
     /// Shown, and minimised (D1176).
@@ -210,6 +210,10 @@ struct Scenario {
     /// The MAP pane has the first macro's options, the first mapping's
     /// options and the add form open (D467).
     map_open: bool,
+    /// Two game controllers are connected and one has mappings, the first
+    /// with its options open: a stick that pushes, a trigger that follows
+    /// and a button.
+    gamepads: bool,
     /// The About page's list of every crate is open (D491).
     credits_open: bool,
     /// Another Strobe controls this one, so the preview is off (D514).
@@ -295,6 +299,7 @@ const BASE: Scenario = Scenario {
     recent: false,
     settings_page: None,
     map_open: false,
+    gamepads: false,
     credits_open: false,
     preview_paused: false,
     import_results: false,
@@ -814,6 +819,12 @@ fn scenarios() -> Vec<Scenario> {
             ..BASE
         },
         Scenario {
+            name: "mappings pane with game controllers",
+            gamepads: true,
+            panes: &[Pane::Map],
+            ..BASE
+        },
+        Scenario {
             name: "mappings pane, no scene playing",
             mapped: true,
             playing: false,
@@ -1092,6 +1103,38 @@ fn meet_a_wide_fader(engine: &mut strobe_io::Engine, fader_first: bool) {
         &mut Vec::new(),
     );
     assert_eq!(outcome, Outcome::Conflict, "the two share a controller");
+}
+
+/// Two pads, one switched off, and what one of them moves.
+fn plug_in_gamepads(remote: &mut Remote) {
+    use strobe_io::{Mapping, PadAxis, PadButton, Source, Target};
+    let pad = |name: &str, enabled| strobe_io::DeviceInfo {
+        key: name.to_string(),
+        name: name.to_string(),
+        connected: enabled,
+        disabled: !enabled,
+        error: None,
+    };
+    remote.pads = vec![
+        pad("DualSense Wireless Controller", true),
+        pad("Xbox Wireless Controller", false),
+    ];
+    let device = Some("DualSense Wireless Controller".to_string());
+    let axis = |axis| Source::PadAxis {
+        device: device.clone(),
+        axis,
+    };
+    remote.engine.mappings.extend([
+        Mapping::new(axis(PadAxis::LeftX), Target::control("speed")),
+        Mapping::new(axis(PadAxis::RightTrigger), Target::control("warp")),
+        Mapping::new(
+            Source::PadButton {
+                device: device.clone(),
+                button: PadButton::South,
+            },
+            Target::command("next_scene"),
+        ),
+    ]);
 }
 
 fn sample_remote(mapped: bool) -> Result<Remote> {
@@ -1504,6 +1547,7 @@ fn draw_core(
     let mut scale = 1.0_f32;
     let mut reactivity = 1.0_f32;
     let mut speed = 1.0_f32;
+    let mut response = strobe_audio::response::Response::default();
     let mut delay = 0.0_f32;
     let mut import_text = String::new();
     let choice = DeviceChoice::DefaultInput;
@@ -1631,6 +1675,10 @@ fn draw_core(
     }
     let bindings = crate::commands::Bindings::default();
     let mut remote = sample_remote(scenario.mapped)?;
+    if scenario.gamepads {
+        plug_in_gamepads(&mut remote);
+        map_ui.selected = Some(0);
+    }
     if let Some(fader_first) = scenario.wide_conflict {
         meet_a_wide_fader(&mut remote.engine, fader_first);
     }
@@ -1641,9 +1689,11 @@ fn draw_core(
                 id,
                 kind: SenderKind::Ndi,
                 ndi_groups: "Public".to_string(),
+                ndi_fps: 24,
                 ..SenderPref::default()
             })
             .to_vec();
+        ui_state.sharing.live.size = Some([800, 600]);
         for mapping in &mut remote.engine.mappings {
             mapping.encoder = strobe_io::mapping::Encoder::SignBit;
         }
@@ -1896,9 +1946,13 @@ fn draw_core(
                 source: if scenario.audio_live {
                     "live: Default input"
                 } else {
-                    "synthetic (no input device)"
+                    "no input device"
                 },
                 live: scenario.audio_live,
+                playing: scenario.audio_live,
+                response: &mut response,
+                drops: strobe_audio::response::Sensitivity::Normal,
+                songs: strobe_audio::response::Sensitivity::Normal,
                 can_capture: scenario.audio_capture,
                 devices: &[],
                 choice: &choice,
@@ -3054,6 +3108,58 @@ fn the_mappings_pane_opens_a_macros_and_a_mappings_options_under_their_rows() ->
 }
 
 #[test]
+fn the_mappings_pane_lists_game_controllers_and_a_sticks_options() -> Result<()> {
+    let scenario = Scenario {
+        gamepads: true,
+        panes: &[Pane::Map],
+        ..BASE
+    };
+    let drawn = draw(scenario, (1440.0, 4000.0), 4)?;
+    let lines: Vec<String> = texts(&drawn)
+        .into_iter()
+        .map(|(_, line, _)| line.trim().to_string())
+        .collect();
+    for wanted in [
+        "Gamepads",
+        "DualSense Wireless Controller",
+        "Xbox Wireless Controller",
+        "Push to move",
+        "Speed",
+        "Dead zone",
+    ] {
+        assert!(
+            lines.iter().any(|line| line == wanted),
+            "{wanted:?} is drawn: {lines:?}"
+        );
+    }
+    // A stick that pushes never jumps, so there is no pickup to choose.
+    assert!(
+        !lines.iter().any(|line| line == "Takeover"),
+        "no takeover for a stick that pushes: {lines:?}"
+    );
+    Ok(())
+}
+
+/// The Gamepads group and a stick's options, for the pull request. Writes
+/// `gamepads.png` to the folder `STROBE_UI_SHOTS` names; without the
+/// variable it does nothing.
+#[test]
+fn the_gamepads_picture_when_asked() -> Result<()> {
+    let Some(dir) = std::env::var_os("STROBE_UI_SHOTS") else {
+        return Ok(());
+    };
+    let size = (1100.0, 1500.0);
+    let scenario = Scenario {
+        gamepads: true,
+        panes: &[Pane::Map],
+        ..BASE
+    };
+    let mut drawn = draw(scenario, size, 20)?;
+    shoot(&mut drawn, size, &PathBuf::from(dir).join("gamepads.png"))?;
+    Ok(())
+}
+
+#[test]
 fn every_row_settings_search_finds_is_drawn_on_its_page() -> Result<()> {
     use crate::ui::settings::SettingsPage;
     for page in SettingsPage::ALL {
@@ -3065,7 +3171,7 @@ fn every_row_settings_search_finds_is_drawn_on_its_page() -> Result<()> {
             panes: &[Pane::Settings],
             ..BASE
         };
-        let drawn = draw(scenario, (1600.0, 3600.0), 4)?;
+        let drawn = draw(scenario, (1600.0, 5200.0), 4)?;
         let lines: Vec<String> = texts(&drawn)
             .into_iter()
             .map(|(_, line, _)| line.trim().to_string())
@@ -3076,6 +3182,43 @@ fn every_row_settings_search_finds_is_drawn_on_its_page() -> Result<()> {
                 "{page:?} lists {title:?} in search but does not draw it: {lines:?}"
             );
         }
+    }
+    Ok(())
+}
+
+/// The other way round: what a row says, typed into the search, leads to its
+/// page. A row left out of the index is one a person cannot find (D1268).
+#[test]
+fn every_row_a_settings_page_draws_is_found_by_searching_for_it() -> Result<()> {
+    use crate::ui::settings::SettingsPage;
+    for page in SettingsPage::listed() {
+        // The Shortcuts rows are the commands, matched by name, and the
+        // About rows are credits, with nothing to set. A scene
+        // folder's row is its path and a found Strobe's is its name.
+        if page == SettingsPage::Shortcuts || page == SettingsPage::About {
+            continue;
+        }
+        crate::ui::form::ROWS.with_borrow_mut(Vec::clear);
+        let scenario = Scenario {
+            settings_page: Some(page),
+            panes: &[Pane::Settings],
+            ..BASE
+        };
+        // Only the rows it recorded are wanted.
+        drop(draw(scenario, (1600.0, 5200.0), 4)?);
+        let mut rows = crate::ui::form::ROWS.with_borrow_mut(std::mem::take);
+        rows.sort();
+        rows.dedup();
+        rows.retain(|row| row != crate::prefs::SceneFoldersPref::DEFAULT && row != "Lighting desk");
+        assert!(!rows.is_empty(), "{page:?} draws rows");
+        let lost: Vec<&String> = rows
+            .iter()
+            .filter(|row| !crate::ui::settings::tests::finds(row, page))
+            .collect();
+        assert!(
+            lost.is_empty(),
+            "{page:?} draws rows that searching for their own words does not find: {lost:?}"
+        );
     }
     Ok(())
 }
@@ -5478,6 +5621,27 @@ fn the_output_page_offers_to_add_a_sender_and_names_the_shared_size() -> Result<
     Ok(())
 }
 
+/// `--share-size 800x600` and `--ndi-fps 24` are none of the choices the
+/// dropdowns offer, and each still shows what is in effect (D1267).
+#[test]
+fn a_shared_size_and_rate_from_the_command_line_are_shown() -> Result<()> {
+    let scenario = Scenario {
+        settings_page: Some(crate::ui::settings::SettingsPage::Output),
+        panes: &[Pane::Settings],
+        extra_fields: true,
+        ..BASE
+    };
+    let drawn = draw(scenario, (1600.0, 3200.0), 6)?;
+    let rows = texts(&drawn);
+    for value in ["800 x 600", "24 fps"] {
+        assert!(
+            rows.iter().any(|(_, line, _)| line.contains(value)),
+            "{value:?} is in effect and drawn: {rows:?}"
+        );
+    }
+    Ok(())
+}
+
 /// The macro strip spans the bar: its last cell ends near the strip's
 /// right edge at a wide window, as the empty strip does.
 #[test]
@@ -7476,7 +7640,7 @@ fn a_right_click_makes_a_control_react_and_one_click_takes_it_off() -> Result<()
     for line in [
         "Reset to the default",
         "Pin as a macro",
-        "Map to MIDI or OSC",
+        "Map to MIDI, gamepad or OSC",
     ] {
         assert!(window.has(line)?, "the menu still offers {line:?}");
     }
@@ -7856,7 +8020,7 @@ fn the_reaction_pictures_when_asked() -> Result<()> {
     Ok(())
 }
 
-// ------------------------------------------------------ pause (D1286)
+// ------------------------------------------------------ pause (D1330)
 
 /// The buttons `scenario` offers at `size`, by name, and the words drawn.
 fn pause_screen(scenario: Scenario, size: (f32, f32)) -> Result<(Vec<String>, Vec<String>)> {
@@ -7876,8 +8040,8 @@ fn pause_screen(scenario: Scenario, size: (f32, f32)) -> Result<(Vec<String>, Ve
 #[test]
 fn a_paused_scene_is_marked_and_offers_resume_and_step() -> Result<()> {
     const PAUSE: &str =
-        "Pause the scene: the output stays on this frame (P; Ctrl+Shift+P while typing)";
-    const RESUME: &str = "Resume the scene (P; Ctrl+Shift+P while typing)";
+        "Pause the scene: the output stays on this frame (P; Ctrl+Shift+Space while typing)";
+    const RESUME: &str = "Resume the scene (P; Ctrl+Shift+Space while typing)";
     const STEP: &str = "Step one frame (O; Ctrl+Shift+O while typing)";
     let has = |buttons: &[String], name: &str| buttons.iter().any(|b| b == name);
     for size in [(1440.0, 900.0), (1366.0, 768.0)] {
@@ -7939,7 +8103,7 @@ fn pause_and_step_have_keys_and_the_chords_work_from_a_text_field() -> Result<()
             vec![press(egui::Key::F, egui::Modifiers::COMMAND)],
             Vec::new(),
             vec![press(
-                egui::Key::P,
+                egui::Key::Space,
                 egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
             )],
             vec![press(

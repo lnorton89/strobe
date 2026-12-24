@@ -6,7 +6,7 @@
 // Dependencies: crate::session (STEP_DT)
 // ============================================================================
 
-//! Pause is a skipped advance (D1286).
+//! Pause is a skipped advance (D1330).
 //!
 //! A paused scene is not advanced at all, so its `TIME`, `FRAMECOUNT`,
 //! script, audio uniforms and feedback buffers stand still, and the output

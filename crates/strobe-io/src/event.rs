@@ -4,13 +4,13 @@
 //               status reports, and the Source/Signal pair a mapping works
 //               on.
 //
-// Dependencies: crate::message; serde
+// Dependencies: crate::{message, gamepad}; serde
 // ============================================================================
 
 //! Events.
 //!
 //! The workers produce [`Event`]s: an [`InputEvent`] (a parsed MIDI message
-//! with the device it came from, or an OSC message) or a [`Status`] (a
+//! or a game controller's with the device it came from, or an OSC message) or a [`Status`] (a
 //! device appeared or went away, the listener is up or could not bind).
 //!
 //! The mapper does not care what kind of message it was. It cares *where it
@@ -33,6 +33,8 @@
 //! | OSC int | `Osc` | `Analog(x)` clamped to 0..1 (so 0 and 1 are a button) |
 //! | OSC true, false | `Osc` | `Button(b)` |
 //! | OSC nil, impulse, no arguments | `Osc` | `Button(true)` |
+//! | a pad's stick or trigger | `PadAxis` | `Push(value)`, -1..1 or 0..1 (D1321) |
+//! | a pad's button | `PadButton` | `Button(down)` |
 //!
 //! A *mapping's* source is a [`Source`] too, where a `device` of `None`
 //! means any device. [`Source::matches`] compares a mapping's source with a
@@ -41,6 +43,7 @@
 //!
 //! MIDI channels are `1..=16` in a source, as controllers label them.
 
+use crate::gamepad::{PadAxis, PadButton, PadMessage};
 use crate::message::MidiMessage;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
@@ -98,6 +101,13 @@ pub enum InputEvent {
     },
     /// An OSC message.
     Osc(OscMessage),
+    /// A game controller did something (D1320).
+    Pad {
+        /// The pad's key.
+        device: Arc<str>,
+        /// What it did.
+        message: PadMessage,
+    },
 }
 
 impl InputEvent {
@@ -106,11 +116,12 @@ impl InputEvent {
         match self {
             Self::Midi { device, message } => format!("{}  [{device}]", message.describe()),
             Self::Osc(message) => message.describe(),
+            Self::Pad { device, message } => format!("{}  [{device}]", message.describe()),
         }
     }
 }
 
-/// One MIDI device as the workers last saw it.
+/// One MIDI device or game controller as the workers last saw it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceInfo {
     /// The key mappings use ([`crate::message::device_key`]).
@@ -142,6 +153,14 @@ pub enum Status {
     OscStopped,
     /// The OSC listener could not bind or stopped receiving.
     OscError(String),
+    /// Game controllers cannot be heard at all (no driver, built without it).
+    PadsUnavailable(String),
+    /// The set of game controllers, or one's state, changed.
+    Pads(Vec<DeviceInfo>),
+    /// A game controller is there.
+    PadFound(String),
+    /// A game controller went away.
+    PadLost(String),
     /// Messages were dropped because the app was not draining fast enough.
     Dropped(u64),
 }
@@ -168,6 +187,9 @@ pub enum Signal {
     /// What an endless encoder did: the signed number of clicks since the
     /// last message, summed in the hub (D942).
     Delta(f32),
+    /// How far a sprung axis is pushed from its rest: a stick `-1..=1`, a
+    /// trigger `0..=1` (D1321). A mapping takes its dead zone off first.
+    Push(f32),
 }
 
 /// Where a message came from, or which messages a mapping answers to.
@@ -234,6 +256,22 @@ pub enum Source {
     Osc {
         /// The address, such as `/1/fader1`.
         address: String,
+    },
+    /// A game controller's stick, one direction of it, or its trigger.
+    PadAxis {
+        /// The pad, or any pad.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        /// Which axis.
+        axis: PadAxis,
+    },
+    /// A game controller's button (both its press and its release).
+    PadButton {
+        /// The pad, or any pad.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        /// Which button.
+        button: PadButton,
     },
 }
 
@@ -325,6 +363,17 @@ impl Source {
                         },
                         Signal::Button(true),
                     ),
+                })
+            }
+            InputEvent::Pad { device, message } => {
+                let device = Some(device.to_string());
+                Some(match *message {
+                    PadMessage::Axis { axis, value } => {
+                        (Self::PadAxis { device, axis }, Signal::Push(value))
+                    }
+                    PadMessage::Button { button, down } => {
+                        (Self::PadButton { device, button }, Signal::Button(down))
+                    }
                 })
             }
             InputEvent::Osc(message) => {
@@ -436,20 +485,42 @@ impl Source {
             ) => ca == cb && pa == pb && devices(da, db),
             (Self::Osc { address: a }, Self::Osc { address: b }) => a == b,
             (
+                Self::PadAxis {
+                    device: da,
+                    axis: aa,
+                },
+                Self::PadAxis {
+                    device: db,
+                    axis: ab,
+                },
+            ) => aa == ab && devices(da, db),
+            (
+                Self::PadButton {
+                    device: da,
+                    button: ba,
+                },
+                Self::PadButton {
+                    device: db,
+                    button: bb,
+                },
+            ) => ba == bb && devices(da, db),
+            (
                 Self::MidiCc { .. }
                 | Self::MidiNote { .. }
                 | Self::MidiPitchBend { .. }
                 | Self::MidiPressure { .. }
                 | Self::MidiKeyPressure { .. }
                 | Self::MidiProgram { .. }
-                | Self::Osc { .. },
+                | Self::Osc { .. }
+                | Self::PadAxis { .. }
+                | Self::PadButton { .. },
                 _,
             ) => false,
         }
     }
 
-    /// The device this source is restricted to, if it is a MIDI source that
-    /// names one.
+    /// The device this source is restricted to, if it is a MIDI or game
+    /// controller source that names one.
     pub fn device(&self) -> Option<&str> {
         match self {
             Self::MidiCc { device, .. }
@@ -457,7 +528,9 @@ impl Source {
             | Self::MidiPitchBend { device, .. }
             | Self::MidiPressure { device, .. }
             | Self::MidiKeyPressure { device, .. }
-            | Self::MidiProgram { device, .. } => device.as_deref(),
+            | Self::MidiProgram { device, .. }
+            | Self::PadAxis { device, .. }
+            | Self::PadButton { device, .. } => device.as_deref(),
             Self::Osc { .. } => None,
         }
     }
@@ -471,7 +544,9 @@ impl Source {
             | Self::MidiPitchBend { device, .. }
             | Self::MidiPressure { device, .. }
             | Self::MidiKeyPressure { device, .. }
-            | Self::MidiProgram { device, .. } => *device = None,
+            | Self::MidiProgram { device, .. }
+            | Self::PadAxis { device, .. }
+            | Self::PadButton { device, .. } => *device = None,
             Self::Osc { .. } => {}
         }
         any
@@ -486,7 +561,9 @@ impl Source {
             | Self::MidiPitchBend { device, .. }
             | Self::MidiPressure { device, .. }
             | Self::MidiKeyPressure { device, .. }
-            | Self::MidiProgram { device, .. } => *device = Some(key.to_string()),
+            | Self::MidiProgram { device, .. }
+            | Self::PadAxis { device, .. }
+            | Self::PadButton { device, .. } => *device = Some(key.to_string()),
             Self::Osc { .. } => {}
         }
         one
@@ -495,6 +572,26 @@ impl Source {
     /// Whether this is an OSC source.
     pub fn is_osc(&self) -> bool {
         matches!(self, Self::Osc { .. })
+    }
+
+    /// Whether this is a game controller's stick, trigger or button.
+    pub fn is_pad(&self) -> bool {
+        matches!(self, Self::PadAxis { .. } | Self::PadButton { .. })
+    }
+
+    /// The stick direction or trigger this is, if it is one.
+    pub fn pad_axis(&self) -> Option<PadAxis> {
+        match self {
+            Self::PadAxis { axis, .. } => Some(*axis),
+            Self::MidiCc { .. }
+            | Self::MidiNote { .. }
+            | Self::MidiPitchBend { .. }
+            | Self::MidiPressure { .. }
+            | Self::MidiKeyPressure { .. }
+            | Self::MidiProgram { .. }
+            | Self::Osc { .. }
+            | Self::PadButton { .. } => None,
+        }
     }
 
     /// What the source is, without the device: `CC 21 ch 1`, `/1/fader1`.
@@ -515,6 +612,8 @@ impl Source {
                 channel, program, ..
             } => format!("Program {program} ch {channel}"),
             Self::Osc { address } => address.clone(),
+            Self::PadAxis { axis, .. } => axis.label().to_string(),
+            Self::PadButton { button, .. } => button.label().to_string(),
         }
     }
 
@@ -530,12 +629,20 @@ impl Source {
             Self::MidiKeyPressure { note, .. } => format!("Press {note}"),
             Self::MidiProgram { program, .. } => format!("PC {program}"),
             Self::Osc { address } => address.clone(),
+            Self::PadAxis { axis, .. } => axis.tag().to_string(),
+            Self::PadButton { button, .. } => button.tag().to_string(),
         }
     }
 
-    /// The kind of source for a badge: `MIDI` or `OSC`.
+    /// The kind of source for a badge: `MIDI`, `OSC` or `GAMEPAD`.
     pub fn badge(&self) -> &'static str {
-        if self.is_osc() { "OSC" } else { "MIDI" }
+        if self.is_osc() {
+            "OSC"
+        } else if self.is_pad() {
+            "GAMEPAD"
+        } else {
+            "MIDI"
+        }
     }
 }
 
