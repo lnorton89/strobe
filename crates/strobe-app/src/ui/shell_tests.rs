@@ -2105,7 +2105,7 @@ fn draw_core(
 /// breaks is re-measured with
 /// `cargo test -p strobe-app --lib steady_frames -- --nocapture` and the
 /// new numbers recorded in BENCHMARKS.md, not raised blindly.
-const STEADY_STATES: [(&str, Scenario, u64); 4] = [
+const STEADY_STATES: [(&str, Scenario, u64); 5] = [
     (
         "Perform",
         Scenario {
@@ -2145,6 +2145,17 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             ..BASE
         },
         1220,
+    ),
+    (
+        "Editor",
+        Scenario {
+            name: "editor, steady",
+            panes: &[Pane::Inspector, Pane::Editor],
+            pinned: true,
+            mapped: true,
+            ..BASE
+        },
+        1245,
     ),
 ];
 
@@ -7998,7 +8009,7 @@ fn the_editor_pin_pictures_when_asked() -> Result<()> {
     };
     let dir = PathBuf::from(dir);
     let mut window = editor_window(true);
-    window.size = (1440.0, 900.0);
+    window.size = (1366.0, 768.0);
     shoot(
         &mut window.drawn()?,
         window.size,
