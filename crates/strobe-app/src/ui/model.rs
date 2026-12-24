@@ -1191,6 +1191,7 @@ mod tests {
 #[cfg(test)]
 mod kept_tests {
     use super::*;
+    use crate::colour_palettes::Act;
 
     /// Where what an action chose is kept.
     #[derive(Debug, PartialEq, Eq)]
@@ -1292,6 +1293,9 @@ mod kept_tests {
             Action::SetOutputVisible(_) | Action::ToggleFullscreen => ThisRun("D96"),
             Action::SetLanRemote(_) => ThisRun("D254"),
             Action::SetMedia(_) => ThisRun("D217"),
+            // Until the show, whose resume file names it, or a preset keeps it.
+            Action::Palette(Act::Choose(_) | Act::Next) => ThisRun("D1272"),
+            Action::Palette(Act::SaveDraft | Act::Delete(_)) => OwnFile,
             Action::SetDesktopAccess(_) => ThisRun("D275"),
             Action::Preview(_)
             | Action::ClosePreview
@@ -1394,6 +1398,7 @@ mod kept_tests {
             (Action::SetDesktopAccess(true), "D275"),
             (Action::SetOutputVisible(true), "D96"),
             (Action::SetMedia(None), "D217"),
+            (Action::Palette(Act::Choose(None)), "D1272"),
         ] {
             assert_eq!(
                 kept(&action),
