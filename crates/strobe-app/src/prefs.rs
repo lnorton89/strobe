@@ -1303,7 +1303,7 @@ impl Writer {
     }
 
     /// Writes what `rx` brings until it closes, trying a write that failed
-    /// again every [`RETRY`] and telling the operator once if it goes on
+    /// again every two seconds and telling the operator once if it goes on
     /// failing (D1264).
     fn run(mut self, rx: &std::sync::mpsc::Receiver<String>) {
         /// How long until a failed write is tried again.

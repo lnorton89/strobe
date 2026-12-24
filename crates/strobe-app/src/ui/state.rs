@@ -1189,14 +1189,7 @@ impl UiState {
         self.lan.hash(&mut hasher);
         self.sharing.saved.hash(&mut hasher);
         self.vr.saved.hash_into(&mut hasher);
-        self.audio.tempo_source.hash(&mut hasher);
-        self.audio.device.hash(&mut hasher);
-        self.audio.tempo_reading.hash(&mut hasher);
-        for (device, pref) in &self.audio.devices {
-            device.hash(&mut hasher);
-            pref.channels.hash(&mut hasher);
-            pref.delay_ms.hash(&mut hasher);
-        }
+        hash_shown(&self.audio, &mut hasher);
         self.remote.trust_file.hash(&mut hasher);
         self.remote.use_trust.hash(&mut hasher);
         self.remote.host.hash(&mut hasher);
@@ -1258,6 +1251,21 @@ impl UiState {
             saver.finish(Duration::from_secs(2));
         }
     }
+}
+
+/// Feeds all of `value` to `hasher` as its debug text, without building the
+/// text: a field added to it later is noticed with nothing to remember here
+/// (D1268).
+fn hash_shown(value: &impl std::fmt::Debug, hasher: &mut impl Hasher) {
+    struct Into<'a, H>(&'a mut H);
+    impl<H: Hasher> std::fmt::Write for Into<'_, H> {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0.write(text.as_bytes());
+            Ok(())
+        }
+    }
+    // Writing to a hasher cannot fail.
+    let _ = std::fmt::Write::write_fmt(&mut Into(hasher), format_args!("{value:?}"));
 }
 
 /// Whether `STROBE_REDUCED_MOTION` asks for reduced motion.

@@ -3063,7 +3063,7 @@ fn every_row_settings_search_finds_is_drawn_on_its_page() -> Result<()> {
             panes: &[Pane::Settings],
             ..BASE
         };
-        let drawn = draw(scenario, (1600.0, 3600.0), 4)?;
+        let drawn = draw(scenario, (1600.0, 5200.0), 4)?;
         let lines: Vec<String> = texts(&drawn)
             .into_iter()
             .map(|(_, line, _)| line.trim().to_string())
@@ -3097,7 +3097,7 @@ fn every_row_a_settings_page_draws_is_found_by_searching_for_it() -> Result<()> 
             ..BASE
         };
         // Only the rows it recorded are wanted.
-        drop(draw(scenario, (1600.0, 3600.0), 4)?);
+        drop(draw(scenario, (1600.0, 5200.0), 4)?);
         let mut rows = crate::ui::form::ROWS.with_borrow_mut(std::mem::take);
         rows.sort();
         rows.dedup();
