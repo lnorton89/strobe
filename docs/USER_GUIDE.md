@@ -286,6 +286,10 @@ Master, Reactivity and Audio speed.
 A preset saves what reacts as well as the values, so a playlist cue with a
 preset brings its reactions. A cue without one starts still.
 
+A playlist that resumes after a restart brings back its scene's values and
+reactions. A scene opened by itself starts as it was made, or as its preset
+called *default* says, so save one by that name for a look you want back.
+
 **Flashing.** An LFO turns at most three times a second, and a switch, list or
 button is moved by a reaction no more often than that. A slider that follows
 hits has no such limit, so keep the amount low on brightness and the like when

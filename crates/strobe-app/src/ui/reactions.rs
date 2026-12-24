@@ -186,7 +186,13 @@ pub fn sentence(reaction: &Reaction) -> String {
             };
             match follow {
                 Follow::Hits => format!("each hit in {what}"),
-                Follow::Level => format!("how loud {what} is"),
+                Follow::Level => {
+                    let verb = match band {
+                        Band::All | Band::Bass => "is",
+                        Band::Mid | Band::MidHigh | Band::High => "are",
+                    };
+                    format!("how loud {what} {verb}")
+                }
             }
         }
         Source::Event { event } => match event {
@@ -632,5 +638,30 @@ fn note(kind: ControlKind, reaction: &Reaction) -> Option<&'static str> {
             strobe_scene::control::Mode::Plain | strobe_scene::control::Mode::Smooth => None,
         },
         ControlKind::Toggle { smooth: true } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_band_is_said_in_the_number_it_has() {
+        for (band, words) in [
+            (Band::Bass, "Reacts to how loud the bass is, +50%"),
+            (Band::High, "Reacts to how loud the highs are, +50%"),
+        ] {
+            let reaction = Reaction {
+                source: Source::Band {
+                    band,
+                    follow: Follow::Level,
+                },
+                attack: 0.0,
+                release: 0.0,
+                amount: 0.5,
+                axes: Axes::Both,
+            };
+            assert_eq!(sentence(&reaction), words, "{band:?}");
+        }
     }
 }

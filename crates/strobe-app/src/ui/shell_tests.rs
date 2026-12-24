@@ -7394,6 +7394,7 @@ fn the_tag_editor_shows_the_whole_word_cancel() -> Result<()> {
 /// frames so far, finds what it needs and adds its events (D1224).
 struct Drive {
     scenario: Scenario,
+    size: (f32, f32),
     frames: Vec<Vec<egui::Event>>,
 }
 
@@ -7408,12 +7409,13 @@ impl Drive {
         };
         Self {
             scenario,
+            size: Self::SIZE,
             frames: vec![Vec::new(); 3],
         }
     }
 
     fn drawn(&self) -> Result<Drawn> {
-        draw_events_with(self.scenario, Self::SIZE, self.frames.clone(), true)
+        draw_events_with(self.scenario, self.size, self.frames.clone(), true)
     }
 
     /// Where `line` is drawn now: the last one painted, which is a menu's
@@ -7731,6 +7733,68 @@ fn esc_gives_the_keyboard_back_to_the_row_its_menu_key_was_pressed_on() -> Resul
         drawn.stops.last().and_then(|stop| stop.name.clone()),
         Some("Speed".to_string()),
         "back on the slider"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_menu_key_brings_a_row_out_of_sight_back_before_its_menu() -> Result<()> {
+    // Found on a laptop (D1224): the menu of a row scrolled away lay on the
+    // row in its place, and pinned the one nobody saw.
+    let mut window = Drive::new();
+    window.size = (1440.0, 640.0);
+    for _ in 0..60 {
+        window.frames.extend(tap(egui::Key::Tab));
+        if window
+            .drawn()?
+            .stops
+            .last()
+            .is_some_and(|stop| stop.name.as_deref() == Some("Speed") && stop.rect.bottom() < 480.0)
+        {
+            break;
+        }
+    }
+    let row = |window: &Drive| -> Result<Rect> {
+        window
+            .drawn()?
+            .stops
+            .last()
+            .filter(|stop| stop.name.as_deref() == Some("Speed"))
+            .map(|stop| stop.rect)
+            .ok_or_else(|| anyhow::anyhow!("Speed has not got the keyboard"))
+    };
+    let home = row(&window)?;
+    window.then(vec![
+        vec![egui::Event::PointerMoved(home.center())],
+        vec![egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -2000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    ]);
+    window.frames.extend(vec![Vec::new(); 60]);
+    let title = |window: &Drive| -> Result<Option<Rect>> {
+        Ok(window.drawn()?.shapes.iter().find_map(|clipped| {
+            if let egui::Shape::Text(text) = &clipped.shape
+                && text.galley.text() == "Speed"
+            {
+                let ink = text.visual_bounding_rect();
+                (ink.bottom() < 480.0 && clipped.clip_rect.contains_rect(ink)).then_some(ink)
+            } else {
+                None
+            }
+        }))
+    };
+    assert_eq!(title(&window)?, None, "the row is scrolled away");
+    window.key(egui::Key::Menu);
+    window.frames.extend(vec![Vec::new(); 60]);
+    let there = title(&window)?.ok_or_else(|| anyhow::anyhow!("the row did not come back"))?;
+    let menu = window.find("React to the music")?;
+    assert!(
+        (menu.y - there.center().y).abs() < 140.0,
+        "the menu is at its row: {menu:?}, {there:?}"
     );
     Ok(())
 }
