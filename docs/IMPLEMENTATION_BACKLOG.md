@@ -244,7 +244,7 @@
 - **Work:** add source tabs, dirty state, compile/validation feedback, line/column diagnostics, jump-to-error from the failure panel, safe save/backup/restore, and a clear distinction between editing a source file and changing the active runtime scene.
 - **Acceptance:** a fixture can be edited, validated, saved, reloaded and restored; compile failure keeps the last good scene live; no shader compiles are triggered from UI paint or on an unintended live frame.
 
-### U-37 Pinned code ranges and line numbers in the Editor
+### U-39 Pinned code ranges and line numbers in the Editor
 - **Status:** Built (D1328, D1329): a selection is pinned with the header's Pin selection or Ctrl+Shift+P, several at once across a scene's files; pins are tinted, listed as chips that jump to or remove them, kept on their text as the files change, and read back as excerpts (`Doc::excerpt`, `EditorPanel::excerpts`); the code has line numbers. Tests: `editor::pins`, and the shell tests on selecting, pinning, removing and jumping, with pins in the every-size sweeps and the Tab walk. Seen headless on llvmpipe only. Left: a check on real Windows and the T480; the assistant panel that sends the excerpts.
 - **Priority and effort:** P2, M.
 - **Work:** (1) try selecting and pinning with a real mouse and keyboard on Windows; (2) the chat panel that refers to pins.
