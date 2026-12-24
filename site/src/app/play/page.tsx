@@ -31,7 +31,8 @@ export default async function PlayPage() {
             Strobe&apos;s own scene player, compiled to WebAssembly and drawing on WebGL2, so a
             scene and its errors behave as they do in the app. Pick a scene from Open, or edit
             the shader and it recompiles as you type. A synthetic 120 BPM track drives the audio
-            until you choose your microphone or a file. Generate controls measures the numbers
+            until you choose your microphone, a file or, in Chrome and Edge on a computer, the
+            sound of another tab. Generate controls measures the numbers
             in a shader, as the app does, and proposes the ones that change the picture.
           </p>
           <p>
