@@ -67,8 +67,8 @@ pub mod logger;
 #[expect(
     unsafe_code,
     reason = "the crash handler's unsafe entry point, Windows' power request, the display's state and wake, a \
-              thread's priority, and the console control handler, each a leaf (D41, D541, D556, \
-              D1055, D1167)"
+              thread's priority, the console control handler, and the window that hears a shutdown, \
+              each a leaf (D41, D541, D556, D1055, D1167, D1281)"
 )]
 mod native;
 pub mod notify;
@@ -79,6 +79,7 @@ pub mod process;
 pub mod report;
 pub mod restart;
 mod rotate;
+pub mod session_end;
 pub mod stall;
 pub mod system;
 pub mod threads;

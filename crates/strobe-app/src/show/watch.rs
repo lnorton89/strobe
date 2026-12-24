@@ -27,8 +27,13 @@
 //!
 //! The app's own saves (the Generate dialog's Save) call
 //! [`Watch::accept`] so they do not reload themselves.
+//!
+//! The look itself is [`Looker`]'s, on a thread of its own: a playlist on a
+//! network drive that stops answering, or a disk that has to spin up, would
+//! hold the frame loop for as long as the system waits for it (D1280).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::SystemTime;
 
 /// Seconds between polls.
@@ -53,6 +58,59 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
         modified: meta.modified().ok()?,
         len: meta.len(),
     })
+}
+
+/// Looks at one file off the frame loop. Dropping it ends its thread, or
+/// leaves it to end when the drive it waits for answers.
+#[derive(Debug)]
+pub struct Looker {
+    ask: Sender<()>,
+    found: Receiver<Option<Stamp>>,
+    waiting: bool,
+}
+
+impl Looker {
+    /// Starts the thread that looks at `path`. Without one (it could not
+    /// start) nothing is ever found, and the file's changes go unseen.
+    pub fn start(path: PathBuf) -> Self {
+        Self::with(move || stamp(&path))
+    }
+
+    fn with(mut look: impl FnMut() -> Option<Stamp> + Send + 'static) -> Self {
+        let (ask, asked) = channel::<()>();
+        let (answer, found) = channel();
+        let spawned = std::thread::Builder::new()
+            .name("strobe-playlist-watch".to_string())
+            .spawn(move || {
+                while asked.recv().is_ok() {
+                    if answer.send(look()).is_err() {
+                        break;
+                    }
+                }
+            });
+        if let Err(error) = spawned {
+            log::warn!("the playlist file is not watched for changes: {error}");
+        }
+        Self {
+            ask,
+            found,
+            waiting: false,
+        }
+    }
+
+    /// Asks for a look, unless one is still under way.
+    pub fn ask(&mut self) {
+        if !self.waiting {
+            self.waiting = self.ask.send(()).is_ok();
+        }
+    }
+
+    /// What the look found, once.
+    pub fn answer(&mut self) -> Option<Option<Stamp>> {
+        let found = self.found.try_recv().ok()?;
+        self.waiting = false;
+        Some(found)
+    }
 }
 
 /// The watcher's state.
@@ -163,6 +221,38 @@ mod tests {
         watch.accept(stamp_at(200, 900));
         assert!(!watch.check(stamp_at(200, 900)), "our own write");
         assert!(!watch.check(stamp_at(200, 900)), "still not a change");
+    }
+
+    #[test]
+    fn a_drive_that_does_not_answer_holds_up_nobody() -> anyhow::Result<()> {
+        use std::time::Instant;
+        let (release, held) = channel::<()>();
+        // A share whose server is gone: the call returns when Windows gives up.
+        let mut looker = Looker::with(move || {
+            let _ = held.recv();
+            stamp_at(100, 500)
+        });
+        let began = Instant::now();
+        for _ in 0..1000 {
+            looker.ask();
+            assert_eq!(looker.answer(), None, "no answer yet");
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "a thousand frames asked and none waited"
+        );
+        release.send(())?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let found = loop {
+            if let Some(found) = looker.answer() {
+                break found;
+            }
+            anyhow::ensure!(Instant::now() < deadline, "the answer never came");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(found, stamp_at(100, 500), "the answer, when it comes");
+        assert_eq!(looker.answer(), None, "one look at a time");
+        Ok(())
     }
 
     #[test]

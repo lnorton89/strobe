@@ -582,6 +582,8 @@ pub struct Show {
     hold_start: bool,
     save: SaveTimer,
     watch: Option<Watch>,
+    /// Looks at the file for `watch`, off the frame loop.
+    looker: Option<watch::Looker>,
     compiles_baseline: u64,
     runtime_compiles: u64,
     /// The precompile has ended for the run (D1113): what is not compiled
@@ -632,6 +634,7 @@ impl Show {
         let timeline = Timeline::from_playlist(&playlist, &TimelineConfig::default());
         let clock = PlaylistClock::new(timeline, ClockConfig::default());
         let watch = source.as_deref().map(|path| Watch::new(watch::stamp(path)));
+        let looker = source.clone().map(watch::Looker::start);
         let file_key = source.as_deref().map(strobe_playlist::file_key);
         let mut show = Self {
             source,
@@ -679,6 +682,7 @@ impl Show {
             hold_start: false,
             save: SaveTimer::new(),
             watch,
+            looker,
             compiles_baseline: 0,
             runtime_compiles: 0,
             precompile_stopped: false,
@@ -2600,19 +2604,19 @@ impl Show {
 
     // ---- the file ----------------------------------------------------------
 
-    /// Counts `dt` and, once a second, looks at the playlist file. Returns
+    /// Counts `dt` and, once a second, has the playlist file looked at. Returns
     /// its path when it has been saved and has settled (D158).
     pub fn poll_file(&mut self, dt: f64) -> Option<PathBuf> {
         // Called every output frame: the path is cloned only when the file
         // has changed, not to find out whether it is time to look.
         let source = self.source.as_deref()?;
         let watch = self.watch.as_mut()?;
-        if !watch.due(dt) {
-            return None;
+        let looker = self.looker.as_mut()?;
+        if watch.due(dt) {
+            looker.ask();
         }
-        watch
-            .check(watch::stamp(source))
-            .then(|| source.to_path_buf())
+        let found = looker.answer()?;
+        watch.check(found).then(|| source.to_path_buf())
     }
 
     /// Records the file's current version as the one the show has.
@@ -2628,6 +2632,7 @@ impl Show {
             .parent()
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
         self.watch = Some(Watch::new(watch::stamp(&path)));
+        self.looker = Some(watch::Looker::start(path.clone()));
         self.file_key = Some(strobe_playlist::file_key(&path));
         self.source = Some(path);
     }

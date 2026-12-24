@@ -45,6 +45,12 @@ which backend proved a claim.
 
 ### In flight
 
+- **The operating-system sweep (D1280 to D1283, 2026-12-23).** A shutdown or a
+  log-off of Windows saves and closes like any exit; a fullscreen output whose
+  projector goes leaves the operator's screen and returns with it; saves wait for
+  a virus scanner or OneDrive; folders with commas open; the Editor keeps what
+  another program saved; paths are saved whole. Not checked: a real log-off, a
+  real unplug.
 - **Any control reacts (D1219 to D1224, 2026-12-23).** Right-click a control and
   it moves with a band, an event (beat, downbeat, drop, breakdown, new song) or an LFO, with
   attack, release and amount, round the value the operator set, which nothing

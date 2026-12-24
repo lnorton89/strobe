@@ -1152,6 +1152,9 @@ impl Saver {
 /// not an empty one.
 fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write as _;
+    /// How long the writer's own thread waits for a program that has the
+    /// file open: a cloud sync can take a second or two (D1280).
+    const PATIENCE: Duration = Duration::from_secs(3);
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("creating {}: {e}", parent.display()))?;
@@ -1168,7 +1171,7 @@ fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
         let _ = std::fs::remove_file(&temporary);
         return Err(format!("writing {}: {error}", temporary.display()));
     }
-    std::fs::rename(&temporary, path).map_err(|e| {
+    strobe_scene::replace::replace(&temporary, path, PATIENCE).map_err(|e| {
         // Best-effort cleanup; the rename's error is the one reported.
         let _ = std::fs::remove_file(&temporary);
         format!("replacing {}: {e}", path.display())

@@ -5,11 +5,12 @@
 //               its animation setting, the display's power state, the
 //               session's lock state and a mouse event that wakes a display
 //               (D1167), the priority of the calling thread,
-//               the error mode of a helper, and the console control handler
-//               of a console-less release build.
+//               the error mode of a helper, the console control handler
+//               of a console-less release build, and the hidden window that
+//               hears the Windows session end (D1281).
 //
 // Dependencies: crash-handler; windows-sys (Windows); crate::console,
-//               crate::display_power
+//               crate::display_power, crate::session_end
 // ============================================================================
 
 //! The native unsafe leaves.
@@ -27,7 +28,8 @@
 //! ([`crate::accessibility`]).
 //! `PowerSettingRegisterNotification`, `WTSQuerySessionInformationW` and
 //! `SendInput` find a display that is off and wake it (D1167,
-//! [`crate::display_power`]).
+//! [`crate::display_power`]). `RegisterClassW` and the four calls after it
+//! make the window that hears a shutdown (D1281, [`crate::session_end`]).
 //!
 //! This file follows the same leaf rules as `strobe-gfx/src/gl/`: one
 //! named, private-to-the-crate, **safe** function per unsafe operation;
@@ -417,6 +419,123 @@ fn power_setting(
     // its padding) is readable. It is copied before the callback returns, and
     // null is checked by `as_ref`.
     unsafe { setting.cast::<POWERBROADCAST_SETTING>().as_ref() }.copied()
+}
+
+/// Makes the hidden window and answers its messages for the life of the
+/// calling thread. `false` when Windows would not make it. A message-only
+/// window is not told that the session ends, so this is an ordinary
+/// top-level one that is never shown.
+#[cfg(windows)]
+pub(crate) fn run_session_window() -> bool {
+    let name: Vec<u16> = "StrobeSessionEnd\0".encode_utf16().collect();
+    if !register_session_class(&name) || !create_session_window(&name) {
+        return false;
+    }
+    while let Some(message) = next_message() {
+        dispatch(&message);
+    }
+    true
+}
+
+/// `RegisterClassW` for the hidden window. `name` ends in a zero.
+#[cfg(windows)]
+fn register_session_class(name: &[u16]) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{RegisterClassW, WNDCLASSW};
+    let class = WNDCLASSW {
+        style: 0,
+        lpfnWndProc: Some(session_window),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: std::ptr::null_mut(),
+        hIcon: std::ptr::null_mut(),
+        hCursor: std::ptr::null_mut(),
+        hbrBackground: std::ptr::null_mut(),
+        lpszMenuName: std::ptr::null(),
+        lpszClassName: name.as_ptr(),
+    };
+    // SAFETY: `class` is a live local the call only reads; its name points at
+    // `name`, which the one caller ends with a zero and which outlives the
+    // call (Windows copies it); the window procedure is a `'static` function
+    // with the documented signature; the null fields are documented as "none".
+    // A refusal is a 0 return.
+    unsafe { RegisterClassW(&raw const class) != 0 }
+}
+
+/// `CreateWindowExW` for the hidden window, 0 by 0 and never shown.
+#[cfg(windows)]
+fn create_session_window(name: &[u16]) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::CreateWindowExW;
+    let none = std::ptr::null_mut();
+    // SAFETY: `name` is a live, zero-ended string naming the class just
+    // registered; it serves as the title too. The style is 0 (not visible),
+    // and the parent, menu, instance and parameter are null, each documented
+    // as "none". The window belongs to the calling thread, which runs its
+    // messages. A refusal is a null return.
+    let window = unsafe {
+        CreateWindowExW(
+            0,
+            name.as_ptr(),
+            name.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            none,
+            none,
+            none,
+            std::ptr::null(),
+        )
+    };
+    !window.is_null()
+}
+
+/// `GetMessageW`: this thread's next message, or `None` at the end (`WM_QUIT`
+/// or an error).
+#[cfg(windows)]
+fn next_message() -> Option<windows_sys::Win32::UI::WindowsAndMessaging::MSG> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG};
+    let mut message = MSG::default();
+    // SAFETY: `message` is a live, writable MSG the call fills; the null
+    // window means any of this thread's, and the zeros mean any message.
+    let got = unsafe { GetMessageW(&raw mut message, std::ptr::null_mut(), 0, 0) };
+    (got > 0).then_some(message)
+}
+
+/// `DispatchMessageW`: hands `message` to its window's procedure.
+#[cfg(windows)]
+fn dispatch(message: &windows_sys::Win32::UI::WindowsAndMessaging::MSG) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW;
+    // SAFETY: `message` is a live MSG that `GetMessageW` filled on this
+    // thread; the call only reads it.
+    let _answer = unsafe { DispatchMessageW(std::ptr::from_ref(message)) };
+}
+
+/// The hidden window's procedure: [`crate::session_end::answer`]s what it
+/// knows and leaves the rest to Windows.
+#[cfg(windows)]
+extern "system" fn session_window(
+    window: windows_sys::Win32::Foundation::HWND,
+    message: u32,
+    first: windows_sys::Win32::Foundation::WPARAM,
+    second: windows_sys::Win32::Foundation::LPARAM,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    crate::session_end::answer(message, first)
+        .unwrap_or_else(|| default_answer(window, message, first, second))
+}
+
+/// `DefWindowProcW`: Windows' own answer to a message.
+#[cfg(windows)]
+fn default_answer(
+    window: windows_sys::Win32::Foundation::HWND,
+    message: u32,
+    first: windows_sys::Win32::Foundation::WPARAM,
+    second: windows_sys::Win32::Foundation::LPARAM,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW;
+    // SAFETY: only `session_window` calls this, with the four arguments
+    // Windows gave it, unchanged, on the thread that owns the window.
+    unsafe { DefWindowProcW(window, message, first, second) }
 }
 
 /// `GetSystemMetrics(SM_REMOTESESSION)`: whether this session is being shown

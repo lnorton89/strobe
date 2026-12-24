@@ -121,6 +121,10 @@ A clean shutdown tells the monitor goodbye. If the link closes with no
 goodbye and no dump, the monitor writes `crash-*-unexplained.txt` (see the
 table above). R-11's run marker is what covers the monitor dying too.
 
+A shutdown, restart or log-off of Windows is a clean shutdown as well (D1281):
+the log says `the Windows session is ending: saving and closing`, and what was
+unsaved is kept and named at the next start.
+
 The log also says what the machine is (`system:` when the probe finishes),
 names a gap of more than four frame budgets and 100 ms (`hitch:`, at most one
 line in five seconds, with a count of the ones held back), and ends each

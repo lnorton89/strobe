@@ -411,6 +411,8 @@ fn run(cli: cli::Cli) -> Result<(), Stopped> {
             Some(error),
         ),
     };
+    // A shutdown or a log-off saves and closes like any exit (D1281).
+    strobe_diag::session_end::watch();
     let event_loop = EventLoop::<strobe_app::ui::UserEvent>::with_user_event()
         .build()
         .context("could not start the window system")
