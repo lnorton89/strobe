@@ -208,6 +208,10 @@ struct Scenario {
     /// The MAP pane has the first macro's options, the first mapping's
     /// options and the add form open (D467).
     map_open: bool,
+    /// Two game controllers are connected and one has mappings, the first
+    /// with its options open: a stick that pushes, a trigger that follows
+    /// and a button.
+    gamepads: bool,
     /// The About page's list of every crate is open (D491).
     credits_open: bool,
     /// Another Strobe controls this one, so the preview is off (D514).
@@ -292,6 +296,7 @@ const BASE: Scenario = Scenario {
     recent: false,
     settings_page: None,
     map_open: false,
+    gamepads: false,
     credits_open: false,
     preview_paused: false,
     import_results: false,
@@ -811,6 +816,12 @@ fn scenarios() -> Vec<Scenario> {
             ..BASE
         },
         Scenario {
+            name: "mappings pane with game controllers",
+            gamepads: true,
+            panes: &[Pane::Map],
+            ..BASE
+        },
+        Scenario {
             name: "mappings pane, no scene playing",
             mapped: true,
             playing: false,
@@ -1089,6 +1100,38 @@ fn meet_a_wide_fader(engine: &mut strobe_io::Engine, fader_first: bool) {
         &mut Vec::new(),
     );
     assert_eq!(outcome, Outcome::Conflict, "the two share a controller");
+}
+
+/// Two pads, one switched off, and what one of them moves.
+fn plug_in_gamepads(remote: &mut Remote) {
+    use strobe_io::{Mapping, PadAxis, PadButton, Source, Target};
+    let pad = |name: &str, enabled| strobe_io::DeviceInfo {
+        key: name.to_string(),
+        name: name.to_string(),
+        connected: enabled,
+        disabled: !enabled,
+        error: None,
+    };
+    remote.pads = vec![
+        pad("DualSense Wireless Controller", true),
+        pad("Xbox Wireless Controller", false),
+    ];
+    let device = Some("DualSense Wireless Controller".to_string());
+    let axis = |axis| Source::PadAxis {
+        device: device.clone(),
+        axis,
+    };
+    remote.engine.mappings.extend([
+        Mapping::new(axis(PadAxis::LeftX), Target::control("speed")),
+        Mapping::new(axis(PadAxis::RightTrigger), Target::control("warp")),
+        Mapping::new(
+            Source::PadButton {
+                device: device.clone(),
+                button: PadButton::South,
+            },
+            Target::command("next_scene"),
+        ),
+    ]);
 }
 
 fn sample_remote(mapped: bool) -> Result<Remote> {
@@ -1629,6 +1672,10 @@ fn draw_core(
     }
     let bindings = crate::commands::Bindings::default();
     let mut remote = sample_remote(scenario.mapped)?;
+    if scenario.gamepads {
+        plug_in_gamepads(&mut remote);
+        map_ui.selected = Some(0);
+    }
     if let Some(fader_first) = scenario.wide_conflict {
         meet_a_wide_fader(&mut remote.engine, fader_first);
     }
@@ -3053,6 +3100,58 @@ fn the_mappings_pane_opens_a_macros_and_a_mappings_options_under_their_rows() ->
             "{wanted:?} is drawn: {lines:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn the_mappings_pane_lists_game_controllers_and_a_sticks_options() -> Result<()> {
+    let scenario = Scenario {
+        gamepads: true,
+        panes: &[Pane::Map],
+        ..BASE
+    };
+    let drawn = draw(scenario, (1440.0, 4000.0), 4)?;
+    let lines: Vec<String> = texts(&drawn)
+        .into_iter()
+        .map(|(_, line, _)| line.trim().to_string())
+        .collect();
+    for wanted in [
+        "Gamepads",
+        "DualSense Wireless Controller",
+        "Xbox Wireless Controller",
+        "Push to move",
+        "Speed",
+        "Dead zone",
+    ] {
+        assert!(
+            lines.iter().any(|line| line == wanted),
+            "{wanted:?} is drawn: {lines:?}"
+        );
+    }
+    // A stick that pushes never jumps, so there is no pickup to choose.
+    assert!(
+        !lines.iter().any(|line| line == "Takeover"),
+        "no takeover for a stick that pushes: {lines:?}"
+    );
+    Ok(())
+}
+
+/// The Gamepads group and a stick's options, for the pull request. Writes
+/// `gamepads.png` to the folder `STROBE_UI_SHOTS` names; without the
+/// variable it does nothing.
+#[test]
+fn the_gamepads_picture_when_asked() -> Result<()> {
+    let Some(dir) = std::env::var_os("STROBE_UI_SHOTS") else {
+        return Ok(());
+    };
+    let size = (1100.0, 1500.0);
+    let scenario = Scenario {
+        gamepads: true,
+        panes: &[Pane::Map],
+        ..BASE
+    };
+    let mut drawn = draw(scenario, size, 20)?;
+    shoot(&mut drawn, size, &PathBuf::from(dir).join("gamepads.png"))?;
     Ok(())
 }
 
@@ -7537,7 +7636,7 @@ fn a_right_click_makes_a_control_react_and_one_click_takes_it_off() -> Result<()
     for line in [
         "Reset to the default",
         "Pin as a macro",
-        "Map to MIDI or OSC",
+        "Map to MIDI, gamepad or OSC",
     ] {
         assert!(window.has(line)?, "the menu still offers {line:?}");
     }

@@ -81,6 +81,10 @@ hound = "3.5"
 # Show control (D170): MIDI input (ALSA, WinMM, CoreMIDI) and OSC 1.0 parsing.
 # midir is behind strobe-io's `midi` feature.
 midir = "0.11"
+# Game controllers (D1320), behind strobe-io's `gamepad` feature: on Windows
+# through Windows.Gaming.Input, the only way there that also reads PlayStation
+# and Switch pads. Pure Rust; Linux would link libudev, so it is not used there.
+gilrs = { version = "0.11.2", default-features = false, features = ["wgi"] }
 rosc = "0.11"
 
 rquickjs = "0.15"

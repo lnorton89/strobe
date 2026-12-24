@@ -1,6 +1,6 @@
 [package]
 name = "strobe-io"
-description = "Show control: MIDI and OSC input on worker threads, typed events, the mapping model with learn and soft takeover. No GL."
+description = "Show control: MIDI, OSC and game controller input on worker threads, typed events, the mapping model with learn and soft takeover. No GL."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,8 +10,11 @@ publish = false
 [features]
 # The MIDI device layer (midir). On by default; everything else in the crate
 # (parsing, the mapping model, OSC) is plain std plus rosc.
-default = ["midi"]
+default = ["midi", "gamepad"]
 midi = ["dep:midir"]
+# The game controller layer (gilrs, D1320), where the target below has it.
+# Without it the mappings are still read, kept and saved.
+gamepad = ["dep:gilrs"]
 
 [dependencies]
 strobe-net.workspace = true
@@ -22,6 +25,11 @@ thiserror.workspace = true
 log.workspace = true
 rosc.workspace = true
 midir = { workspace = true, optional = true }
+
+# Not on Linux: gilrs links libudev there, a system package no build of Strobe
+# has needed so far (D1320).
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+gilrs = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true

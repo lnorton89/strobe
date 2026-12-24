@@ -22,7 +22,7 @@ The release zip carries these next to the program. Their notices are in `LICENSE
 
 ## Crates
 
-Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc`), 278 in all, with the licence its authors published it under. The release zip's `THIRD-PARTY-NOTICES.txt` has each one's version and full licence text.
+Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc`), 282 in all, with the licence its authors published it under. The release zip's `THIRD-PARTY-NOTICES.txt` has each one's version and full licence text.
 
 | Crate | Licence | Source |
 |---|---|---|
@@ -103,12 +103,15 @@ Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc
 | fearless_simd_macros | Apache-2.0 OR MIT | https://github.com/linebender/fearless_simd |
 | flate2 | MIT OR Apache-2.0 | https://github.com/rust-lang/flate2-rs |
 | flume | Apache-2.0 OR MIT | https://github.com/zesterer/flume |
+| fnv | Apache-2.0 / MIT | https://github.com/servo/rust-fnv |
 | foldhash | Zlib | https://github.com/orlp/foldhash |
 | font-types | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations |
 | form_urlencoded | MIT OR Apache-2.0 | https://github.com/servo/rust-url |
 | futures-core | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs |
 | futures-sink | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs |
 | getrandom | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
+| gilrs | Apache-2.0 OR MIT | https://gitlab.com/gilrs-project/gilrs |
+| gilrs-core | Apache-2.0 OR MIT | https://gitlab.com/gilrs-project/gilrs |
 | glifo | Apache-2.0 OR MIT | https://github.com/linebender/vello |
 | glow | MIT OR Apache-2.0 OR Zlib | https://github.com/grovesNL/glow |
 | glutin | Apache-2.0 | https://github.com/rust-windowing/glutin |
@@ -267,6 +270,7 @@ Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc
 | utf8_iter | Apache-2.0 OR MIT | https://github.com/hsivonen/utf8_iter |
 | utf8parse | Apache-2.0 OR MIT | https://github.com/alacritty/vte |
 | uuid | Apache-2.0 OR MIT | https://github.com/uuid-rs/uuid |
+| vec_map | MIT OR Apache-2.0 | https://github.com/contain-rs/vec-map |
 | vello_common | Apache-2.0 OR MIT | https://github.com/linebender/vello |
 | vello_cpu | Apache-2.0 OR MIT | https://github.com/linebender/vello |
 | web-time | MIT OR Apache-2.0 | https://github.com/daxpedda/web-time |

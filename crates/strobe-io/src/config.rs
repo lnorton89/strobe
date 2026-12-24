@@ -1,6 +1,6 @@
 // ============================================================================
 // Module:       strobe_io::config
-// Description:  The show-control file: OSC and MIDI settings, the mappings,
+// Description:  The show-control file: OSC, MIDI and gamepad settings, the mappings,
 //               the Performance Macros, the fav slots and the hotkeys, as one
 //               tolerant JSON document in the data directory.
 //
@@ -118,6 +118,25 @@ impl Default for MidiSettings {
     }
 }
 
+/// The game controllers' settings (D1320).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PadSettings {
+    /// Listen to game controllers at all.
+    pub enabled: bool,
+    /// Keys of the pads the operator switched off.
+    pub disabled_devices: Vec<String>,
+}
+
+impl Default for PadSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            disabled_devices: Vec::new(),
+        }
+    }
+}
+
 /// Everything saved.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -128,6 +147,8 @@ pub struct ShowControl {
     pub osc: OscSettings,
     /// MIDI.
     pub midi: MidiSettings,
+    /// Game controllers.
+    pub gamepad: PadSettings,
     /// The mappings.
     pub mappings: Vec<Mapping>,
     /// The Performance Macros.
@@ -136,8 +157,8 @@ pub struct ShowControl {
     pub favs: FavSlots,
     /// Keyboard shortcut overrides: command id to chord text.
     pub hotkeys: BTreeMap<String, String>,
-    /// Keys this build does not know, at the top and inside `osc` and
-    /// `midi`, as read: a newer build's settings, written back as they were
+    /// Keys this build does not know, at the top and inside `osc`,
+    /// `midi` and `gamepad`, as read: a newer build's settings, written back as they were
     /// (D1266, as D780 for `ui.toml`).
     #[serde(skip)]
     pub unknown: Object,
@@ -149,7 +170,7 @@ pub type Object = serde_json::Map<String, serde_json::Value>;
 /// The keys of `read` that `known` does not have, at the top and inside the
 /// sections whose every key is a setting.
 fn not_in(read: &Object, known: &Object) -> Object {
-    const SECTIONS: [&str; 2] = ["osc", "midi"];
+    const SECTIONS: [&str; 3] = ["osc", "midi", "gamepad"];
     let mut unknown = Object::new();
     for (key, value) in read {
         match known.get(key) {
@@ -191,6 +212,7 @@ impl Default for ShowControl {
             version: VERSION,
             osc: OscSettings::default(),
             midi: MidiSettings::default(),
+            gamepad: PadSettings::default(),
             mappings: Vec::new(),
             macros: MacroSet::default(),
             favs: FavSlots::default(),
@@ -267,6 +289,7 @@ impl ShowControl {
                 .unwrap_or(VERSION),
             osc: field(&mut map, "osc", &mut loaded.problems),
             midi: field(&mut map, "midi", &mut loaded.problems),
+            gamepad: field(&mut map, "gamepad", &mut loaded.problems),
             mappings: Vec::new(),
             macros: field(&mut map, "macros", &mut loaded.problems),
             favs: field(&mut map, "favs", &mut loaded.problems),
@@ -517,12 +540,14 @@ mod tests {
     #[test]
     fn a_newer_builds_keys_are_written_back() -> Result<()> {
         let text = r#"{"version": 2, "osc": {"port": 9100, "laser": true}, "hologram": 3,
+            "gamepad": {"rumble": 1},
             "hotkeys": {"blackout": 4}, "mappings": [{"source": 1}]}"#;
         let written: serde_json::Value =
             serde_json::from_str(&ShowControl::from_text(text).config.to_text()?)?;
         let at = |pointer: &str| written.pointer(pointer).cloned();
         assert_eq!(at("/hologram"), Some(3.into()), "a whole unknown setting");
         assert_eq!(at("/osc/laser"), Some(true.into()), "one inside a section");
+        assert_eq!(at("/gamepad/rumble"), Some(1.into()), "in every section");
         assert_eq!(at("/osc/port"), Some(9100.into()), "beside the known ones");
         assert_eq!(at("/version"), Some(2.into()), "the newer version number");
         assert_eq!(at("/hotkeys/blackout"), None, "a bad value is not one");
@@ -621,5 +646,57 @@ mod tests {
                 loaded.problems
             );
         }
+    }
+
+    #[test]
+    fn pad_mappings_round_trip_and_wait_for_a_pad_that_is_not_there() -> Result<()> {
+        use crate::gamepad::{AxisMode, PadAxis, PadButton};
+        let mut config = ShowControl::default();
+        for axis in PadAxis::ALL {
+            let source = Source::PadAxis {
+                device: Some("Xbox Controller".into()),
+                axis,
+            };
+            config
+                .mappings
+                .push(Mapping::new(source, Target::control("speed")));
+        }
+        for button in PadButton::ALL {
+            let source = Source::PadButton {
+                device: None,
+                button,
+            };
+            config
+                .mappings
+                .push(Mapping::new(source, Target::command("next_scene")));
+        }
+        config.mappings[0].axis = Some(AxisMode::Position);
+        config.mappings[1].speed = 1.5;
+        config.mappings[1].dead_zone = Some(0.3);
+        config.gamepad.disabled_devices.push("Old pad".into());
+        let text = config.to_text()?;
+        let loaded = ShowControl::from_text(&text);
+        assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+        assert_eq!(loaded.config, config, "everything comes back");
+        assert_eq!(loaded.config.to_text()?, text, "and is written the same");
+        // The names in the file are a promise to every show already saved.
+        for part in [
+            r#""kind": "pad_axis""#,
+            r#""axis": "left_x""#,
+            r#""kind": "pad_button""#,
+            r#""button": "d_pad_right""#,
+            r#""axis": "position""#,
+        ] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
+        assert_eq!(
+            text.matches("dead_zone").count(),
+            1,
+            "defaults are left out"
+        );
+        // A file from before pads has them on.
+        let old = ShowControl::from_text(r#"{ "midi": { "enabled": false } }"#);
+        assert!(old.config.gamepad.enabled, "on");
+        Ok(())
     }
 }

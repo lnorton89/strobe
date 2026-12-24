@@ -122,7 +122,7 @@ fn idle(main: Option<Pane>) -> &'static str {
             "The scene's files. Save writes them; Save and reload shows the result."
         }
         Some(Pane::Map) => {
-            "Map a MIDI note or an OSC address to any control: press Add..., then move it."
+            "Map MIDI, a game controller or OSC to any control: press Add..., then move it."
         }
         Some(Pane::Diagnostics) => "What the machine and the show are doing, and the console.",
         Some(Pane::Settings) => {

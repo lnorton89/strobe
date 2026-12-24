@@ -408,7 +408,9 @@ fn learning_chip(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
     };
     let label = format!("LEARNING {what}");
     if widgets::button(ui, theme, None, &label)
-        .on_hover_text("Move a fader or press a pad to bind it. Click to cancel.")
+        .on_hover_text(
+            "Move a fader or a stick, or press a pad or a button, to bind it. Click to cancel.",
+        )
         .clicked()
     {
         engine.cancel_learn();
@@ -961,7 +963,7 @@ const RAIL: [(Icon, &str, Option<Pane>, &str); 8] = [
         Icon::Mapping,
         "Mappings",
         Some(Pane::Map),
-        "MIDI and OSC: devices, mappings with learn, macros and the activity monitor",
+        "MIDI, game controllers and OSC: devices, mappings with learn, macros and the activity monitor",
     ),
     (
         Icon::Diagnostics,

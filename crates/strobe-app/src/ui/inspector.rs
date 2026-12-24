@@ -428,7 +428,7 @@ pub fn show(
                 chosen_learn.0 = None;
             }
         });
-    // "Map to MIDI or OSC" from a row's menu arms learn for that control
+    // "Map to MIDI, gamepad or OSC" from a row's menu arms learn for that control
     // (U-19); the title bar shows it in every view.
     arm_learn(&mut model.remote.remote.engine, chosen_learn);
     let (scene_chosen, meta_chosen) = chosen_pins;
