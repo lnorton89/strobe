@@ -38,7 +38,7 @@ use crate::candidate::{Candidate, Group, ValueType};
 pub const MAX_SUGGESTIONS: usize = 3;
 
 /// A proposed reactive mapping.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AudioSuggestion {
     /// The control to move.
     pub control: String,

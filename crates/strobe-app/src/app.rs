@@ -1299,6 +1299,9 @@ struct Running {
     generate_job: Option<generate::Job>,
     /// Its result, until the operator opens, discards or dismisses it.
     generate_outcome: Option<generate::Outcome>,
+    /// The reactions accepted in its review, until the scene plays with its
+    /// new controls (D1348).
+    generate_accepted: Option<generate::Accepted>,
     /// When the running or last worker started measuring: a scene file
     /// written after it is not overwritten by a save (D488).
     generate_since: std::time::SystemTime,
@@ -2089,6 +2092,7 @@ impl Running {
             data_dir,
             generate_job: None,
             generate_outcome: None,
+            generate_accepted: None,
             generate_since: std::time::UNIX_EPOCH,
             generate_read_only: false,
             editor_doc: None,
@@ -9508,7 +9512,8 @@ impl Running {
                 {
                     self.reopen_editor(&source, &summary.scene);
                 }
-                self.show_imported(&source);
+                self.generate_accepted = generate::Accepted::of(&summary, &reviews, &source);
+                self.play_generated(&source);
                 // No review edits means every proposed control was kept.
                 let kept = if reviews.is_empty() {
                     summary.kept.len()
@@ -9518,8 +9523,13 @@ impl Running {
                 self.say(
                     Tone::Info,
                     format!(
-                        "Saved {kept} control(s) into {}. What they replaced is backed up; the Editor's Restore backup undoes it.",
-                        summary.scene
+                        "Saved {kept} control(s) into {}.{} What they replaced is backed up; the Editor's Restore backup undoes it.",
+                        summary.scene,
+                        if self.stack.show.is_some() {
+                            " It has them the next time it is loaded."
+                        } else {
+                            ""
+                        }
                     ),
                 );
             }
@@ -9549,7 +9559,10 @@ impl Running {
         // copy is opened.
         let reviews = std::mem::take(&mut self.ui_state.generate_review);
         match generate::review(&summary, &reviews, &self.library.dir) {
-            Ok(generate::Reviewed::AsWritten) => self.show_imported(&written),
+            Ok(generate::Reviewed::AsWritten) => {
+                self.generate_accepted = generate::Accepted::of(&summary, &reviews, &written);
+                self.play_generated(&written);
+            }
             Ok(generate::Reviewed::Rewritten) => {
                 log::info!(
                     "generated controls: {} rewritten with {} of {} kept",
@@ -9557,7 +9570,8 @@ impl Running {
                     reviews.iter().filter(|r| r.keep).count(),
                     summary.kept.len()
                 );
-                self.show_imported(&written);
+                self.generate_accepted = generate::Accepted::of(&summary, &reviews, &written);
+                self.play_generated(&written);
             }
             Ok(generate::Reviewed::Discarded) => {
                 log::info!(
@@ -9637,6 +9651,21 @@ impl Running {
                 dir.display(),
                 self.library.dir.display()
             ),
+        }
+    }
+
+    /// Plays a scene whose generated controls the operator just saved or
+    /// opened. That is a click, so a scene playing by itself gives way to
+    /// it, as to a card in the library (D1348); a loaded show does not.
+    fn play_generated(&mut self, dir: &std::path::Path) {
+        if self.stack.show.is_some() {
+            self.show_imported(dir);
+            return;
+        }
+        self.rescan_library();
+        match self.library_index_of(dir) {
+            Some(index) => self.request_load(index),
+            None => log::warn!("{} is not in the rescanned library", dir.display()),
         }
     }
 
@@ -12052,6 +12081,14 @@ impl Running {
             .undo_load
             .as_ref()
             .and_then(|back| self.library_index_of(&back.dir));
+        // The reactions accepted for this scene, now that it plays.
+        if let Some(accepted) = &self.generate_accepted
+            && let Some(session) = self.stack.session.as_mut()
+            && session.dir == accepted.dir
+            && accepted.apply(&mut session.controls)
+        {
+            self.generate_accepted = None;
+        }
         let (
             scene_title,
             controls,
