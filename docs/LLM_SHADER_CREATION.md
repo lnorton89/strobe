@@ -28,7 +28,9 @@ The hard part is not getting an LLM to output GLSL. It is producing **valid, vis
 - The provider boundary is the `Author` trait, with three providers over plain HTTPS and no SDK (D600): Anthropic (default), OpenAI and Google, each with the user's own key from an environment variable (bring your own key). Every provider streams its answer with an idle deadline and an overall cap (D864). The HTTP client sits behind the default `llm` feature; `--no-default-features` builds the forge without it.
 - Each round and the scene that stands are written under `--out`, by convention in `user-scenes/` (D526, D532).
 
-Still design only: the app panel, the preview slot and accept/discard actions, the multi-turn conversation tied to a scene, revision history, cost estimates and a credential store. The website's From image page has its own path with a visitor's own LLM (D560).
+The Editor assistant's engine exists (D1355, `strobe_app::assistant`): a multi-turn conversation whose replies are search-and-replace edits, taken only when accepted. It has no panel yet (U-40).
+
+Still design only: the app panel, the preview slot and its accept and discard buttons, a conversation tied to one scene, revision history, cost estimates and a credential store. The website's From image page has its own path with a visitor's own LLM (D560).
 
 ## Fit with the current codebase
 

@@ -150,6 +150,7 @@ flowchart TD
     scene --> ssf
     bench[strobe-bench] --> gfx & scene & diag
     forge[strobe-forge] --> gfx & scene & autocontrol & diag & llm[strobe-llm]
+    app --> llm
     web[strobe-web] --> gfx & audio & scene & autocontrol
 ```
 
@@ -590,6 +591,22 @@ the driver or a socket; `shell_tests` draws every state at ten window sizes
 and asserts it fits; `palette` checks every theme's contrast. The per-frame
 cost is measured and shown (`Control UI` in the diagnostics: the egui layout pass, about 1 ms in a
 debug build; the GL paint is the driver's and the T480 number is open).
+
+## The Editor assistant (`strobe-app/src/assistant`)
+
+The engine behind the planned chat panel (D1355), with no egui in it.
+
+- `Assistant` holds the `Conversation` (each request with its pinned excerpts,
+  and its reply: streaming, done, failed or cancelled) and one
+  `strobe_llm::Author`, which keeps the provider's history.
+- `service` sends one turn on its own thread. The author moves there and comes
+  back with the last event; `poll`, once a frame, never waits and allocates
+  nothing when nothing has arrived. Dropping it cancels without joining.
+- `prompt` holds every word sent to a model; `reply` reads the search-and-replace
+  blocks out of the answer.
+- `proposal` applies the blocks to copies of the Editor's tabs. Accepting puts
+  the text in the tabs as unsaved edits (`Doc::replace_text`), which the text
+  field takes as undo points; nothing here writes a file.
 
 ## Context loss
 

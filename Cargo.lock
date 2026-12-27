@@ -4339,6 +4339,7 @@ dependencies = [
  "strobe-diag",
  "strobe-gfx",
  "strobe-io",
+ "strobe-llm",
  "strobe-net",
  "strobe-output",
  "strobe-playlist",

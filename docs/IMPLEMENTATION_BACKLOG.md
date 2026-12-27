@@ -499,6 +499,13 @@
 - **Acceptance:** the projector holds one unchanged frame without flicker, each step moves it once, the PAUSED mark is seen in every view, a playlist and another scene resume, recorded in `hardware/T480.md`.
 - **Dependencies:** the T480 and a second display.
 
+### U-40 The Editor assistant's chat panel
+- **Status:** Open. The engine is built (D1355, `strobe_app::assistant`): conversation, streaming turn on a thread, cancel, prompts, edit blocks and a proposal with accept, discard and undo, tested against a scripted model. Nothing draws it or connects it, and no real model has been sent its prompts.
+- **Priority:** P2.
+- **Work:** the Editor's side tab: connect an `Author` from the AI settings, send what is typed with `EditorPanel::excerpts` and the compile error, show the conversation and a proposal's diff with Accept and Discard and its refused blocks, poll once a frame; try the reply format against real providers and local models, and adjust the prompts to what they return.
+- **Acceptance:** a request about a pinned range gets a reply whose edits can be accepted, seen on the show after Save and reload, and undone, with a cloud provider and a local one.
+- **Dependencies:** the AI provider settings; I-17.
+
 ## Epic C — SSF, scripting and shader compatibility
 
 ### C-01 Finish meta controls

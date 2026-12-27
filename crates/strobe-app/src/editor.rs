@@ -85,6 +85,9 @@ pub struct Tab {
     outside: Option<String>,
     /// Whether this session has backed the file up yet.
     backed_up: bool,
+    /// Texts that [`Doc::replace_text`] replaced and the text field has not
+    /// yet taken as undo points, oldest first.
+    pub undo_points: Vec<String>,
 }
 
 impl Tab {
@@ -103,6 +106,7 @@ impl Tab {
             disk,
             outside: None,
             backed_up: false,
+            undo_points: Vec::new(),
         }
     }
 
@@ -288,6 +292,18 @@ impl Doc {
     /// Whether any tab is unsaved.
     pub fn is_dirty(&self) -> bool {
         self.tabs.iter().any(Tab::is_dirty)
+    }
+
+    /// Puts `text` in `file`'s tab as an unsaved edit that undo takes back
+    /// (D1355). Returns whether the file is open.
+    pub fn replace_text(&mut self, file: &str, text: String) -> bool {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.file == file) else {
+            return false;
+        };
+        if tab.text != text {
+            tab.undo_points.push(std::mem::replace(&mut tab.text, text));
+        }
+        true
     }
 
     /// Pins the bytes `range` of `file` (see [`Pins::add`]).

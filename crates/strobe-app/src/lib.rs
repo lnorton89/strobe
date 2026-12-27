@@ -10,6 +10,8 @@
 //! every item can be `pub` without being dead.
 //!
 //! - [`app`]: the winit application and frame loop.
+//! - [`assistant`]: the Editor assistant's engine (D1355): a conversation
+//!   with a model on a worker thread, and a reply's edits as a proposal.
 //! - [`perf`]: GPU timing and adaptive resolution.
 //! - [`behind`]: drawing a thumbnail or a preview without holding up the
 //!   show (D1177).
@@ -66,6 +68,7 @@
 
 pub mod app;
 pub mod arriving;
+pub mod assistant;
 pub mod audio;
 pub mod awake;
 pub mod behind;

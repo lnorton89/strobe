@@ -60,6 +60,22 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// Gives the field `id`'s undo history the texts an edit made outside it
+/// replaced (D1355), so Ctrl+Z takes such an edit back.
+fn take_undo_points(ctx: &egui::Context, id: egui::Id, points: &mut Vec<String>) {
+    if points.is_empty() {
+        return;
+    }
+    let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+    let cursor = state.cursor.char_range().unwrap_or_default();
+    let mut undoer = state.undoer();
+    for text in points.drain(..) {
+        undoer.add_undo(&(cursor, text));
+    }
+    state.set_undoer(undoer);
+    state.store(ctx, id);
+}
+
 /// What the Editor keeps between frames that is not a document.
 #[derive(Debug, Default)]
 pub struct EditorUi {
@@ -409,6 +425,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
                 // its selection, so their places are held before it draws.
                 let behind = ui.painter().add(egui::Shape::Noop);
                 let fill_colour = ui.visuals().text_edit_bg_color();
+                take_undo_points(ui.ctx(), id, &mut tab.undo_points);
                 let output = egui::TextEdit::multiline(&mut tab.text)
                     .id(id)
                     .code_editor()
@@ -882,5 +899,54 @@ mod tests {
             theme::rgb(light.text_faint),
             "the new theme's comment colour"
         );
+    }
+
+    #[test]
+    fn an_edit_made_outside_the_field_is_undone_by_ctrl_z() -> anyhow::Result<()> {
+        use crate::editor::Doc;
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("code");
+        // One frame of the field as the Editor draws it.
+        let frame = |doc: &mut Doc, events: Vec<egui::Event>, focus: bool| {
+            let input = egui::RawInput {
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                if let Some(tab) = doc.tabs.first_mut() {
+                    take_undo_points(ui.ctx(), id, &mut tab.undo_points);
+                    let field = ui.add(egui::TextEdit::multiline(&mut tab.text).id(id));
+                    if focus {
+                        field.request_focus();
+                    }
+                }
+            });
+            // Nothing is painted; the shapes are not the point.
+            output.textures_delta.clear();
+        };
+        let undo = egui::Event::Key {
+            key: Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        // Whether or not the field has ever been typed in.
+        for seen_first in [false, true] {
+            ctx.data_mut(egui::util::IdTypeMap::clear);
+            let mut doc = Doc::in_memory("d", "d", &[("main.glsl", "before\n")]);
+            if seen_first {
+                frame(&mut doc, Vec::new(), true);
+                frame(&mut doc, Vec::new(), true);
+            }
+            assert!(doc.replace_text("main.glsl", "after\n".to_owned()), "open");
+            for _ in 0..3 {
+                frame(&mut doc, Vec::new(), true);
+            }
+            frame(&mut doc, vec![undo.clone()], true);
+            let text = doc.tabs.first().map(|tab| tab.text.as_str());
+            assert_eq!(text, Some("before\n"), "seen first: {seen_first}");
+        }
+        Ok(())
     }
 }
