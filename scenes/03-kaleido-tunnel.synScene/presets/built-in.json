@@ -1,27 +1,31 @@
 {
-  "name": "default",
+  "name": "built-in",
   "channels": {
     "scene": true,
     "meta": false,
     "media": false
   },
   "scene": {
-    "film": 0.0
+    "center": [
+      0.0,
+      0.0
+    ]
   },
   "reactions": {
-    "film": {
+    "center": {
       "on": "band",
       "band": "window",
       "follow": "level",
-      "amount": 0.2,
-      "attack": 0.4,
-      "release": 1.5
+      "amount": 0.12,
+      "attack": 0.3,
+      "release": 1.0,
+      "axes": "x"
     },
-    "slam": {
+    "palette_step": {
       "on": "event",
-      "event": "drop",
+      "event": "downbeat",
       "amount": 0.5,
-      "attack": 0,
+      "attack": 0.0,
       "release": 0.5
     }
   }

@@ -1,30 +1,29 @@
 {
-  "name": "default",
+  "name": "built-in",
   "channels": {
     "scene": true,
     "meta": false,
     "media": false
   },
   "scene": {
-    "sway_amt": 1.0,
-    "plankton": 1.0
+    "spread": 0.5,
+    "haze": 1.0
   },
   "reactions": {
-    "sway_amt": {
+    "spread": {
       "on": "band",
       "band": "mid",
       "follow": "level",
       "amount": 0.12,
-      "attack": 0.5,
-      "release": 1.5
-    },
-    "plankton": {
-      "on": "band",
-      "band": "high",
-      "follow": "level",
-      "amount": 0.12,
       "attack": 0.4,
       "release": 1.5
+    },
+    "haze": {
+      "on": "event",
+      "event": "breakdown",
+      "amount": 0.15,
+      "attack": 1.0,
+      "release": 4
     }
   }
 }

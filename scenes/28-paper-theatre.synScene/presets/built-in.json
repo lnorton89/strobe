@@ -1,29 +1,29 @@
 {
-  "name": "default",
+  "name": "built-in",
   "channels": {
     "scene": true,
     "meta": false,
     "media": false
   },
   "scene": {
-    "ink": 0.4,
-    "hue": 0.0
+    "sway": 1.0,
+    "stars_amount": 0.7
   },
   "reactions": {
-    "ink": {
+    "sway": {
       "on": "band",
       "band": "mid",
       "follow": "level",
-      "amount": 0.16,
-      "attack": 0.4,
+      "amount": 0.12,
+      "attack": 0.5,
       "release": 1.5
     },
-    "hue": {
+    "stars_amount": {
       "on": "event",
       "event": "drop",
       "amount": 0.12,
-      "attack": 0.8,
-      "release": 4
+      "attack": 0.5,
+      "release": 3.0
     }
   }
 }

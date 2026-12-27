@@ -62,6 +62,7 @@ import {
   LOCAL_BUDGET,
   parseScene,
   presetFile,
+  startupPreset,
   presetName,
   addressAfterEdit,
   makeLatest,
@@ -480,15 +481,16 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
         setCompiling(true);
         let json = made.load(next.title, next.files, imageBytes(next), JSON.stringify(extras));
         goodScene.current = next;
-        // A newly opened scene starts from its `default` preset, as in the app.
-        const startup = next.files[presetFile("default")];
-        if (fresh && startup !== undefined) {
+        // A newly opened scene starts from its startup preset, as in the app.
+        const startup = startupPreset(next.files);
+        const look = startup === undefined ? undefined : next.files[presetFile(startup)];
+        if (fresh && look !== undefined) {
           try {
-            const problems = JSON.parse(made.applyPreset(startup, imageBytes(next))) as string[];
-            if (problems.length > 0) setNotice(`Preset default: ${problems.join("; ")}`);
+            const problems = JSON.parse(made.applyPreset(look, imageBytes(next))) as string[];
+            if (problems.length > 0) setNotice(`Preset ${startup}: ${problems.join("; ")}`);
             json = made.controlsJson();
           } catch (caught) {
-            setNotice(`Preset default: ${String(caught)}`);
+            setNotice(`Preset ${startup}: ${String(caught)}`);
           }
         }
         setControls(JSON.parse(json) as ControlJson[]);

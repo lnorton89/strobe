@@ -1,24 +1,24 @@
 {
-  "name": "default",
+  "name": "built-in",
   "channels": {
     "scene": true,
     "meta": false,
     "media": false
   },
   "scene": {
-    "sway": 1.0,
-    "stars_amount": 0.7
+    "swirl": 1.0,
+    "ink_amount": 1.0
   },
   "reactions": {
-    "sway": {
+    "swirl": {
       "on": "band",
       "band": "mid",
       "follow": "level",
       "amount": 0.12,
-      "attack": 0.5,
+      "attack": 0.4,
       "release": 1.5
     },
-    "stars_amount": {
+    "ink_amount": {
       "on": "event",
       "event": "drop",
       "amount": 0.12,

@@ -128,7 +128,7 @@ test("a library scene with its controls baked in can be measured and cancelled w
     .join("");
   delete metadata.CONTROLS;
   const files = { ...library.files };
-  delete files["presets/default.json"];
+  delete files["presets/built-in.json"];
   await openStored(page, {
     title: library.title,
     files: {

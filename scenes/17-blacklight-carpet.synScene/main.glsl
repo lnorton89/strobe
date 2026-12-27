@@ -3,9 +3,9 @@
 // squares, rings, triangles, diamonds, sprinkles and coiled streamers glow on
 // black pile.
 //
-// Two passes: a one-texel clock integrates the flow time and the drift
-// offset, so the drift path can turn and mids can surge without the pattern
-// jumping. Then the carpet is drawn analytically in five layers (pile,
+// Two passes: a one-texel clock integrates the flow time, the drift and the
+// spin, so the drift path can turn, mids can surge and `spin` can move without
+// the pattern jumping. Then the carpet is drawn analytically in five layers (pile,
 // sprinkles, small confetti, streamers, large confetti) that drift at
 // different rates for parallax. Every piece is a signed distance with a
 // smoothstep over the pixel footprint, and the pile is never finer than a few
@@ -22,11 +22,17 @@ float stepDt(float prevTime) {
     return (d > 0.0 && d < 0.2) ? d : 1.0 / 60.0;
 }
 
-// The straight part of the drift, integrated by the clock so `drift` and
-// `speed` can change without the carpet jumping.
+// The way the straight part of the drift goes. How far is integrated by the
+// clock, so `drift` and `speed` can change without the carpet jumping.
 const vec2 DRIFT_DIR = vec2(-0.62, -0.78);
 
-// x: scene time last frame, y: flow time, zw: straight drift offset.
+// The clock's flow time at the rate `spin` asks for: what the pieces turn by.
+// Time multiplied by `spin` would whirl them whenever it moves, the more the
+// longer the scene has played.
+float gSpinTime;
+
+// x: scene time last frame, y: flow time, z: how far the straight drift has
+// gone, w: spin time.
 vec4 clockPass() {
     vec4 prev = texelFetch(clock, ivec2(0), 0);
     float rate = flowRate();
@@ -34,10 +40,10 @@ vec4 clockPass() {
     // A cleared target (first frame, or a resize) restarts at the scene time.
     if (prev.x <= 0.0) {
         float t0 = TIME * rate;
-        return vec4(TIME, t0, DRIFT_DIR * vel * t0);
+        return vec4(TIME, t0, vel * t0, spin * t0);
     }
     float dt = stepDt(prev.x);
-    return vec4(TIME, prev.y + dt * rate, prev.zw + DRIFT_DIR * (vel * rate * dt));
+    return vec4(TIME, prev.y + dt * rate, prev.z + vel * rate * dt, prev.w + spin * rate * dt);
 }
 
 // The whole drift: the straight part plus a slow meander of flow time, so the
@@ -146,7 +152,7 @@ vec4 confettiLayer(vec2 uv, float cell, float seed, float density, float rMin, f
         p -= 0.10 * vec2(sin(T * (0.21 + 0.20 * g.z) + g.w * TAU),
                          cos(T * (0.17 + 0.20 * g.w) + g.z * TAU));
         if (dot(p, p) > reach * reach) { continue; }
-        p = rot(g.w * TAU + T * (g.z - 0.5) * 0.9 * spin) * p;
+        p = rot(g.w * TAU + gSpinTime * (g.z - 0.5) * 0.9) * p;
         float d = confettiDist(p, floor(h.y * 8.0), r, pxc);
         float a = 1.0 - smoothstep(-pxc, pxc, d);
         vec3 k = ink(h.z) * (0.80 + 0.25 * g.x);
@@ -174,7 +180,7 @@ vec3 sprinkleLayer(vec2 uv, float cell, float seed, float density, float T, floa
     vec4 g = _hash42(id * 1.91 + seed + 5.3);
     vec2 p = q - (id + 0.5 + (g.xy - 0.5) * 0.5);
     float r = mix(0.07, 0.13, h.w);
-    p = rot(g.z * TAU + T * (g.w - 0.5) * 0.6 * spin) * p;
+    p = rot(g.z * TAU + gSpinTime * (g.w - 0.5) * 0.6) * p;
     float pxc = px / cell;
     float d = h.y > 0.55 ? sdBox(p, vec2(r * 1.4, r * 0.42)) : length(p) - r * 0.75;
     float a = 1.0 - smoothstep(-pxc, pxc, d);
@@ -220,7 +226,7 @@ vec4 streamerLayer(vec2 uv, float cell, float seed, float density, float T, floa
         float pitch = mix(0.036, 0.046, g.y);
         float ex = 0.72 * R;
         // Rolling the coil about its axis moves the loops along it.
-        float roll = T * (1.1 + 0.7 * g.y) * spin + h.x * TAU * 5.0;
+        float roll = gSpinTime * (1.1 + 0.7 * g.y) + h.x * TAU * 5.0;
         float tEnd = TAU * L / pitch;
         // Parameter t is measured from the streamer's middle; phase = t + roll.
         // Each half turn is one stroke, monotonic in y, so acos(y / R) seeds
@@ -280,7 +286,8 @@ vec3 shoulder(vec3 c) {
 vec4 carpet(void) {
     vec4 clk = texelFetch(clock, ivec2(0), 0);
     float T = clk.y;
-    vec2 off = driftOffset(clk.zw, T);
+    gSpinTime = clk.w;
+    vec2 off = driftOffset(DRIFT_DIR * clk.z, T);
     float bass = clamp(syn_BassLevel, 0.0, 1.0) * reactivity;
     float high = clamp(syn_HighLevel, 0.0, 1.0) * reactivity;
     float kick = clamp(syn_BassHits, 0.0, 1.0) * reactivity;

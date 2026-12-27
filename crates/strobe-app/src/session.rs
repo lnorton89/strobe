@@ -810,8 +810,8 @@ impl Session {
         self.presets.get(index)?.media_path(&self.dir)
     }
 
-    /// The media the scene's `default` preset shows, if it has one with
-    /// its media channel on.
+    /// The media the scene's startup preset ([`preset::startup`]) shows, if it
+    /// has one with its media channel on.
     ///
     /// Applied at load with no question asked, so only media inside the
     /// scene folder counts: a scene folder's own `presets/default.json`
@@ -819,7 +819,7 @@ impl Session {
     /// path is ignored here (D910). The operator recalling the preset by
     /// hand, or choosing media, is still theirs to do.
     pub fn startup_media(&self) -> Option<PathBuf> {
-        let found = preset::find_name(&self.preset_names, preset::STARTUP)?;
+        let found = preset::startup(&self.preset_names)?;
         let index = self.preset_names.iter().position(|n| n == found)?;
         let startup = self.presets.get(index)?;
         if startup.channels.media && !startup.media_is_folder_relative() {
@@ -844,14 +844,15 @@ impl Session {
             .choose_media(media.map(strobe_gfx::MediaRequest::for_path));
     }
 
-    /// Applies the scene's `default` preset, if it has one: the look it
-    /// starts with.
+    /// Applies the scene's startup preset, if it has one: the look it starts
+    /// with, the operator's `default` or what the scene came with
+    /// ([`preset::startup`]).
     pub fn apply_startup_preset(&mut self) {
-        if self.has_preset(preset::STARTUP)
-            && let Ok(problems) = self.apply_preset(preset::STARTUP)
+        if let Some(name) = preset::startup(&self.preset_names).cloned()
+            && let Ok(problems) = self.apply_preset(&name)
         {
             for problem in problems {
-                log::warn!("{}: default preset: {problem}", self.name);
+                log::warn!("{}: {name} preset: {problem}", self.name);
             }
             self.active_preset = None;
         }
@@ -859,7 +860,7 @@ impl Session {
 
     /// Puts the controls back to the look the scene starts with, for a fav
     /// slot that names the scene and no preset: the defaults, then the
-    /// `default` preset if the scene has one, as a load or a cue with no
+    /// startup preset if the scene has one, as a load or a cue with no
     /// preset gives (D176). No preset is active afterwards, so a fav stored
     /// now stores none.
     pub fn reset_to_start(&mut self) {

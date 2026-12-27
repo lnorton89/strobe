@@ -85,8 +85,14 @@ use std::path::{Path, PathBuf};
 /// The folder inside a scene folder that holds presets.
 pub const DIR: &str = "presets";
 
-/// The preset a scene may name `default` to be applied when it is loaded.
+/// The preset the operator names `default`, applied when the scene is loaded.
 pub const STARTUP: &str = "default";
+
+/// The look a scene that comes with Strobe starts with when it has no
+/// [`STARTUP`] preset. It has a name of its own so that a `default` saved on
+/// a shipped scene wins over it, never replaces it, and still follows its
+/// owner to the next version (D1351).
+pub const BUILT_IN: &str = "built-in";
 
 /// The longest preset name.
 pub const MAX_NAME: usize = 48;
@@ -655,6 +661,12 @@ pub fn load(scene_dir: &Path, name: &str) -> Result<Preset, PresetError> {
     Preset::from_text(&text).map_err(|source| PresetError::Json { path, source })
 }
 
+/// The preset among `names` that a scene starts with: the operator's
+/// [`STARTUP`], else the [`BUILT_IN`] one, if it has either.
+pub fn startup(names: &[String]) -> Option<&String> {
+    find_name(names, STARTUP).or_else(|| find_name(names, BUILT_IN))
+}
+
 /// Every preset of a scene, read once (when the scene is loaded) so that
 /// recalling one during a show touches no disk. Returns the presets by name,
 /// and one line for each file that could not be read; the rest are kept.
@@ -887,6 +899,22 @@ mod tests {
             r#"{ "NAME": "flash", "TYPE": "bang" }"#,
             r#"{ "NAME": "on", "TYPE": "toggle" }"#,
         ])
+    }
+
+    #[test]
+    fn a_scene_starts_with_the_operators_look_before_its_own() {
+        let names = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(startup(&names(&["slow"])), None, "neither");
+        assert_eq!(
+            startup(&names(&["built-in", "slow"])).map(String::as_str),
+            Some("built-in"),
+            "what the scene came with"
+        );
+        assert_eq!(
+            startup(&names(&["built-in", "Default"])).map(String::as_str),
+            Some("Default"),
+            "the operator's own wins"
+        );
     }
 
     fn value(bank: &ControlBank, name: &str) -> Result<Vec<f32>> {

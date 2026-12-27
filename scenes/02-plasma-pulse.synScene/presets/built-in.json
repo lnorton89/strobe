@@ -1,20 +1,20 @@
 {
-  "name": "default",
+  "name": "built-in",
   "channels": {
     "scene": true,
     "meta": false,
     "media": false
   },
   "scene": {
-    "signal_gain": 1.0
+    "scale": 5.0
   },
   "reactions": {
-    "signal_gain": {
+    "scale": {
       "on": "band",
-      "band": "window",
+      "band": "mid",
       "follow": "level",
-      "amount": 0.4,
-      "attack": 0.12,
+      "amount": 0.16,
+      "attack": 0.15,
       "release": 0.8
     }
   }

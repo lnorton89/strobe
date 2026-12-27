@@ -1,29 +1,29 @@
 {
-  "name": "default",
+  "name": "built-in",
   "channels": {
     "scene": true,
     "meta": false,
     "media": false
   },
   "scene": {
-    "confetti": 0.7,
-    "spin": 1.0
+    "bloom": 1.4,
+    "orbit": 0.25
   },
   "reactions": {
-    "confetti": {
+    "bloom": {
       "on": "band",
       "band": "high",
       "follow": "level",
-      "amount": 0.13,
-      "attack": 0.25,
-      "release": 1
+      "amount": 0.2,
+      "attack": 0.2,
+      "release": 0.8
     },
-    "spin": {
+    "orbit": {
       "on": "event",
       "event": "drop",
-      "amount": 0.12,
-      "attack": 0.5,
-      "release": 3
+      "amount": 0.15,
+      "attack": 0.4,
+      "release": 3.0
     }
   }
 }

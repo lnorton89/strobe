@@ -953,7 +953,7 @@ fn library_startup_reactions_bind_to_every_bundled_scene() -> Result<()> {
         let mut scene = ControlBank::new(folder.def.controls)?;
         let mut meta = strobe_scene::meta::bank()?;
         let preset =
-            Preset::from_text(&std::fs::read_to_string(dir.join("presets/default.json"))?)?;
+            Preset::from_text(&std::fs::read_to_string(dir.join("presets/built-in.json"))?)?;
         let count = preset
             .reactions
             .as_ref()
@@ -1006,7 +1006,7 @@ fn voronoi_default_pan_moves_slowly_without_moving_its_other_axis() -> Result<()
     let folder = strobe_scene::load::SceneFolder::load(&dir)?;
     let mut scene = ControlBank::new(folder.def.controls)?;
     let mut meta = strobe_scene::meta::bank()?;
-    let preset = Preset::from_text(&std::fs::read_to_string(dir.join("presets/default.json"))?)?;
+    let preset = Preset::from_text(&std::fs::read_to_string(dir.join("presets/built-in.json"))?)?;
     let problems = preset.apply(&mut scene, &mut meta);
     assert!(problems.is_empty(), "preset applies: {problems:?}");
     let pan = index(&scene, "pan")?;

@@ -54,10 +54,12 @@ which backend proved a claim.
 
 - **Library audio reactions (D1351, D1352, 2026-12-27).** All 29 bundled scenes
   have editable startup reactions to bands, the frequency window or musical
-  events. Silicon Atlas gains a signal control; Cymatic Macro holds the view
-  chosen in its Look control. The Aurora reference frames were refreshed from
-  CI and the sandbox generation test bakes out Silicon Atlas controls. Next:
-  tune by eye and ear with real music.
+  events, shipped as a `built-in` preset that the operator's own `default` wins
+  over. Blacklight Carpet and Electric Bloom integrate the controls that react,
+  so a nudge late in a set no longer whirls the picture. Silicon Atlas gains a
+  signal control; Cymatic Macro holds the view chosen in its Look control. The
+  Aurora reference frames were refreshed from CI and the sandbox generation test
+  bakes out Silicon Atlas controls. Next: tune by eye and ear with real music.
 
 - **Pause and step (D1342, D1343, 2026-12-24).** P stops a scene that runs by
   itself on its frame (time, script, audio uniforms and feedback), O draws the

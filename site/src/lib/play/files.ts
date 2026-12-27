@@ -112,6 +112,14 @@ export function presetFile(name: string): string {
   return `${PRESET_DIR}${name}.json`;
 }
 
+/**
+ * The preset a scene starts from: the one saved as `default`, else the
+ * `built-in` look a library scene comes with, as `strobe_scene::preset::startup`.
+ */
+export function startupPreset(files: SceneFiles): string | undefined {
+  return ["default", "built-in"].find((name) => files[presetFile(name)] !== undefined);
+}
+
 /** The preset a file name holds, if it is one. */
 export function presetName(file: string): string | undefined {
   if (!file.startsWith(PRESET_DIR) || !file.endsWith(".json")) return undefined;

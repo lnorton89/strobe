@@ -14,13 +14,19 @@ float boxDist2(vec2 g, vec2 f) {
     return dot(d, d);
 }
 
+// How far from a border the glint and the bevel (which starts at the lead's
+// edge) still shade the glass, in cell units.
+const float GLINT = 0.24;
+const float BEVEL = 0.14;
+
 // Both searches reject a cell by distance before hashing it. The rejection
 // is exact, not an approximation: the nearest-point search skips a cell whose
 // box is already farther than the best point so far, and the border search
 // skips a cell that cannot bring the border distance below `reach`, the
-// largest value that still changes the picture (the lead is fully open from
-// edge + lead_softness up). Border distance to a point at distance |r| from the pixel
-// is at least (|r| - |mr|) / 2, with mr the nearest point.
+// largest value that still changes the picture: the glint and the bevel both
+// read further than the lead, which is fully open by edge + lead_softness.
+// Border distance to a point at distance |r| from the pixel is at least
+// (|r| - |mr|) / 2, with mr the nearest point.
 vec3 voronoi(vec2 x, float t, float reach) {
     vec2 n = floor(x);
     vec2 f = fract(x);
@@ -69,7 +75,7 @@ vec4 renderMain(void) {
     vec2 camera = mat2(cs, -sn, sn, cs) * _uvc;
     float perspective = 1.0 + tilt * clamp(camera.y, -1.0, 1.0) * 0.5;
     vec2 p = (camera / (perspective * scale) + pan) * density * (1.0 + 0.06 * reactivity * bass);
-    vec3 v = voronoi(p, drift + syn_MidTime * 0.5, edge + lead_softness);
+    vec3 v = voronoi(p, drift + syn_MidTime * 0.5, max(GLINT, edge + BEVEL));
     // A pane keeps its identity instead of every pane jumping to a new
     // colour on each beat. The mid clock moves the palette continuously.
     float id = _hash12(v.yz);
@@ -77,13 +83,13 @@ vec4 renderMain(void) {
     vec3 glass = _hsv2rgb(vec3(hue, saturation, 0.82));
     glass *= 0.65 + 0.25 * mids;
     // A coloured glint inside the pane, driven by highs without adding white.
-    float rim = 1.0 - smoothstep(0.0, 0.24, v.x);
+    float rim = 1.0 - smoothstep(0.0, GLINT, v.x);
     glass *= 1.0 + 0.18 * sheen * rim * (0.4 + 0.6 * highs);
     // The border-distance gradient gives a bevel normal without another
     // Voronoi search. Negative relief reverses the light for recessed panes.
     vec2 grad = vec2(dFdx(v.x), dFdy(v.x));
     vec2 normal = grad * inversesqrt(max(dot(grad, grad), 0.000001));
-    float bevel = 1.0 - smoothstep(edge, edge + 0.14, v.x);
+    float bevel = 1.0 - smoothstep(edge, edge + BEVEL, v.x);
     vec2 light = vec2(cos(light_angle), sin(light_angle));
     glass *= 1.0 + 0.32 * relief * bevel * dot(normal, light);
 

@@ -1,29 +1,29 @@
 {
-  "name": "default",
+  "name": "built-in",
   "channels": {
     "scene": true,
     "meta": false,
     "media": false
   },
   "scene": {
-    "shiver": 1.0,
-    "bokeh": 1.0
+    "glow": 1.0,
+    "chaos": 0.4
   },
   "reactions": {
-    "shiver": {
+    "glow": {
       "on": "band",
       "band": "high",
       "follow": "level",
-      "amount": 0.13,
+      "amount": 0.18,
       "attack": 0.2,
-      "release": 1
+      "release": 0.8
     },
-    "bokeh": {
+    "chaos": {
       "on": "event",
       "event": "drop",
-      "amount": 0.12,
-      "attack": 0.5,
-      "release": 3.0
+      "amount": 0.2,
+      "attack": 0.3,
+      "release": 3
     }
   }
 }

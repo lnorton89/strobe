@@ -358,7 +358,8 @@ pub fn look(here: &Path) -> Option<Found> {
 }
 
 /// The preset files in `old` on scenes `here` ships too, with where each
-/// would go, leaving out the ones already here.
+/// would go, leaving out the ones already here and the look each version
+/// ships for itself (D1351), which is not the operator's.
 fn presets_to_copy(old: &Path, here: &Path) -> Vec<(PathBuf, PathBuf)> {
     let mut out = Vec::new();
     for scene in folders(&old.join(SCENES)) {
@@ -374,7 +375,8 @@ fn presets_to_copy(old: &Path, here: &Path) -> Vec<(PathBuf, PathBuf)> {
             continue;
         };
         for entry in entries.filter_map(Result::ok) {
-            let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+            let is_file = entry.file_type().is_ok_and(|kind| kind.is_file())
+                && entry.path().file_stem() != Some(strobe_scene::preset::BUILT_IN.as_ref());
             let to = target
                 .join(strobe_scene::preset::DIR)
                 .join(entry.file_name());
@@ -623,6 +625,40 @@ mod tests {
         // A folder that is not a release's.
         write(&root.join("Strobe old/user-scenes/a/main.glsl"), "x")?;
         assert!(look(&new).is_none(), "only release folders are looked at");
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_look_that_ships_is_not_the_operators_and_their_default_still_arrives() -> Result<()> {
+        let root = scratch("built-in")?;
+        let (old, new) = (root.join(OLD), root.join(NEW));
+        let presets = "scenes/01-aurora/presets";
+        write(&old.join(presets).join("built-in.json"), "shipped then")?;
+        write(&old.join("scenes/02-plasma/presets/built-in.json"), "then")?;
+        write(&new.join(presets).join("built-in.json"), "shipped now")?;
+        write(&new.join("scenes/02-plasma/main.glsl"), "ships no look now")?;
+        assert!(look(&new).is_none(), "nothing there is the operator's");
+
+        write(&old.join(presets).join("default.json"), "mine")?;
+        let found = look(&new).ok_or_else(|| anyhow!("nothing found"))?;
+        assert_eq!(found.presets, 1, "their own startup look is");
+        let report = copy(&found, &new);
+        assert_eq!((report.copied, report.failed), (1, 0), "{report:?}");
+        assert_eq!(
+            std::fs::read_to_string(new.join(presets).join("default.json"))?,
+            "mine",
+            "it arrives beside what this version ships"
+        );
+        assert_eq!(
+            std::fs::read_to_string(new.join(presets).join("built-in.json"))?,
+            "shipped now",
+            "which stays as it is"
+        );
+        assert!(
+            !new.join("scenes/02-plasma/presets").exists(),
+            "and an old version's look is not brought back"
+        );
         std::fs::remove_dir_all(&root)?;
         Ok(())
     }

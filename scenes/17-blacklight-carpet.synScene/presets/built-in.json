@@ -1,28 +1,28 @@
 {
-  "name": "default",
+  "name": "built-in",
   "channels": {
     "scene": true,
     "meta": false,
     "media": false
   },
   "scene": {
-    "glow": 1.0,
-    "chaos": 0.4
+    "confetti": 0.7,
+    "spin": 1.0
   },
   "reactions": {
-    "glow": {
+    "confetti": {
       "on": "band",
       "band": "high",
       "follow": "level",
-      "amount": 0.18,
-      "attack": 0.2,
-      "release": 0.8
+      "amount": 0.13,
+      "attack": 0.25,
+      "release": 1
     },
-    "chaos": {
+    "spin": {
       "on": "event",
       "event": "drop",
-      "amount": 0.2,
-      "attack": 0.3,
+      "amount": 0.12,
+      "attack": 0.5,
       "release": 3
     }
   }

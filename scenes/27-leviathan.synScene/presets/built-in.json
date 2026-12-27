@@ -1,29 +1,29 @@
 {
-  "name": "default",
+  "name": "built-in",
   "channels": {
     "scene": true,
     "meta": false,
     "media": false
   },
   "scene": {
-    "amplitude": 1.0,
-    "spread": 0.5
+    "sway_amt": 1.0,
+    "plankton": 1.0
   },
   "reactions": {
-    "amplitude": {
+    "sway_amt": {
       "on": "band",
-      "band": "bass",
-      "follow": "level",
-      "amount": 0.12,
-      "attack": 0.3,
-      "release": 1
-    },
-    "spread": {
-      "on": "band",
-      "band": "window",
+      "band": "mid",
       "follow": "level",
       "amount": 0.12,
       "attack": 0.5,
+      "release": 1.5
+    },
+    "plankton": {
+      "on": "band",
+      "band": "high",
+      "follow": "level",
+      "amount": 0.12,
+      "attack": 0.4,
       "release": 1.5
     }
   }

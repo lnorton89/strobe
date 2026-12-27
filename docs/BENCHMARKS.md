@@ -2461,3 +2461,17 @@ Lighting, colour and automated-pan follow-up, same GPU and settings: mean
 0.36 ms before and 0.36 ms after, p95 0.76 and 0.81 ms respectively. The
 bench does not apply the new pan reaction. A combined rotation, softness,
 colour-range and light-angle extreme also rendered at 640x360.
+
+Review follow-up: the border search reaches as far as the glint and bevel read,
+and the spin of 17-blacklight-carpet and the stems of 14-electric-bloom are
+integrated in their clocks. Same GPU and size, 600 timed frames, median of three
+interleaved runs, with Strobe open and a build running, so differences this
+small are noise:
+
+| Scene | Before mean | After mean |
+|---|---|---|
+| 04-voronoi-glass | 0.47 ms | 0.50 ms |
+| 14-electric-bloom | 0.74 ms | 0.82 ms |
+| 17-blacklight-carpet | 0.71 ms | 0.72 ms |
+
+Not measured: any low-end GPU.

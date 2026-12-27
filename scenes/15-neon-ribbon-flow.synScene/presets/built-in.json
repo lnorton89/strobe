@@ -1,0 +1,30 @@
+{
+  "name": "built-in",
+  "channels": {
+    "scene": true,
+    "meta": false,
+    "media": false
+  },
+  "scene": {
+    "width": 1.0,
+    "glow": 1.0
+  },
+  "reactions": {
+    "width": {
+      "on": "band",
+      "band": "bass",
+      "follow": "level",
+      "amount": 0.12,
+      "attack": 0.25,
+      "release": 1
+    },
+    "glow": {
+      "on": "band",
+      "band": "window",
+      "follow": "level",
+      "amount": 0.15,
+      "attack": 0.3,
+      "release": 1.2
+    }
+  }
+}

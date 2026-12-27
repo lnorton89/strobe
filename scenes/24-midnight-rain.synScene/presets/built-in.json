@@ -1,0 +1,29 @@
+{
+  "name": "built-in",
+  "channels": {
+    "scene": true,
+    "meta": false,
+    "media": false
+  },
+  "scene": {
+    "shiver": 1.0,
+    "bokeh": 1.0
+  },
+  "reactions": {
+    "shiver": {
+      "on": "band",
+      "band": "high",
+      "follow": "level",
+      "amount": 0.13,
+      "attack": 0.2,
+      "release": 1
+    },
+    "bokeh": {
+      "on": "event",
+      "event": "drop",
+      "amount": 0.12,
+      "attack": 0.5,
+      "release": 3.0
+    }
+  }
+}

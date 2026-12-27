@@ -119,9 +119,11 @@ ahead, is in the [README](../README.md#strobe-and-synesthesia).
 
 ## Scene library
 
-`scenes/` holds twenty-nine original scenes. Their startup presets include editable
-audio reactions; the frequency-window reactions follow the operator’s Audio
-settings. The scenes are tagged:
+`scenes/` holds twenty-nine original scenes. Each starts with a few audio
+reactions on its controls (its `built-in` preset), which can be changed or
+taken off; those on the frequency window follow the operator's Audio settings.
+The scenes are tagged:
+
 - **Benchmark tiers:** ten span five tiers of GPU load, from a gradient,
   through feedback, Voronoi, domain warping, reaction-diffusion and bloom, to
   a raymarched cathedral and volumetric clouds.
@@ -153,7 +155,8 @@ settings. The scenes are tagged:
   wave under split light: black glossy liquid, thick banded rainbow strokes,
   one sharp band and soft spectral bokeh either side. It has five looks
   (ripples, rings from a central drop, a honeycomb of cells, flooded bands and
-  vertical streaks) chosen with the Look control, and a glass droplet on a stalk on the splash button.
+  vertical streaks) chosen with the Look control, and a glass droplet on a
+  stalk on the splash button.
 
 ![Twelve of Strobe's own scenes, rendered by strobe-bench](images/hero-scenes.jpg)
 

@@ -55,7 +55,8 @@ kept in different places:
     whole folder beside the new `strobe.exe`.
   - `scenes\<scene>\presets\`: the presets you saved on the scenes that
     ship with Strobe. Copy each `presets` folder into the same scene's folder
-    in the new version.
+    in the new version, except `built-in.json`, which is the look that version
+    of Strobe ships.
   - A shipped scene you edited in the Editor. The new version brings its own
     copy of that scene; keep yours by copying its folder into `user-scenes`
     under another name.
@@ -295,11 +296,13 @@ remembers that a control follows the window, not where the window was. Its two
 edges can be mapped to faders, and the five picks to keys, buttons and pads.
 
 A preset saves what reacts as well as the values, so a playlist cue with a
-preset brings its reactions. A cue without one starts still.
+preset brings its reactions. A cue without one starts as the scene does.
 
 A playlist that resumes after a restart brings back its scene's values and
-reactions. A scene opened by itself starts as it was made, or as its preset
-called *default* says, so save one by that name for a look you want back.
+reactions. A scene opened by itself starts as its preset called *default* says,
+so save one by that name for a look you want back. Without one it starts as it
+was made: the scenes that come with Strobe have a preset called *built-in*,
+with a few reactions already on their controls. Your *default* wins over it.
 
 **Flashing.** An LFO turns at most three times a second, and a switch, list or
 button is moved by a reaction no more often than that. A slider that follows

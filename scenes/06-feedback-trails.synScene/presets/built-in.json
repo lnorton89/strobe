@@ -1,29 +1,29 @@
 {
-  "name": "default",
+  "name": "built-in",
   "channels": {
     "scene": true,
     "meta": false,
     "media": false
   },
   "scene": {
-    "swirl": 1.0,
-    "ink_amount": 1.0
+    "twist": 0.8,
+    "zoom_in": 0.012
   },
   "reactions": {
-    "swirl": {
+    "twist": {
       "on": "band",
-      "band": "mid",
+      "band": "window",
       "follow": "level",
       "amount": 0.12,
-      "attack": 0.4,
-      "release": 1.5
+      "attack": 0.3,
+      "release": 1.0
     },
-    "ink_amount": {
+    "zoom_in": {
       "on": "event",
       "event": "drop",
       "amount": 0.12,
-      "attack": 0.5,
-      "release": 3.0
+      "attack": 0.25,
+      "release": 2.0
     }
   }
 }

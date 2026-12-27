@@ -24,12 +24,19 @@ float stepDt(float prevTime) {
     return (d > 0.0 && d < 0.2) ? d : 1.0 / 60.0;
 }
 
+// The flow time at the rate `sway_amt` asks for: what the stems wave by. Time
+// multiplied by `sway_amt` would thrash them whenever it moves, the more the
+// longer the scene has played.
+float gSwayTime;
+
+// x: scene time last frame, y: flow time, z: sway time.
 vec4 clockPass() {
     vec4 prev = texelFetch(clock, ivec2(0), 0);
+    float rate = flowRate();
     // A cleared target (first frame, or a resize) restarts at the scene time.
-    if (prev.x <= 0.0) { return vec4(TIME, TIME * flowRate(), 0.0, 1.0); }
+    if (prev.x <= 0.0) { return vec4(TIME, TIME * rate, TIME * rate * sway_amt, 1.0); }
     float dt = stepDt(prev.x);
-    return vec4(TIME, prev.y + dt * flowRate(), 0.0, 1.0);
+    return vec4(TIME, prev.y + dt * rate, prev.z + dt * rate * sway_amt, 1.0);
 }
 
 // Vivid colour from a hue, pushed toward full saturation.
@@ -86,7 +93,7 @@ void flower(vec2 d, vec3 hv, vec2 id, float layer, float T, float bass, float hi
         float yl = -d.y;
         float len = 0.30 + 0.30 * hw.y;
         if (yl < len + R * 0.4) {
-            float xs = 0.09 * sin(yl * 6.0 + hv.z * 20.0 + T * 0.4 * sway_amt) * (yl / len);
+            float xs = 0.09 * sin(yl * 6.0 + hv.z * 20.0 + gSwayTime * 0.4) * (yl / len);
             float w = (0.0085 + 0.004 * (1.0 - yl / len)) * (0.6 + 0.3 * layer);
             float dd = abs(d.x - xs);
             float aaS = pxc * 1.2;
@@ -254,7 +261,9 @@ vec4 layer(int L, vec2 p, float T, float bass, float high, float kick, float pxs
 }
 
 vec4 garden(void) {
-    float T = texelFetch(clock, ivec2(0), 0).y;
+    vec4 clk = texelFetch(clock, ivec2(0), 0);
+    float T = clk.y;
+    gSwayTime = clk.z;
     float bass = clamp(syn_BassLevel, 0.0, 1.0);
     float high = clamp(syn_HighLevel, 0.0, 1.0) * reactivity;
     float kick = clamp(syn_BassHits, 0.0, 1.0) * reactivity;

@@ -1,29 +1,28 @@
 {
-  "name": "default",
+  "name": "built-in",
   "channels": {
     "scene": true,
     "meta": false,
     "media": false
   },
   "scene": {
-    "spread": 0.5,
-    "haze": 1.0
+    "film": 0.0
   },
   "reactions": {
-    "spread": {
+    "film": {
       "on": "band",
-      "band": "mid",
+      "band": "window",
       "follow": "level",
-      "amount": 0.12,
+      "amount": 0.2,
       "attack": 0.4,
       "release": 1.5
     },
-    "haze": {
+    "slam": {
       "on": "event",
-      "event": "breakdown",
-      "amount": 0.15,
-      "attack": 1.0,
-      "release": 4
+      "event": "drop",
+      "amount": 0.5,
+      "attack": 0,
+      "release": 0.5
     }
   }
 }
