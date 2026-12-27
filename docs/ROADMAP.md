@@ -122,6 +122,12 @@ which backend proved a claim.
   replayed value, and a crash resumes in the middle of a sweep. By tests, on
   headless GL too, and over OSC in the real window on the RX 580 desktop. Left:
   a run with a real controller and music, and a timeline editor (P-32).
+- **AI provider settings (D1354).** *Settings > AI* takes a provider, model,
+  address, token budget and the person's own API key, kept in the system's
+  credential store, with List models and Test connection. Tested against
+  loopback servers, and the Windows 10 Credential Manager round trip with a
+  throwaway value; no real provider or key has been used, and the Keychain and
+  Secret Service are untried. The assistant that uses it is not built yet.
 - **Pinned code in the Editor (D1328, D1329, U-39).** Several parts of a
   scene's code can be pinned, by button or Ctrl+Shift+P, and the code has line
   numbers. This is what the planned assistant will refer to. Verified headless

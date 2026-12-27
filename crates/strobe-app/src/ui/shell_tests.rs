@@ -3316,6 +3316,40 @@ fn the_gamepads_picture_when_asked() -> Result<()> {
 }
 
 #[test]
+fn the_ai_settings_page_draws_its_rows_and_an_address_only_where_one_is_given() -> Result<()> {
+    use crate::ui::settings::SettingsPage;
+    crate::ui::form::ROWS.with_borrow_mut(Vec::clear);
+    let scenario = Scenario {
+        settings_page: Some(SettingsPage::Ai),
+        panes: &[Pane::Settings],
+        ..BASE
+    };
+    let drawn = draw(scenario, (1600.0, 2400.0), 4)?;
+    let lines: Vec<String> = texts(&drawn)
+        .into_iter()
+        .map(|(_, line, _)| line.trim().to_string())
+        .collect();
+    for wanted in [
+        "AI provider",
+        "API key",
+        "Model",
+        "List models",
+        "Test connection",
+    ] {
+        assert!(
+            lines.iter().any(|line| line == wanted),
+            "{wanted:?} is drawn: {lines:?}"
+        );
+    }
+    let rows = crate::ui::form::ROWS.with_borrow_mut(std::mem::take);
+    assert!(
+        !rows.iter().any(|row| row == "Server address"),
+        "Anthropic has one address: {rows:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn every_row_settings_search_finds_is_drawn_on_its_page() -> Result<()> {
     use crate::ui::settings::SettingsPage;
     for page in SettingsPage::ALL {

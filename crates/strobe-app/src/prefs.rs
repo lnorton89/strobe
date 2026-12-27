@@ -198,6 +198,8 @@ pub struct Prefs {
     pub remote: RemotePref,
     /// Where the LAN remote listens once it is switched on (D1263).
     pub lan: LanPref,
+    /// The AI provider the editor's assistant asks (D1354). Never its key.
+    pub llm: LlmPref,
     /// Keys this build does not know, at any depth, as read: a newer
     /// build's settings, written back as they were so going back to an
     /// older build and forward again loses nothing (D780). Known keys are
@@ -415,6 +417,35 @@ impl VrPref {
         self.scale.to_bits().hash(hasher);
         for option in [self.distance, self.arc, self.tilt, self.lift] {
             option.map(f32::to_bits).hash(hasher);
+        }
+    }
+}
+
+/// The AI provider to ask (D1354): the choice only. The API key is in the
+/// operating system's credential store (`llm_settings`), never here.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LlmPref {
+    /// The provider's name (`llm_settings::provider_key`).
+    pub provider: String,
+    /// The model id; empty until one is chosen.
+    pub model: String,
+    /// The server's address, for Ollama and a custom server; empty for the
+    /// provider's own.
+    pub base_url: String,
+    /// The most tokens one answer may take; `None` for the client's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+}
+
+impl Default for LlmPref {
+    fn default() -> Self {
+        let provider = strobe_llm::Provider::Anthropic;
+        Self {
+            provider: crate::llm_settings::provider_key(provider).to_owned(),
+            model: provider.default_model().unwrap_or_default().to_owned(),
+            base_url: String::new(),
+            max_tokens: None,
         }
     }
 }
@@ -784,6 +815,7 @@ impl Prefs {
             audio: AudioPref::default(),
             remote: RemotePref::default(),
             lan: LanPref::default(),
+            llm: LlmPref::default(),
             unknown: toml::Table::new(),
         }
     }
@@ -2227,6 +2259,31 @@ width = 0.0
         assert_eq!(prefs.theme, "light", "the theme survives");
         assert_eq!(prefs.fades.blackout_seconds, 2.0, "the fade survives");
         assert_eq!(dropped.len(), 1, "one line lost: {dropped:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_ai_choices_round_trip_and_hold_no_key() -> Result<()> {
+        let old = Prefs::from_text("theme = \"light\"\n").map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            old.llm,
+            LlmPref::default(),
+            "a file from before has the default"
+        );
+        let prefs = Prefs {
+            llm: LlmPref {
+                provider: "ollama".to_string(),
+                model: "a-model".to_string(),
+                base_url: "http://localhost:11434/v1".to_string(),
+                max_tokens: Some(2000),
+            },
+            ..old
+        };
+        let text = prefs.to_text().map_err(anyhow::Error::msg)?;
+        assert!(text.contains("[llm]"), "{text}");
+        assert!(!text.contains("key ="), "no key field: {text}");
+        let back = Prefs::from_text(&text).map_err(anyhow::Error::msg)?;
+        assert_eq!(back.llm, prefs.llm, "what was saved is what loads");
         Ok(())
     }
 

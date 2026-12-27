@@ -102,6 +102,7 @@ pub mod lan_thumbs;
 pub mod library;
 pub mod link_helper;
 pub mod live;
+pub mod llm_settings;
 pub mod localtime;
 pub mod merge;
 pub mod motion;

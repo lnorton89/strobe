@@ -129,7 +129,7 @@ fn idle(main: Option<Pane>) -> &'static str {
             if crate::vr_settings::BUILT {
                 "Output, audio, appearance, library, the LAN remote, projectors, VR, shortcuts and About."
             } else {
-                "Output, audio, appearance, library, the LAN remote, projectors, shortcuts and About."
+                "Output, audio, appearance, library, the LAN remote, projectors, AI, shortcuts and About."
             }
         }
         Some(Pane::Inspector) => "The panel: preview, controls, playlist, presets and edit.",

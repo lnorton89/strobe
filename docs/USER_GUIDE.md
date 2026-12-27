@@ -1141,6 +1141,27 @@ Every scene is screened for flashing and rejected if it fails. That is a check
 and not a certificate, so take care if your audience may include people with
 photosensitive epilepsy.
 
+## Your own AI model
+
+*Settings > AI* connects Strobe to a model on your own account, for the scene
+editor's assistant, which is still being built. Nothing is sent until you press
+one of the page's buttons.
+
+1. Pick the **AI provider**: Anthropic, OpenAI, Google, OpenRouter, Ollama on
+   your computer, or a custom server that speaks OpenAI's Chat Completions.
+   Ollama and a custom server also take a **Server address**; with a key, a
+   server on another computer must be reached over `https`.
+2. Paste your **API key** and press **Save**. It goes to your computer's
+   credential store (Windows Credential Manager), not to any Strobe file, and is
+   not shown again. **Remove** deletes it. Ollama needs no key.
+3. Type a **Model** id, or press **List models** and click one.
+4. Press **Test connection**. It sends one very short message, so a paid
+   provider bills it as a very small request.
+
+A ChatGPT or Claude subscription does not include an API key.
+
+![Settings, the AI page](images/d1354-ai-settings.png)
+
 ## Graphics
 
 Strobe tries the GPU's OpenGL driver first and falls back to ANGLE
