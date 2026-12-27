@@ -142,6 +142,13 @@ impl LlmUi {
         }
     }
 
+    /// Whether the store was never asked and no thread was started: nothing
+    /// is waiting to be looked for.
+    #[cfg(test)]
+    pub(super) fn untouched(&self) -> bool {
+        self.key == KeyState::Unknown && self.key_answer.is_none() && self.request.is_none()
+    }
+
     /// Keeps keys in `keys` from now on.
     pub fn use_store(&mut self, keys: Arc<dyn KeyStore>) {
         self.keys = keys;

@@ -108,13 +108,24 @@ fn a_saved_key_is_never_in_the_session_log() -> Result<()> {
 #[test]
 #[ignore = "writes to this computer's own credential store"]
 fn the_real_store_saves_reads_and_removes() -> Result<()> {
-    let keys = SystemKeys::new("Strobe test entry (safe to delete)");
+    const SERVICE: &str = "Strobe test entry (safe to delete)";
+    let keys = SystemKeys::new(SERVICE);
     let provider = Provider::Custom;
     keys.save(provider, "throwaway-test-value")?;
     let saved = keys.load(provider);
-    // Removed whatever the read said.
+    // What the system says it stored, read through the default store.
+    let stored = keyring_core::Entry::new(SERVICE, llm_settings::provider_key(provider))
+        .and_then(|entry| entry.get_attributes());
+    // Removed whatever the reads said.
     keys.remove(provider)?;
     ensure!(saved?.is_some(), "what was saved is read back");
+    if cfg!(windows) {
+        let stored = stored?;
+        ensure!(
+            stored.get("persistence").map(String::as_str) == Some("Local"),
+            "kept on this machine only: {stored:?}"
+        );
+    }
     ensure!(keys.load(provider)?.is_none(), "and gone once removed");
     keys.remove(provider)?;
     Ok(())

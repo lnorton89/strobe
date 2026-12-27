@@ -73,6 +73,9 @@ clap = { version = "4", features = ["derive"] }
 # The OS credential store, for AI provider keys (D1354): Credential Manager,
 # the Keychain, or the desktop's Secret Service over zbus.
 keyring = "4.2"
+# The layer under it, for the one option its own `Entry` lacks: a Windows
+# credential that stays on the machine.
+keyring-core = "1"
 # Audio: cpal captures, realfft transforms, rtrb carries samples from the
 # audio callback to the analysis thread, arc-swap publishes the result to
 # the render thread, hound reads WAVs for the offline tuning harness.

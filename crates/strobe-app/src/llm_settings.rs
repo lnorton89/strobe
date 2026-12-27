@@ -4,7 +4,8 @@
 //               the operating system's credential store, and the Config that
 //               the two make. No UI here.
 //
-// Dependencies: strobe-llm (the providers), keyring (the credential store);
+// Dependencies: strobe-llm (the providers), keyring and keyring-core (the
+//               credential store);
 //               crate::prefs (the saved choice)
 // ============================================================================
 
@@ -18,6 +19,9 @@
 //! [`config`] is the one way to a [`Config`]: what the chat calls before it
 //! connects. It reads the store, which can block (a locked Secret Service
 //! asks the person to unlock it), so call it off the UI thread.
+//!
+//! On Windows the entry is saved for this machine only (`Local` persistence),
+//! so a key does not roam with a domain profile.
 //!
 //! A store that cannot be reached (a headless Linux session) is not a
 //! failure of the app: it reads as "no key saved", with the reason to show.
@@ -101,8 +105,23 @@ impl SystemKeys {
         }
     }
 
-    fn entry(&self, provider: Provider) -> Result<keyring::Entry, StoreError> {
-        keyring::Entry::new(&self.service, provider_key(provider)).map_err(store_error)
+    /// `provider`'s entry. `keyring`'s own `Entry` cannot say how long
+    /// Windows keeps a credential or where, and its default follows a roaming
+    /// profile to other machines, so the entry is made with `keyring-core`.
+    fn entry(&self, provider: Provider) -> Result<keyring_core::Entry, StoreError> {
+        // Sets the system's store as the default, once.
+        keyring::Entry::store_status()
+            .as_ref()
+            .map_err(|error| StoreError(error.to_string()))?;
+        let user = provider_key(provider);
+        // Only Windows' store knows the modifier; the others refuse it.
+        if cfg!(windows) {
+            let local = HashMap::from([("persistence", "Local")]);
+            keyring_core::Entry::new_with_modifiers(&self.service, user, &local)
+        } else {
+            keyring_core::Entry::new(&self.service, user)
+        }
+        .map_err(store_error)
     }
 }
 

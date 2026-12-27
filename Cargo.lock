@@ -4542,6 +4542,7 @@ dependencies = [
  "image",
  "jiff",
  "keyring",
+ "keyring-core",
  "log",
  "postcard",
  "rfd",

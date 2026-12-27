@@ -35,6 +35,7 @@ strobe-shadertoy = { workspace = true, features = ["net"] }
 strobe-llm = { workspace = true, features = ["net"] }
 # Their keys, in the OS credential store.
 keyring.workspace = true
+keyring-core.workspace = true
 strobe-remote.workspace = true
 strobe-net.workspace = true
 # Projector power from Settings > Projectors, and its web page (D502).
