@@ -730,6 +730,12 @@ which backend proved a claim.
   had changed their look. The llvmpipe ratios are in BENCHMARKS.md;
   the Vega 3 numbers above are the real ones.
 
+- **Linux output and application capture (D1363).** The audio picker lists
+  PulseAudio-compatible output monitors and active application playback streams,
+  including PipeWire-Pulse. A virtual PipeWire test captured two simultaneous
+  test tones both together and in isolation. Real Linux audio hardware and a
+  standalone PulseAudio server remain to be checked.
+
 - **Linux support (2026-10-15, D295), documented and built, not yet seen on
   real Linux hardware:** the README has a Linux section (Debian and Ubuntu
   packages verified on a clean Ubuntu 24.04, Fedora and Arch names from the

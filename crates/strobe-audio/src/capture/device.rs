@@ -12,9 +12,8 @@
 //! an *output* device can be captured too: cpal's WASAPI backend turns on
 //! loopback when an input stream is built on a render device, which is how
 //! "whatever the speakers are playing" is analysed without a virtual cable.
-//! Other platforms list inputs only, because a monitor of the output
-//! already shows up as an input there (PulseAudio and PipeWire expose
-//! `Monitor of ...` sources).
+//! On Linux, the PulseAudio-compatible server supplies output monitors and
+//! individual playback streams separately from CPAL's ALSA device list.
 //!
 //! **Linux sound servers.** cpal opens ALSA's `default` PCM, which does not
 //! exist under WSLg (only `pulse` does). When the default input will not
@@ -54,14 +53,15 @@ const RING_SECONDS: f32 = 1.0;
 pub enum DeviceKind {
     /// A microphone, line-in, or monitor source.
     Input,
-    /// An output device captured by loopback (Windows).
+    /// An output monitor or individual playback stream.
     Loopback,
 }
 
 /// One capturable device, for a settings list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceInfo {
-    /// Stable identifier; pass it to [`DeviceChoice::ById`].
+    /// Identifier to pass to [`DeviceChoice::ById`]. Application streams are
+    /// temporary and may get a new identifier when playback restarts.
     pub id: String,
     /// Name to show a person.
     pub name: String,
@@ -77,7 +77,7 @@ pub enum DeviceChoice {
     /// The system default input device.
     #[default]
     DefaultInput,
-    /// The system default output device, captured by loopback (Windows).
+    /// The system default output device, captured by loopback.
     DefaultLoopback,
     /// A specific device from [`list_devices`].
     ById(String),
@@ -187,9 +187,19 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>, CaptureError> {
     let default_output = host.default_output_device().and_then(|d| device_id(&d));
     let mut found = Vec::new();
 
-    let inputs = host
-        .input_devices()
-        .map_err(|e| CaptureError::Host(e.to_string()))?;
+    let inputs = match host.input_devices() {
+        Ok(inputs) => inputs,
+        Err(error) => {
+            #[cfg(target_os = "linux")]
+            if let Ok(devices) = super::pulse::list()
+                && !devices.is_empty()
+            {
+                log::warn!("ALSA device enumeration failed: {error}");
+                return Ok(devices);
+            }
+            return Err(CaptureError::Host(error.to_string()));
+        }
+    };
     for device in inputs {
         let Some(id) = device_id(&device) else {
             continue;
@@ -218,14 +228,20 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>, CaptureError> {
             });
         }
     }
+    #[cfg(target_os = "linux")]
+    if let Ok(devices) = super::pulse::list() {
+        found.extend(devices);
+    }
     Ok(found)
 }
 
 /// An open, playing capture stream and the consumer end of its ring.
 pub(crate) struct Opened {
-    /// The stream; dropping it stops capture. `None` for the injected
-    /// devices of the loss tests (`capture::loss`).
+    /// The CPAL stream; `None` for sound-server streams and test devices.
     pub(crate) _stream: Option<cpal::Stream>,
+    /// A Linux sound-server capture thread, when used.
+    #[cfg(target_os = "linux")]
+    pub(crate) _pulse: Option<super::pulse::PulseThread>,
     /// Mono samples from the audio callback.
     pub(crate) consumer: Consumer<f32>,
     /// Set by the stream's error callback when the device fails.
@@ -381,6 +397,10 @@ pub(crate) fn open(
     pick: &Arc<AtomicU32>,
     gate: &Arc<Gate>,
 ) -> Result<Opened, CaptureError> {
+    #[cfg(target_os = "linux")]
+    if super::pulse::handles(choice) {
+        return super::pulse::open(choice, pick, gate);
+    }
     let host = cpal::default_host();
     let first = match find_device(&host, choice).and_then(|device| open_device(&device, pick, gate))
     {
@@ -573,6 +593,8 @@ fn open_device(
         .map_err(|e| CaptureError::Stream(e.to_string()))?;
     Ok(Opened {
         _stream: Some(stream),
+        #[cfg(target_os = "linux")]
+        _pulse: None,
         consumer,
         failed: health.failed,
         glitches: health.glitches,

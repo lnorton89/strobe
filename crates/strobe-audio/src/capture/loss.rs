@@ -147,6 +147,8 @@ impl Bus {
             card.opened += 1;
             Ok(Opened {
                 _stream: None,
+                #[cfg(target_os = "linux")]
+                _pulse: None,
                 consumer,
                 failed,
                 glitches: Arc::new(AtomicU64::new(0)),

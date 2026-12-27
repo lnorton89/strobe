@@ -65,8 +65,8 @@ below, and the rest is already on a normal desktop.
 ### Debian and Ubuntu
 
 ```bash
-# To build: a C compiler (QuickJS and ring are C), pkg-config and ALSA headers.
-sudo apt-get install -y build-essential pkg-config libasound2-dev
+# To build: a C compiler (QuickJS and ring are C), pkg-config and audio libraries.
+sudo apt-get install -y build-essential pkg-config libasound2-dev libpulse-dev
 cargo build --release -p strobe-app     # about 10 minutes on four cores
 target/release/strobe --diagnose        # GPU, driver and audio report
 ```
@@ -87,6 +87,7 @@ sudo apt-get install -y libegl1 libgl1 libegl-mesa0 libgl1-mesa-dri \
 | Library | Needed for | When it is needed |
 |---|---|---|
 | `libasound2` (ALSA) | audio capture (cpal) and MIDI input (midir) | linked at build time; `libasound2-dev` supplies headers and the `.pc` file |
+| `libpulse` | Linux sound-server output and application capture | linked at build time; `libpulse-dev` supplies the development files |
 | `libegl1`, `libgl1`, Mesa's `libegl-mesa0` and `libgl1-mesa-dri` | the GL context (glutin: GLX, then EGL) and headless rendering | run time (`dlopen`); the driver is the GPU's own (Mesa, or NVIDIA's proprietary one) |
 | `libx11-6`, `libxcursor1`, `libxi6`, `libxrandr2`, `libxkbcommon-x11-0` | the window on X11 (winit) | run time |
 | `libwayland-client0`, `libwayland-cursor0`, `libwayland-egl1`, `libxkbcommon0` | the window on Wayland (winit, glutin) and the keyboard on both | run time |
@@ -100,11 +101,11 @@ databases but not built on either:
 
 ```bash
 # Fedora
-sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel \
+sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel pulseaudio-libs-devel \
   mesa-libEGL mesa-libGL mesa-dri-drivers libX11 libXcursor libXi libXrandr \
   libxkbcommon libxkbcommon-x11 libwayland-client libwayland-cursor libwayland-egl
 # Arch
-sudo pacman -S --needed base-devel pkgconf alsa-lib mesa libglvnd \
+sudo pacman -S --needed base-devel pkgconf alsa-lib libpulse mesa libglvnd \
   libx11 libxcursor libxi libxrandr libxkbcommon libxkbcommon-x11 wayland
 ```
 
@@ -162,19 +163,25 @@ got.
 
 ### Audio and MIDI
 
-Capture uses ALSA through cpal, from the default input unless Settings picks
-another, and falls back to synthetic audio (shown in the title bar) when
-there is none. PipeWire and PulseAudio machines need their ALSA bridge:
-`pipewire-alsa` or `libasound2-plugins`, both usually installed already.
-To visualise what the machine is playing, pick that output's *Monitor* as
-the recording source (`pavucontrol`, Recording tab). MIDI input uses ALSA's
-sequencer and needs `/dev/snd/seq`; with none, Strobe says MIDI is
-unavailable and carries on ([`DEBUGGING.md`](DEBUGGING.md)).
-If the default input will not open, Strobe tries an input named `pulse`,
-then `pipewire`, and logs which it used, before falling back to synthetic
-audio. Game controllers are not read on Linux yet (D1320).
-No MIDI hardware has been tried on Linux yet; audio is verified only
-through the WSLg route below.
+Capture uses ALSA through cpal for inputs, from the default input unless
+Settings picks another, and falls back to synthetic audio when none opens.
+With PulseAudio or PipeWire's PulseAudio server, the input picker also lists
+output monitors and active application playback streams. Choose **What this
+computer plays** for the default output, an output monitor for one device,
+or an application entry to hear just that stream. If the default output changes,
+choose a different input and then **What this computer plays** to follow it. Start playback and
+refresh the list if an application is missing. Application entries represent current
+streams and may need to be selected again after the app restarts or moves to
+another output. The Linux build links libpulse; install the PulseAudio client
+runtime library as well as ALSA. Input through the ALSA sound-server bridge
+still needs `pipewire-alsa` or `libasound2-plugins`. If the default input
+will not open, Strobe tries an input named `pulse`, then `pipewire`, before
+falling back to synthetic audio. MIDI input uses ALSA's sequencer and needs
+`/dev/snd/seq`; with none, Strobe says MIDI is unavailable and carries on
+([`DEBUGGING.md`](DEBUGGING.md)). Game controllers are not read on Linux yet (D1320).
+No MIDI hardware has been tried on Linux yet. Output and per-application
+capture have been exercised on a virtual PipeWire-Pulse server; real Linux
+hardware and a standalone PulseAudio server still need testing.
 
 ### WSL2
 

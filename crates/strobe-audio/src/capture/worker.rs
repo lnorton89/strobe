@@ -10,10 +10,10 @@
 
 //! The analysis thread.
 //!
-//! One thread does everything that is not the audio callback and not the
-//! render loop. It owns the `cpal` stream (some backends require a stream
-//! to stay on the thread that built it), so a device change is handled
-//! here too. Every pass it applies the control values the UI has set,
+//! The analysis thread owns each capture handle and handles device changes.
+//! CPAL streams stay on the thread that built them; the Linux sound-server
+//! handle owns its own transport thread. Every pass it applies the control
+//! values the UI has set,
 //! drains whatever samples have arrived, runs the analyser, and swaps the
 //! new frame into the slot the render thread reads.
 //!

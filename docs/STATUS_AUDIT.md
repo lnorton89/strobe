@@ -420,7 +420,8 @@ driver, AMD.md Task A14, below).
   `build-essential pkg-config libasound2-dev` and nothing else, and the
   bench, `--diagnose` and a control-plus-output screenshot run on X11 (Xvfb)
   and Wayland (headless Weston) once the run-time libraries in the README are
-  installed (2026-10-15, D295).
+  installed (2026-10-15, D295). Since D1363, the Linux build also links
+  libpulse; that earlier clean-machine build predates the dependency.
 - [x] The Nix flake: `nix develop -c cargo build`, `nix build` and `nix run`
   on x86_64-linux; the package's `--help`, `--diagnose`, bench, and X11 and
   Wayland screenshots (2026-10-15, D295). aarch64-linux evaluates only.

@@ -7,8 +7,8 @@
 #   nix run                build it and start it
 #
 # Why each dependency is here is in docs/DECISIONS.md (D295) and README.md's
-# Linux section. The short version: ALSA is the only library the linker sees
-# (cpal and midir). Everything that draws, windows, or reads the keyboard is
+# Linux section. ALSA and libpulse are linked for audio and MIDI.
+# Everything that draws, windows, or reads the keyboard is
 # opened with dlopen at run time (winit, glutin, xkbcommon-dl, x11-dl), so on
 # Nix it must be on LD_LIBRARY_PATH, or the window never opens.
 #
@@ -64,6 +64,7 @@
       # soname at run time; LD_LIBRARY_PATH is how Nix lets them be found.
       runtimeLibs =
         pkgs: with pkgs; [
+          libpulseaudio # Linux output and application monitors
           libxkbcommon # xkbcommon-dl: libxkbcommon.so.0 and libxkbcommon-x11.so.0
           wayland # winit and glutin: libwayland-client, -cursor, -egl
           libGL # glvnd's libGL.so.1, libEGL.so.1, libGLX.so.0; the driver comes from the system
@@ -84,8 +85,8 @@
             pkg-config
             git # build.rs reads the commit; `cargo xtask changelog` walks history
           ];
-          # Linked, so it needs headers and a .pc file: cpal and midir use ALSA.
-          buildInputs = [ pkgs.alsa-lib ];
+          # Linked audio libraries: CPAL and MIDI use ALSA, monitor capture uses PulseAudio.
+          buildInputs = [ pkgs.alsa-lib pkgs.libpulseaudio ];
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (runtimeLibs pkgs ++ [ pkgs.alsa-lib ]);
         };
 
@@ -142,7 +143,7 @@
             pkg-config
             makeWrapper
           ];
-          buildInputs = [ pkgs.alsa-lib ];
+          buildInputs = [ pkgs.alsa-lib pkgs.libpulseaudio ];
 
           # The build script asks `git` for the commit, and a Nix build has
           # no repository, so say it here: `strobe --diagnose` then names it.

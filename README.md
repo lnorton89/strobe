@@ -709,7 +709,7 @@ press **F11** to put the output on the second screen, pick your input under
 
 **Build it.** rustup fetches the toolchain pinned in `rust-toolchain.toml`; on
 Windows that needs the MSVC build tools, on Linux three packages
-(`build-essential pkg-config libasound2-dev`); [Building](docs/BUILDING.md) has
+(`build-essential pkg-config libasound2-dev libpulse-dev`); [Building](docs/BUILDING.md) has
 the rest for Debian, Ubuntu, Fedora, Arch, Nix and WSL2.
 
 ```bash

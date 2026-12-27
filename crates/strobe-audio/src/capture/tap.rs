@@ -10,8 +10,9 @@
 //! The audio tap (D1100, backlog M-06).
 //!
 //! The analyser reads one mono mix. A sender that carries the sound (NDI)
-//! wants what the device actually delivers: every channel, at the device's
-//! own sample rate, so nothing is mixed down or resampled on the way out.
+//! wants what the capture stream delivers: every channel at the stream's
+//! sample rate. Linux sound-server monitors are converted to stereo at
+//! 48 kHz by the server before reaching this tap (D1363).
 //!
 //! ```text
 //! audio callback --ring (per device)--> worker --chunk rings--> frame thread

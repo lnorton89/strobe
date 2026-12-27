@@ -3,14 +3,15 @@
 // Description:  Live audio: device enumeration, a cpal input stream, an
 //               analysis thread, and a wait-free handle for the render loop.
 //
-// Dependencies: cpal, rtrb, arc-swap, thiserror, log; crate::analyzer
+// Dependencies: cpal, libpulse-binding (Linux), rtrb, arc-swap, thiserror,
+//               log; crate::analyzer
 // ============================================================================
 
 //! Live capture.
 //!
 //! ```text
 //! audio callback  --rtrb ring-->  analysis thread  --ArcSwap-->  render thread
-//! (cpal, mono)                    (~100 Hz Analyzer)             (Capture::latest)
+//! (CPAL or sound server, mono)    (~100 Hz Analyzer)             (Capture::latest)
 //! ```
 //!
 //! The render thread never waits on audio. [`Capture::latest`] is one
@@ -37,6 +38,8 @@
 mod device;
 #[cfg(test)]
 mod loss;
+#[cfg(target_os = "linux")]
+mod pulse;
 mod tap;
 mod watchdog;
 mod worker;
