@@ -81,7 +81,7 @@ const ZOOMED_SIZES: [(f32, f32); 6] = [
 ];
 
 /// One state of the app to draw.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Scenario {
     /// The scene is paused (D1342).
     paused: bool,
@@ -8038,10 +8038,23 @@ fn the_tag_editor_shows_the_whole_word_cancel() -> Result<()> {
 
 /// A window on the Controls page, driven step by step: each step draws the
 /// frames so far, finds what it needs and adds its events (D1224).
+///
+/// Every new look draws the run again from its first frame, so what a test
+/// costs grows with the square of its steps: two short tests beat a long one.
 struct Drive {
     scenario: Scenario,
     size: (f32, f32),
     frames: Vec<Vec<egui::Event>>,
+    /// The last look, for as long as nothing it was drawn from changes.
+    last: std::cell::RefCell<Option<Look>>,
+}
+
+/// What [`Drive::drawn`] drew, and what it drew it from.
+struct Look {
+    scenario: Scenario,
+    size: (f32, f32),
+    frames: Vec<Vec<egui::Event>>,
+    drawn: std::rc::Rc<Drawn>,
 }
 
 impl Drive {
@@ -8057,10 +8070,39 @@ impl Drive {
             scenario,
             size: Self::SIZE,
             frames: vec![Vec::new(); 3],
+            last: std::cell::RefCell::default(),
         }
     }
 
-    fn drawn(&self) -> Result<Drawn> {
+    /// The window after the frames so far, drawn once however often it is
+    /// looked at.
+    fn drawn(&self) -> Result<std::rc::Rc<Drawn>> {
+        if let Some(look) = &*self.last.borrow()
+            && look.scenario == self.scenario
+            && look.size == self.size
+            && look.frames == self.frames
+        {
+            return Ok(std::rc::Rc::clone(&look.drawn));
+        }
+        let drawn = std::rc::Rc::new(self.fresh()?);
+        *self.last.borrow_mut() = Some(Look {
+            scenario: self.scenario,
+            size: self.size,
+            frames: self.frames.clone(),
+            drawn: std::rc::Rc::clone(&drawn),
+        });
+        Ok(drawn)
+    }
+
+    /// Every line the window reads.
+    fn texts(&self) -> Result<Vec<(usize, String, Rect)>> {
+        let drawn = self.drawn()?;
+        Ok(texts(&drawn))
+    }
+
+    /// What [`Drive::drawn`] shows, drawn anew and the caller's own:
+    /// [`shoot`] changes it.
+    fn fresh(&self) -> Result<Drawn> {
         draw_events_with(self.scenario, self.size, self.frames.clone(), true)
     }
 
@@ -8090,7 +8132,8 @@ impl Drive {
     /// A right click on the first row called `line`: the scene's come before
     /// the output's, and the macro strip's cards are along the bottom.
     fn right_click(&mut self, line: &str) -> Result<()> {
-        let at = texts(&self.drawn()?)
+        let at = self
+            .texts()?
             .into_iter()
             .find(|(_, text, rect)| text == line && rect.bottom() < 850.0)
             .map(|(_, _, rect)| rect.center())
@@ -8138,9 +8181,7 @@ impl Drive {
     }
 
     fn has(&self, line: &str) -> Result<bool> {
-        Ok(texts(&self.drawn()?)
-            .iter()
-            .any(|(_, text, _)| text == line))
+        Ok(self.texts()?.iter().any(|(_, text, _)| text == line))
     }
 }
 
@@ -8357,22 +8398,31 @@ fn a_list_on_the_reaction_card_shows_its_choice_whole() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn the_reaction_card_still_offers_all_its_rows_did() -> Result<()> {
-    use strobe_scene::control::react::{Band, Event, Follow, Rate, Shape, Source};
-    // Every choice of the rows the card replaced (D1224), so that none is
-    // lost when it is laid out again (D1359).
-    fn source(window: &Drive) -> Result<Source> {
-        window
-            .drawn()?
-            .reactions
-            .first()
-            .map(|(_, reaction)| reaction.source)
-            .ok_or_else(|| anyhow::anyhow!("nothing reacts"))
-    }
+// Every choice of the rows the reaction card replaced (D1224), so that none is
+// lost when it is laid out again (D1359): three tests, for what [`Drive`] costs.
+
+/// A window whose Speed has just been made to react, its card open.
+fn a_new_reaction() -> Result<Drive> {
     let mut window = Drive::new();
     window.right_click("Speed")?;
     window.click("React to the music")?;
+    Ok(window)
+}
+
+/// What sets off the one reaction in `window`.
+fn source_of(window: &Drive) -> Result<strobe_scene::control::react::Source> {
+    window
+        .drawn()?
+        .reactions
+        .first()
+        .map(|(_, reaction)| reaction.source)
+        .ok_or_else(|| anyhow::anyhow!("nothing reacts"))
+}
+
+#[test]
+fn the_reaction_card_offers_every_band_and_event() -> Result<()> {
+    use strobe_scene::control::react::{Band, Event, Follow, Rate, Shape, Source};
+    let mut window = a_new_reaction()?;
     for (name, band) in [
         ("All", Band::All),
         ("Mid", Band::Mid),
@@ -8383,12 +8433,16 @@ fn the_reaction_card_still_offers_all_its_rows_did() -> Result<()> {
     ] {
         window.choose("When", name)?;
         let follow = Follow::Hits;
-        assert_eq!(source(&window)?, Source::Band { band, follow }, "{name}");
+        assert_eq!(source_of(&window)?, Source::Band { band, follow }, "{name}");
     }
     window.choose("Do", "Follow")?;
     let follow = Follow::Level;
     let band = Band::Bass;
-    assert_eq!(source(&window)?, Source::Band { band, follow }, "loudness");
+    assert_eq!(
+        source_of(&window)?,
+        Source::Band { band, follow },
+        "loudness"
+    );
     for (name, event) in [
         ("Downbeat", Event::Downbeat),
         ("Drop", Event::Drop),
@@ -8397,13 +8451,22 @@ fn the_reaction_card_still_offers_all_its_rows_did() -> Result<()> {
         ("Beat", Event::Beat),
     ] {
         window.choose("When", name)?;
-        assert_eq!(source(&window)?, Source::Event { event }, "{name}");
+        assert_eq!(source_of(&window)?, Source::Event { event }, "{name}");
     }
     window.choose("When", "LFO")?;
-    let (mut shape, mut rate) = (Shape::Sine, Rate::Beats(4.0));
+    let (shape, rate) = (Shape::Sine, Rate::Beats(4.0));
     let both = false;
-    assert_eq!(source(&window)?, Source::Lfo { shape, rate, both });
-    for (name, next) in [
+    assert_eq!(source_of(&window)?, Source::Lfo { shape, rate, both });
+    Ok(())
+}
+
+#[test]
+fn the_reaction_card_offers_every_shape_of_an_lfo() -> Result<()> {
+    use strobe_scene::control::react::{Rate, Shape, Source};
+    let mut window = a_new_reaction()?;
+    window.choose("When", "LFO")?;
+    let (rate, both) = (Rate::Beats(4.0), false);
+    for (name, shape) in [
         ("Triangle", Shape::Triangle),
         ("Ramp up", Shape::RampUp),
         ("Ramp down", Shape::RampDown),
@@ -8413,13 +8476,22 @@ fn the_reaction_card_still_offers_all_its_rows_did() -> Result<()> {
         ("Sine", Shape::Sine),
     ] {
         window.choose("Shape", name)?;
-        shape = next;
         assert_eq!(
-            source(&window)?,
+            source_of(&window)?,
             Source::Lfo { shape, rate, both },
             "{name}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn the_reaction_card_offers_every_turn_of_an_lfo() -> Result<()> {
+    use strobe_scene::control::react::{Rate, Shape, Source};
+    let mut window = a_new_reaction()?;
+    window.choose("When", "LFO")?;
+    let (shape, both) = (Shape::Sine, false);
+    let mut rate = Rate::Beats(4.0);
     for (name, beats) in [
         ("1 beat", 1.0),
         ("2 beats", 2.0),
@@ -8432,20 +8504,20 @@ fn the_reaction_card_still_offers_all_its_rows_did() -> Result<()> {
         window.choose("One turn", name)?;
         rate = Rate::Beats(beats);
         assert_eq!(
-            source(&window)?,
+            source_of(&window)?,
             Source::Lfo { shape, rate, both },
             "{name}"
         );
     }
     window.choose("Do", "Both ways")?;
     let both = true;
-    assert_eq!(source(&window)?, Source::Lfo { shape, rate, both });
+    assert_eq!(source_of(&window)?, Source::Lfo { shape, rate, both });
     window.choose("One turn", "Free")?;
     for line in ["Speed", "Attack", "Release", "Amount"] {
         assert!(window.has(line)?, "a free LFO has {line:?}");
     }
     let rate = Rate::Hz(0.5);
-    assert_eq!(source(&window)?, Source::Lfo { shape, rate, both });
+    assert_eq!(source_of(&window)?, Source::Lfo { shape, rate, both });
     Ok(())
 }
 
@@ -8473,7 +8545,8 @@ fn a_menu_is_no_wider_than_its_words_need() -> Result<()> {
 /// The middle of the bottom card called `line`, a little under its name,
 /// where its bar is.
 fn on_card(window: &Drive, line: &str) -> Result<egui::Pos2> {
-    texts(&window.drawn()?)
+    window
+        .texts()?
         .into_iter()
         .find(|(_, text, rect)| text == line && rect.top() > 850.0)
         .map(|(_, _, rect)| rect.center() + egui::vec2(0.0, 24.0))
@@ -8612,14 +8685,16 @@ fn a_right_click_on_a_bottom_card_makes_its_control_react_too() -> Result<()> {
 fn a_card_opens_the_folded_group_its_controls_settings_are_in() -> Result<()> {
     let mut window = Drive::new();
     let row = |window: &Drive| -> Result<Option<egui::Pos2>> {
-        Ok(texts(&window.drawn()?)
+        Ok(window
+            .texts()?
             .into_iter()
             .find(|(_, text, rect)| text == "Speed" && rect.bottom() < 850.0)
             .map(|(_, _, rect)| rect.center()))
     };
     let at = row(&window)?.ok_or_else(|| anyhow::anyhow!("no Speed row"))?;
     // The group's title is the nearest line above its first row.
-    let header = texts(&window.drawn()?)
+    let header = window
+        .texts()?
         .into_iter()
         .filter(|(_, _, rect)| rect.bottom() < at.y - 8.0 && (rect.left() - at.x).abs() < 120.0)
         .max_by(|(_, _, a), (_, _, b)| a.bottom().total_cmp(&b.bottom()))
@@ -8852,6 +8927,7 @@ fn window_page() -> Drive {
         // Tall enough that the group is on the screen unscrolled.
         size: (1440.0, 1600.0),
         frames: vec![Vec::new(); 6],
+        last: std::cell::RefCell::default(),
     }
 }
 
@@ -8891,7 +8967,7 @@ fn the_frequency_windows_quick_picks_put_it_there() -> Result<()> {
         let mut page = window_page();
         page.click(pick.label())?;
         assert_eq!(
-            window_asked(&page.drawn()?),
+            window_asked(&*page.drawn()?),
             Some(pick.window()),
             "{} is one click",
             pick.label()
@@ -8920,7 +8996,7 @@ fn the_frequency_window_is_dragged_over_the_spectrum() -> Result<()> {
             vec![egui::Event::PointerMoved(end)],
             vec![button(end, false)],
         ]);
-        let Some(window) = window_asked(&page.drawn()?) else {
+        let Some(window) = window_asked(&*page.drawn()?) else {
             return Err(anyhow::anyhow!("{what}: nothing moved"));
         };
         let near = |got: f32, wanted: f32| (got / wanted - 1.0).abs() < 0.04;
@@ -8939,13 +9015,13 @@ fn a_click_beside_the_frequency_window_brings_the_near_edge() -> Result<()> {
     let mut page = window_page();
     let at = on_the_spectrum(&page, 1_000.0)?;
     page.then(click_at(at));
-    let asked = window_asked(&page.drawn()?).map(|w| (w.low(), (w.high() / 50.0).round()));
+    let asked = window_asked(&*page.drawn()?).map(|w| (w.low(), (w.high() / 50.0).round()));
     assert_eq!(asked, Some((40.0, 20.0)), "the high edge came to 1 kHz");
     let mut page = window_page();
     let at = on_the_spectrum(&page, 70.0)?;
     page.then(click_at(at));
     assert_eq!(
-        window_asked(&page.drawn()?),
+        window_asked(&*page.drawn()?),
         None,
         "a click inside is no move"
     );
@@ -8960,7 +9036,7 @@ fn the_picture_of_the_frequency_window_when_asked() -> Result<()> {
     let dir = PathBuf::from(dir);
     let page = window_page();
     shoot(
-        &mut page.drawn()?,
+        &mut page.fresh()?,
         page.size,
         &dir.join("frequency-window.png"),
     )?;
@@ -8969,12 +9045,12 @@ fn the_picture_of_the_frequency_window_when_asked() -> Result<()> {
     window.click("React to the music")?;
     window.click("Bass")?;
     shoot(
-        &mut window.drawn()?,
+        &mut window.fresh()?,
         Drive::SIZE,
         &dir.join("react-bands.png"),
     )?;
     window.click("Window")?;
-    let drawn = &mut window.drawn()?;
+    let drawn = &mut window.fresh()?;
     shoot(drawn, Drive::SIZE, &dir.join("react-window.png"))?;
     Ok(())
 }
@@ -8991,22 +9067,22 @@ fn the_palette_editor_and_idea_pictures_when_asked() -> Result<()> {
     window.size = (1440.0, 1700.0);
     window.scenario.palettes_open = true;
     shoot(
-        &mut window.drawn()?,
+        &mut window.fresh()?,
         window.size,
         &dir.join("palette-edit.png"),
     )?;
     window.click_named("Colour 2")?;
     shoot(
-        &mut window.drawn()?,
+        &mut window.fresh()?,
         window.size,
         &dir.join("palette-edit-open.png"),
     )?;
     let mut window = Drive::new();
     window.size = (1600.0, 1000.0);
     window.scenario.generated = true;
-    shoot(&mut window.drawn()?, window.size, &dir.join("idea.png"))?;
+    shoot(&mut window.fresh()?, window.size, &dir.join("idea.png"))?;
     window.click("Make it react")?;
-    shoot(&mut window.drawn()?, window.size, &dir.join("idea-on.png"))?;
+    shoot(&mut window.fresh()?, window.size, &dir.join("idea-on.png"))?;
     Ok(())
 }
 
@@ -9022,7 +9098,7 @@ fn the_reaction_pictures_when_asked() -> Result<()> {
         let mut window = Drive::new();
         window.right_click(line)?;
         shoot(
-            &mut window.drawn()?,
+            &mut window.fresh()?,
             Drive::SIZE,
             &dir.join(format!("react-menu-{line}.png")),
         )?;
@@ -9031,14 +9107,14 @@ fn the_reaction_pictures_when_asked() -> Result<()> {
             window.choose("When", source)?;
         }
         shoot(
-            &mut window.drawn()?,
+            &mut window.fresh()?,
             Drive::SIZE,
             &dir.join(format!("react-editor-{line}.png")),
         )?;
         if line != "Centre" {
             window.choose("Do", "Step along")?;
             shoot(
-                &mut window.drawn()?,
+                &mut window.fresh()?,
                 Drive::SIZE,
                 &dir.join(format!("react-steps-{line}.png")),
             )?;
@@ -9048,7 +9124,7 @@ fn the_reaction_pictures_when_asked() -> Result<()> {
     let card = on_card(&window, "Speed")?;
     window.then(right_click_at(card));
     shoot(
-        &mut window.drawn()?,
+        &mut window.fresh()?,
         Drive::SIZE,
         &dir.join("react-menu-card.png"),
     )?;
@@ -9069,7 +9145,8 @@ fn editor_window(pinned: bool) -> Drive {
 
 /// Puts the cursor at the start of the shader and selects its first line.
 fn select_first_line(window: &mut Drive) -> Result<()> {
-    let start = texts(&window.drawn()?)
+    let start = window
+        .texts()?
         .into_iter()
         .find(|(_, text, _)| text.starts_with("// Aurora"))
         .map(|(_, _, rect)| rect.left_top() + egui::vec2(1.0, 6.0))
@@ -9137,7 +9214,8 @@ fn a_pins_chip_goes_to_its_file() -> Result<()> {
     assert!(window.has("scene.json 1")?, "and the other file's");
     window.click("scene.json 1")?;
     assert!(
-        texts(&window.drawn()?)
+        window
+            .texts()?
             .iter()
             .any(|(_, text, _)| text.starts_with("{ \"TITLE\"")),
         "its tab is shown"
@@ -9147,7 +9225,8 @@ fn a_pins_chip_goes_to_its_file() -> Result<()> {
 
 /// The text of the file the Editor is showing, as drawn.
 fn shown_code(window: &Drive, starts: &str) -> Result<String> {
-    texts(&window.drawn()?)
+    window
+        .texts()?
         .into_iter()
         .find(|(_, text, _)| text.starts_with(starts))
         .map(|(_, text, _)| text)
@@ -9156,7 +9235,8 @@ fn shown_code(window: &Drive, starts: &str) -> Result<String> {
 
 /// Clicks into the code that starts with `starts`, giving it the keyboard.
 fn focus_code(window: &mut Drive, starts: &str) -> Result<()> {
-    let at = texts(&window.drawn()?)
+    let at = window
+        .texts()?
         .into_iter()
         .find(|(_, text, _)| text.starts_with(starts))
         .map(|(_, _, rect)| rect.left_top() + egui::vec2(1.0, 6.0))
@@ -9219,13 +9299,13 @@ fn the_editor_pin_pictures_when_asked() -> Result<()> {
     let mut window = editor_window(true);
     window.size = (1366.0, 768.0);
     shoot(
-        &mut window.drawn()?,
+        &mut window.fresh()?,
         window.size,
         &dir.join("editor-pins.png"),
     )?;
     select_first_line(&mut window)?;
     shoot(
-        &mut window.drawn()?,
+        &mut window.fresh()?,
         window.size,
         &dir.join("editor-pins-selection.png"),
     )?;
