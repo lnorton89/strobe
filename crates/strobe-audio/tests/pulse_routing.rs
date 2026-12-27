@@ -43,6 +43,8 @@ fn player(sink: &str, name: &str, frequency: u32) -> Result<Player> {
                 "pulse",
                 "-name",
                 name,
+                "-device",
+                sink,
                 sink,
             ])
             .stdin(Stdio::null())
@@ -62,29 +64,39 @@ fn levels(choice: DeviceChoice) -> Result<(f64, f64)> {
     let mut buffer = vec![0.0; MAX_CHANNELS * MAX_CHUNK_FRAMES];
     let until = Instant::now() + Duration::from_secs(5);
     let mut n = 0_usize;
-    let mut a = (0.0_f64, 0.0_f64);
-    let mut b = (0.0_f64, 0.0_f64);
+    let mut a_total = 0.0_f64;
+    let mut b_total = 0.0_f64;
     while Instant::now() < until {
         if let Some(chunk) = tap.next_chunk(&mut buffer) {
-            for frame in buffer[..chunk.frames * usize::from(chunk.channels)]
+            // Each chunk has its own phase: the tap may drop chunks under load.
+            // Short chunks do not resolve the two frequencies well enough.
+            if chunk.frames < 256 {
+                continue;
+            }
+            let mut a = (0.0_f64, 0.0_f64);
+            let mut b = (0.0_f64, 0.0_f64);
+            for (i, frame) in buffer[..chunk.frames * usize::from(chunk.channels)]
                 .chunks(usize::from(chunk.channels))
+                .enumerate()
             {
                 let value = f64::from(frame[0]);
-                let phase = std::f64::consts::TAU * n as f64 / f64::from(chunk.sample_rate);
+                let phase = std::f64::consts::TAU * i as f64 / f64::from(chunk.sample_rate);
                 a.0 += value * (phase * 440.0).cos();
                 a.1 += value * (phase * 440.0).sin();
                 b.0 += value * (phase * 1300.0).cos();
                 b.1 += value * (phase * 1300.0).sin();
-                n += 1;
             }
+            a_total += a.0.hypot(a.1);
+            b_total += b.0.hypot(b.1);
+            n += chunk.frames;
         } else {
             thread::sleep(Duration::from_millis(5));
         }
     }
     if n == 0 {
-        return Err(anyhow!("monitor delivered no samples"));
+        return Err(anyhow!("monitor delivered no sufficiently long chunks"));
     }
-    Ok((a.0.hypot(a.1) / n as f64, b.0.hypot(b.1) / n as f64))
+    Ok((a_total / n as f64, b_total / n as f64))
 }
 
 #[test]
