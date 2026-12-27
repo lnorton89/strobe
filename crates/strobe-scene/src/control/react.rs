@@ -77,6 +77,13 @@ const HYSTERESIS: f32 = 0.05;
 /// as a share of the threshold.
 const REARM: f32 = 0.7;
 
+/// How strong a hit must be to move a reaction one step along, `0..1`: what
+/// a new reaction asks of a hit before it presses a button.
+const STEP_HIT: f32 = 0.5;
+
+/// The most steps in one turn of a reaction that steps along.
+pub const MAX_STEPS: u16 = 256;
+
 /// A part of the sound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -174,6 +181,10 @@ pub enum Shape {
     Triangle,
     /// Straight up, then back at once.
     RampUp,
+    /// A ramp up that starts slowly and ends fast.
+    Exponential,
+    /// A ramp up that starts fast and ends slowly.
+    Logarithmic,
     /// Up at once, then straight down.
     RampDown,
     /// Up for the first half, down for the second.
@@ -186,10 +197,12 @@ pub enum Shape {
 
 impl Shape {
     /// Every shape.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Sine,
         Self::Triangle,
         Self::RampUp,
+        Self::Exponential,
+        Self::Logarithmic,
         Self::RampDown,
         Self::Square,
         Self::Steps,
@@ -209,6 +222,8 @@ impl Shape {
             Self::Sine => 0.5 - 0.5 * (std::f32::consts::TAU * p).cos(),
             Self::Triangle => 1.0 - (2.0 * p - 1.0).abs(),
             Self::RampUp => p,
+            Self::Exponential => bent(p),
+            Self::Logarithmic => 1.0 - bent(1.0 - p),
             Self::RampDown => 1.0 - p,
             Self::Square => {
                 if p < 0.5 {
@@ -224,6 +239,15 @@ impl Shape {
             }
         }
     }
+}
+
+/// How far a curved ramp bends: it is a fifth as steep as a straight one at
+/// one end, and four times as steep at the other.
+const BEND: f32 = 3.0;
+
+/// `p` on an exponential curve from 0 to 1.
+fn bent(p: f32) -> f32 {
+    (BEND * p).exp_m1() / BEND.exp_m1()
 }
 
 /// A level in `0..1` for `cycle`: the same one every time it is asked for,
@@ -304,6 +328,27 @@ impl Axes {
     }
 }
 
+/// A reaction that steps along: each hit or event moves it one step round
+/// `shape`, and it stays there until the next (D1358).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Steps {
+    /// What it goes along. A ramp, straight or curved, carries on from the
+    /// other end of the control's range; the others turn round and come back.
+    pub shape: Shape,
+    /// How many steps make one turn, `1..=`[`MAX_STEPS`].
+    pub count: u16,
+}
+
+impl Steps {
+    /// Whether it goes past the end of the range and on from the other.
+    pub const fn wraps(self) -> bool {
+        matches!(
+            self.shape,
+            Shape::RampUp | Shape::RampDown | Shape::Exponential | Shape::Logarithmic
+        )
+    }
+}
+
 /// What moves one control, and how far.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "Written", into = "Written")]
@@ -320,6 +365,10 @@ pub struct Reaction {
     pub amount: f32,
     /// Which directions of an xy pad react; nothing on any other control.
     pub axes: Axes,
+    /// Set for a reaction that steps along instead of rising and falling
+    /// back: only on hits and events ([`Source::can_step`]). `attack` is
+    /// then how long a step takes, and `release` is not used.
+    pub step: Option<Steps>,
 }
 
 /// Which [`Source`] a [`Written`] reaction has.
@@ -358,6 +407,11 @@ struct Written {
     amount: f32,
     #[serde(default, skip_serializing_if = "Axes::is_both")]
     axes: Axes,
+    /// The shape stepped along, for a reaction that does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    step: Option<Shape>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    steps: Option<u16>,
 }
 
 impl From<Reaction> for Written {
@@ -374,6 +428,8 @@ impl From<Reaction> for Written {
             release: reaction.release,
             amount: reaction.amount,
             axes: reaction.axes,
+            step: reaction.step.map(|step| step.shape),
+            steps: reaction.step.map(|step| step.count),
         };
         match reaction.source {
             Source::Band { band, follow } => {
@@ -419,11 +475,28 @@ impl TryFrom<Written> for Reaction {
             release: written.release,
             amount: written.amount,
             axes: written.axes,
+            step: written.step.map(|shape| Steps {
+                shape,
+                count: written.steps.unwrap_or(16),
+            }),
         })
     }
 }
 
 impl Source {
+    /// Whether a reaction to this can step along: it happens at a moment,
+    /// where a level and an LFO only ever move.
+    pub const fn can_step(self) -> bool {
+        matches!(
+            self,
+            Self::Event { .. }
+                | Self::Band {
+                    follow: Follow::Hits,
+                    ..
+                }
+        )
+    }
+
     /// The attack and release this source starts with, in seconds: quick
     /// up and a visible fall, except for an LFO, whose shape is its own.
     pub const fn times(self) -> (f32, f32) {
@@ -486,6 +559,7 @@ impl Reaction {
             release,
             amount: if down { -size } else { size },
             axes: Axes::Both,
+            step: None,
         }
     }
 
@@ -509,6 +583,17 @@ impl Reaction {
                 Rate::Beats(beats) => Rate::Beats(within(beats, 0.25, MAX_BEATS, 4.0)),
                 Rate::Hz(hz) => Rate::Hz(within(hz, SLOWEST, FASTEST, 0.5)),
             };
+        }
+        if !self.source.can_step() {
+            self.step = None;
+        }
+        if let Some(step) = &mut self.step {
+            step.count = step.count.clamp(1, MAX_STEPS);
+            // The place is kept within one turn, so what is stepped along
+            // must be the same in every turn.
+            if matches!(step.shape, Shape::Steps | Shape::Drift) {
+                step.shape = Shape::Triangle;
+            }
         }
         self
     }
@@ -604,6 +689,10 @@ pub(super) struct Slot {
     rising: bool,
     /// A free LFO's turns so far.
     turns: f64,
+    /// Where a reaction that steps along, or an LFO, is in its turn, `0..1`.
+    at: f64,
+    /// Where it is going: ahead of `at` while a step is under way.
+    to: f64,
     /// The grid beat a synced LFO counts its bars from, on its way to
     /// [`Signals::downbeat`] ([`Self::bar_from`]); `None` until the first
     /// tick.
@@ -645,6 +734,8 @@ impl Slot {
             value: 0.0,
             rising: false,
             turns: 0.0,
+            at: 0.0,
+            to: 0.0,
             bar: None,
             seen: None,
             armed: true,
@@ -667,8 +758,16 @@ impl Slot {
             (Source::Event { event: old }, Source::Event { event: new }) => old == new,
             (Source::Band { .. } | Source::Event { .. } | Source::Lfo { .. }, _) => false,
         };
+        // Beginning or ceasing to step starts afresh. One that goes on
+        // stepping keeps its place, whatever sets it off now.
+        let steps = self.reaction.step.is_some();
+        let same_way = steps == reaction.step.is_some();
         self.reaction = reaction;
-        if !same {
+        if !same_way {
+            self.at = 0.0;
+            self.to = 0.0;
+        }
+        if !same_way || !same && !steps {
             self.value = 0.0;
             self.rising = false;
             self.turns = 0.0;
@@ -689,6 +788,11 @@ impl Slot {
         self.value
     }
 
+    /// Where in its turn it is, `0..1`, for one that has turns.
+    pub(super) fn place(&self) -> f32 {
+        self.at as f32
+    }
+
     /// Moves the source on by `dt` and says what it asks of the control.
     /// `seed` keeps one control's random LFO from being another's.
     pub(super) fn step(&mut self, dt: f32, signals: &Signals, seed: u32) -> Push {
@@ -706,20 +810,28 @@ impl Slot {
                 } else {
                     0.0
                 };
-                self.value = follow_to(self.value, raw, attack, release, dt);
-                let enough = (1.0 - self.reaction.amount.abs()).clamp(0.05, 1.0);
+                let enough = match self.reaction.step {
+                    Some(_) => STEP_HIT,
+                    None => (1.0 - self.reaction.amount.abs()).clamp(0.05, 1.0),
+                };
                 if raw >= enough && self.armed {
                     self.armed = false;
                     fired = true;
                 } else if raw < enough * REARM {
                     self.armed = true;
                 }
+                match self.reaction.step {
+                    Some(steps) => self.walk(steps, i64::from(fired), dt, dt),
+                    None => self.value = follow_to(self.value, raw, attack, release, dt),
+                }
             }
             Source::Event { event } => {
                 let (count, since) = signals.count(event);
                 let mut lead = dt;
-                if self.seen.is_some_and(|seen| count > seen) {
+                let mut times = i64::from(fired);
+                if let Some(seen) = self.seen.filter(|seen| count > *seen) {
                     fired = true;
+                    times += count.saturating_sub(seen);
                     lead = since.min(dt);
                 }
                 // A grid that steps back a little must not count the same
@@ -728,7 +840,10 @@ impl Slot {
                     Some(seen) if count < seen && seen - count <= 2 => seen,
                     Some(_) | None => count,
                 });
-                self.envelope(fired, lead, dt);
+                match self.reaction.step {
+                    Some(steps) => self.walk(steps, times, lead, dt),
+                    None => self.envelope(fired, lead, dt),
+                }
             }
             Source::Lfo { shape, rate, both } => {
                 let turns = match rate {
@@ -740,6 +855,11 @@ impl Slot {
                         self.turns += f64::from(hz) * f64::from(dt);
                         self.turns
                     }
+                };
+                self.at = if turns.is_finite() {
+                    turns.rem_euclid(1.0)
+                } else {
+                    0.0
                 };
                 let height = shape.at(turns, seed);
                 let height = if both { 2.0 * height - 1.0 } else { height };
@@ -758,6 +878,40 @@ impl Slot {
             by: self.reaction.amount * self.value,
             fired,
         }
+    }
+
+    /// Moves a reaction that steps along on by `dt`, with `times` steps taken
+    /// `lead` seconds before the end of it. A step takes the attack.
+    fn walk(&mut self, steps: Steps, times: i64, lead: f32, dt: f32) {
+        self.glide(dt - lead);
+        if times > 0 {
+            // To a whole step: sixths added up end just short of the turn,
+            // where a ramp is at its top and not back at its start.
+            let count = f64::from(steps.count.max(1));
+            self.to = ((self.to * count).round() + times as f64) / count;
+        }
+        self.glide(lead);
+        // Both together, so a step under way over the end is not undone.
+        let whole = self.at.floor();
+        self.at -= whole;
+        self.to -= whole;
+        self.value = steps.shape.at(self.at, 0);
+    }
+
+    /// Brings the place in the turn nearer to where it is going.
+    fn glide(&mut self, dt: f32) {
+        let attack = self.reaction.attack;
+        let left = self.to - self.at;
+        let left = if attack > 0.0 {
+            left * f64::from(-SETTLED * dt / attack).exp()
+        } else {
+            0.0
+        };
+        self.at = if left.abs() < 1.0e-4 {
+            self.to
+        } else {
+            self.to - left
+        };
     }
 
     /// The grid beat a synced LFO of `period` beats counts from. The
@@ -855,7 +1009,24 @@ impl Slot {
             | ControlKind::Bang(_)
             | ControlKind::Dropdown { .. } => def.max[i] - def.min[i],
         };
-        def.clamp(i, from + by * span)
+        let at = from + by * span;
+        if self.wraps(def.kind) && span.abs() > f32::EPSILON {
+            return def.min[i] + ((at - def.min[i]) / span).rem_euclid(1.0) * span;
+        }
+        def.clamp(i, at)
+    }
+
+    /// Whether what is pushed past the end of `kind`'s range goes on from
+    /// the other end: a colour has no other end to go on from.
+    fn wraps(&self, kind: ControlKind) -> bool {
+        self.reaction.step.is_some_and(Steps::wraps)
+            && matches!(
+                kind,
+                ControlKind::Slider(_)
+                    | ControlKind::Knob(_)
+                    | ControlKind::Xy(_)
+                    | ControlKind::Dropdown { .. }
+            )
     }
 
     /// The rate of a `speed` or `traveler` control set to `rate`, pushed.
@@ -871,7 +1042,12 @@ impl Slot {
     /// The option of a dropdown set to `target`, pushed.
     pub(super) fn option(&mut self, def: &ControlDef, target: f32, push: Push) -> f32 {
         let last = def.max[0].max(0.0);
-        let at = target + push.by * last;
+        let wraps = self.wraps(def.kind);
+        let at = if wraps {
+            (target + push.by * (last + 1.0)).rem_euclid(last + 1.0)
+        } else {
+            target + push.by * last
+        };
         // An option is left once the push is a little past the middle to
         // the next, so a level between two does not chatter.
         let near = self
@@ -879,6 +1055,8 @@ impl Slot {
             .is_some_and(|place| (at - place).abs() < 0.5 + HYSTERESIS);
         let wanted = match self.place {
             Some(place) if near => place,
+            // Past the middle between the last and the first is the first.
+            Some(_) | None if wraps && at.round() > last => 0.0,
             Some(_) | None => at.round().clamp(0.0, last),
         };
         let place = self.jump(target, wanted, false);

@@ -249,6 +249,12 @@ impl ControlBank {
         self.slot(index).map(Slot::value)
     }
 
+    /// Where control `index`'s reaction is in its turn, `0..1`: 0 for one
+    /// that neither steps along nor is an LFO.
+    pub fn reaction_place(&self, index: usize) -> Option<f32> {
+        self.slot(index).map(Slot::place)
+    }
+
     fn slot(&self, index: usize) -> Option<&Slot> {
         self.reactions.as_deref()?.slots.get(index)?.as_ref()
     }

@@ -173,6 +173,7 @@ mod tests {
             release: 0.5,
             amount,
             axes: Axes::Y,
+            step: None,
         }
     }
 

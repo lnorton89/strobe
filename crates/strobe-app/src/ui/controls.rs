@@ -1924,6 +1924,33 @@ pub fn choice_row(
     .inner
 }
 
+/// How wide a row's list is: half the row, or more where its longest option
+/// needs it and the name leaves it.
+fn select_width(ui: &Ui, name: &str, labels: &[&str]) -> f32 {
+    // Before the chosen option, and after it for the arrow.
+    const AROUND: f32 = 68.0;
+    let wide = |text: &str, font: egui::FontId| {
+        let ink = egui::Color32::PLACEHOLDER;
+        let galley = ui.painter().layout_no_wrap(text.to_string(), font, ink);
+        galley.size().x
+    };
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    // The font the library draws it in.
+    let chosen = egui_material3::tokens::TypeRole::BodyLarge
+        .style()
+        .font_id(ui.ctx());
+    let longest = labels
+        .iter()
+        .map(|label| wide(label, chosen.clone()))
+        .fold(0.0, f32::max);
+    let row = ui.available_width();
+    let left = row - SPACE_SM * 3.0 - wide(name, body);
+    (longest + AROUND)
+        .min(left)
+        .max(row * 0.5)
+        .clamp(80.0, 200.0)
+}
+
 fn choice_in(
     ui: &mut Ui,
     theme: &Palette,
@@ -1951,7 +1978,7 @@ fn choice_in(
             (selected.unwrap_or(none), None),
         );
     }
-    let width = (ui.available_width() * 0.5).clamp(80.0, 200.0);
+    let width = select_width(ui, name, labels);
     let (row, _) = property_row(ui, theme, name, scale, width, None, Sense::hover());
     let slot = right_slot(row.rect, Vec2::new(width, height - 4.0));
     // Hung on the row for its tooltip; the list is what is pressed.
@@ -1962,9 +1989,28 @@ fn choice_in(
         .map(|(option, label)| (Some(option), *label))
         .collect();
     let mut choice = selected;
-    let picked = ui.put(slot, |ui: &mut Ui| {
-        widgets::select(ui, ("choice", name), name, &mut choice, &options, width)
-    });
+    // A select is a little taller than a dense row, by how much the density
+    // says: as tall as it was last drawn. Centred on the row and taking no
+    // room of its own, it leaves the rows beside and below in line.
+    let tall = egui::Id::unique("choice-select-height");
+    let drawn = ui.data(|data| data.get_temp::<f32>(tall));
+    let slot = Rect::from_center_size(
+        slot.center(),
+        Vec2::new(width, drawn.unwrap_or(slot.height())),
+    );
+    let mut over = ui.new_child(egui::UiBuilder::new().max_rect(slot));
+    let picked = widgets::select(
+        &mut over,
+        ("choice", name),
+        name,
+        &mut choice,
+        &options,
+        width,
+    );
+    if drawn != Some(picked.rect.height()) {
+        ui.data_mut(|data| data.insert_temp(tall, picked.rect.height()));
+    }
+    take_choice_focus(ui, &picked);
     if picked.changed() { choice } else { None }
 }
 

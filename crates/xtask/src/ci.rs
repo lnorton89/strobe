@@ -1361,7 +1361,7 @@ fn execute(action: &Action, timeout: Option<Duration>, strict: bool) -> Outcome 
             Err(error) => Outcome::Failed(format!("{error:#}")),
         },
         Action::Run { program, args, env } => {
-            let mut command = Command::new(program);
+            let mut command = program_command(program);
             command.args(args);
             for (key, value) in env {
                 command.env(key, value);
@@ -1723,9 +1723,21 @@ fn locked_version(lock: &str, name: &str) -> Option<String> {
     Some(version.trim_matches('"').to_owned())
 }
 
+/// `program`, ready for its arguments. Windows PowerShell gets no
+/// `PSModulePath`: one handed on by PowerShell 7 names that version's modules
+/// first, and Windows PowerShell then has no `Get-FileHash` (D498). Without it,
+/// it uses its own.
+fn program_command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    if program == "powershell" {
+        command.env_remove("PSModulePath");
+    }
+    command
+}
+
 /// `program args`'s standard output when it runs and succeeds.
 fn tool_output(program: &str, args: &[&str]) -> Option<String> {
-    Command::new(program)
+    program_command(program)
         .args(args)
         .output()
         .ok()
@@ -1735,7 +1747,7 @@ fn tool_output(program: &str, args: &[&str]) -> Option<String> {
 
 /// Whether `program args` runs and succeeds, with its output discarded.
 fn tool_works(program: &str, args: &[&str]) -> bool {
-    Command::new(program)
+    program_command(program)
         .args(args)
         .output()
         .is_ok_and(|output| output.status.success())
@@ -1744,6 +1756,17 @@ fn tool_works(program: &str, args: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_powershell_is_not_handed_another_versions_modules() {
+        let cleared = |program: &str| {
+            program_command(program)
+                .get_envs()
+                .any(|(key, value)| key == "PSModulePath" && value.is_none())
+        };
+        assert!(cleared("powershell"), "it finds its own modules");
+        assert!(!cleared("cargo"), "nothing else is touched");
+    }
 
     fn args(lanes: &[Lane]) -> Args {
         Args {

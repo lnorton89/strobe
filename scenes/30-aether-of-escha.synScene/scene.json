@@ -1,0 +1,100 @@
+{
+  "TITLE": "Aether of Escha",
+  "IMAGE_PATH": "thumbnail.jpg",
+  "CREDIT": "Sol Lux Lucid",
+  "LICENSE": "MIT",
+  "DESCRIPTION": "Silver-mint aether from the game ESCHA, stirred by a swirl that never piles it up. Bass speeds the swirl, each kick drops in a new blob, highs light the sparkle, and each bass hit turns the colours one step further round the wheel.",
+  "PASSES": [
+    {
+      "TARGET": "aether",
+      "WIDTH": 1280,
+      "HEIGHT": 720,
+      "FLOAT": true,
+      "FULL_PRECISION": true,
+      "FIXED_SIZE": true,
+      "DOUBLE_BUFFER": true,
+      "WRAP": "clamp",
+      "FILTER": "linear"
+    }
+  ],
+  "CONTROLS": [
+    {
+      "NAME": "churn",
+      "TYPE": "slider smooth",
+      "MIN": 0.0,
+      "MAX": 80.0,
+      "DEFAULT": 30.0,
+      "DESCRIPTION": "Swirl speed.",
+      "UI_GROUP": "motion"
+    },
+    {
+      "NAME": "swirl_size",
+      "TYPE": "slider smooth",
+      "MIN": 8.0,
+      "MAX": 70.0,
+      "DEFAULT": 34.0,
+      "DESCRIPTION": "Size of the eddies, in cells.",
+      "UI_GROUP": "motion"
+    },
+    {
+      "NAME": "supply",
+      "TYPE": "slider smooth",
+      "MIN": 0.0,
+      "MAX": 3.0,
+      "DEFAULT": 1.0,
+      "DESCRIPTION": "How much aether is poured in.",
+      "UI_GROUP": "aether"
+    },
+    {
+      "NAME": "fade",
+      "TYPE": "slider smooth",
+      "MIN": 0.05,
+      "MAX": 1.5,
+      "DEFAULT": 0.2,
+      "DESCRIPTION": "How fast it thins out.",
+      "UI_GROUP": "aether"
+    },
+    {
+      "NAME": "pixel_size",
+      "TYPE": "slider",
+      "MIN": 0.0,
+      "MAX": 6.0,
+      "DEFAULT": 0.0,
+      "DESCRIPTION": "Snap the look to blocks of cells. 0 is smooth.",
+      "UI_GROUP": "look"
+    },
+    {
+      "NAME": "eddy_glow",
+      "TYPE": "slider smooth",
+      "MIN": 0.0,
+      "MAX": 2.0,
+      "DEFAULT": 0.6,
+      "DESCRIPTION": "Mint light on the threads inside each eddy.",
+      "UI_GROUP": "look"
+    },
+    {
+      "NAME": "hue",
+      "TYPE": "slider",
+      "MIN": 0.0,
+      "MAX": 1.0,
+      "DEFAULT": 0.0,
+      "DESCRIPTION": "Turns the colours round the wheel. 1 is the same colour as 0.",
+      "UI_GROUP": "colour"
+    },
+    {
+      "NAME": "react",
+      "TYPE": "slider smooth",
+      "MIN": 0.0,
+      "MAX": 2.0,
+      "DEFAULT": 1.0,
+      "DESCRIPTION": "How strongly the music drives it.",
+      "UI_GROUP": "audio"
+    }
+  ],
+  "TAGS": [
+    "2d",
+    "fluid",
+    "simulation",
+    "audio-reactive"
+  ]
+}

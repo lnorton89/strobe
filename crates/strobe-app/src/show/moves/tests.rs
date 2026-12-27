@@ -283,6 +283,7 @@ fn a_reaction_pushes_round_the_replayed_value_and_is_never_recorded() -> Result<
             release: 0.0,
             amount: 0.25,
             axes: Axes::Both,
+            step: None,
         },
     );
     desk.begin(Some(&zoomed(&[(0.0, 0.5), (2.0, 1.0)])), 0.0);

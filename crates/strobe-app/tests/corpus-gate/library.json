@@ -122,6 +122,10 @@
     "29-cymatic-macro": {
       "desktop": "ok",
       "gles": "ok"
+    },
+    "30-aether-of-escha": {
+      "desktop": "ok",
+      "gles": "ok"
     }
   },
   "images": [

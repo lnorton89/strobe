@@ -92,6 +92,12 @@ const DEFINITIONS: &str = r#"[
 /// the title of its group: Strobe's own, not Synesthesia's (D1270).
 pub const PALETTE_AMOUNT: &str = "palette_amount";
 
+/// Whether `bank` holds the output's controls, not a scene's.
+pub fn is_output(bank: &ControlBank) -> bool {
+    bank.defs().iter().any(|def| def.name == "hor_mirror")
+        && bank.defs().iter().any(|def| def.name == PALETTE_AMOUNT)
+}
+
 /// The group [`PALETTE_AMOUNT`] is in, where the palette picker goes.
 pub const PALETTE_GROUP: &str = "palette";
 

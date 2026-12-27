@@ -327,7 +327,8 @@ the label inside on the left and the value on the right.
   the Menu key or Shift+F10 opens it on the focused row (D1224);
 - while it reacts, a second line and a lighter fill at the live value, the
   source's name as a button on the row, and its settings in an editor under
-  the row, never in a popup over it (D1224).
+  the row, never in a popup over it (D1224): a card that reads *When*, *Do*, with
+  a drawing of the movement and only the settings that choice has (D1359).
 
 Reset and Shift keep Synesthesia's conventions; a click no longer sets the
 value where it lands (D511). Heights follow the density: 24 or 20 points

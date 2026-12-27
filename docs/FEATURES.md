@@ -119,7 +119,7 @@ ahead, is in the [README](../README.md#strobe-and-synesthesia).
 
 ## Scene library
 
-`scenes/` holds twenty-nine original scenes. Each starts with a few audio
+`scenes/` holds thirty original scenes. Each starts with a few audio
 reactions on its controls (its `built-in` preset), which can be changed or
 taken off; those on the frequency window follow the operator's Audio settings.
 The scenes are tagged:
@@ -157,14 +157,18 @@ The scenes are tagged:
   (ripples, rings from a central drop, a honeycomb of cells, flooded bands and
   vertical streaks) chosen with the Look control, and a glass droplet on a
   stalk on the splash button.
+- **`30-aether-of-escha`** is a fluid of silver-mint aether from the game ESCHA:
+  threads drawn out by a swirl, fresh blobs on the kick, and a hue that each bass
+  hit turns one step further (D1358). Its *Electric Liquid* preset also sets the
+  output's contrast, gamma and colour.
 
 ![Twelve of Strobe's own scenes, rendered by strobe-bench](images/hero-scenes.jpg)
 
-*Twelve of the 29 scenes, rendered by `strobe-bench` at 1920x1080 on an AMD RX 580 through native OpenGL 3.3, including three of the VR scenes.*
+*Twelve of the 30 scenes, rendered by `strobe-bench` at 1920x1080 on an AMD RX 580 through native OpenGL 3.3, including three of the VR scenes.*
 
-![All 29 scenes of the library, in order](images/contact-sheet.jpg)
+![All 30 scenes of the library, in order](images/contact-sheet.jpg)
 
-*All 29, rendered by `strobe-bench`, here in a hidden window on the RX 580; on
+*All 30, rendered by `strobe-bench`, here in a hidden window on the GTX 1080 Ti; on
 Linux it renders headless. Timings for llvmpipe, the T480, the GTX 1080 Ti
 and the RX 580 are in [`docs/BENCHMARKS.md`](BENCHMARKS.md).*
 

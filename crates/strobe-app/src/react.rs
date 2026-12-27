@@ -237,7 +237,13 @@ mod tests {
         ];
         let defs = bank.shared_defs();
         for ((index, def), source) in defs.iter().enumerate().zip(sources.iter().cycle()) {
-            bank.set_reaction(index, Reaction::new(*source, def, &[0.5; 3]));
+            let mut reaction = Reaction::new(*source, def, &[0.5; 3]);
+            // Every other downbeat steps along instead (D1358).
+            reaction.step = (index % 2 == 0).then_some(strobe_scene::control::react::Steps {
+                shape: strobe_scene::control::react::Shape::Exponential,
+                count: 6,
+            });
+            bank.set_reaction(index, reaction);
         }
         assert_eq!(bank.reactions().count(), 40, "all of them react");
         let mut audio = crate::audio::AudioInput::new(false);

@@ -1876,6 +1876,7 @@ mod tests {
                 release: 0.0,
                 amount: 0.5,
                 axes: Default::default(),
+                step: None,
             },
         );
         let quiet = Signals::SILENT;

@@ -2358,6 +2358,23 @@ Forty reactions are 0.005 % of a 60 fps frame. No frame allocates
 (`react::tests::a_frame_of_forty_reactions_allocates_nothing`), and none asks
 the driver anything. Not measured: the ThinkPad T480.
 
+## 2026-12-27: reactions that step along (D1358)
+
+The same bank and command as D1219 above, on TORNADO (Ryzen 9 3900X, GTX 1080
+Ti), in use: before and after in turn, two runs each, the lowest of seven
+rounds, CPU time for one frame.
+
+| Reacting | Before, ns a frame | After, ns a frame |
+|---|---:|---:|
+| none | 172 / 170 | 170 / 168 |
+| 1 | 232 / 229 | 220 / 225 |
+| 40 | 1067 / 1067 | 1167 / 1168 |
+| 40, all stepping along | - | 2003 / 1946 |
+
+A bank with no reactions costs what it did. Forty stepping are 2 µs, 0.012 % of
+a 60 fps frame. Compare within this table only: D1219's runs were on another
+machine. Not measured: the ThinkPad T480.
+
 ## 2026-12-23: palettes on the output (D1271)
 
 `strobe-bench --context window --gl native --size 1920x1080 --post` on an RX 580
@@ -2473,6 +2490,25 @@ small are noise:
 | 04-voronoi-glass | 0.47 ms | 0.50 ms |
 | 14-electric-bloom | 0.74 ms | 0.82 ms |
 | 17-blacklight-carpet | 0.71 ms | 0.72 ms |
+
+Not measured: any low-end GPU.
+
+## Aether of Escha beside its neighbours (2026-12-27)
+
+`strobe-bench --context window --size 1280x720 --frames 300 --warmup 300`, one run
+each, on TORNADO (GTX 1080 Ti) with other work running. Mean and p95, ms a frame:
+
+| Scene | Native | ANGLE (D3D11) |
+|---|---:|---:|
+| 06-feedback-trails | 0.11 / 0.19 | 0.08 / 0.12 |
+| 07-reaction-diffusion | 0.23 / 0.35 | 0.18 / 0.21 |
+| 25-ink-bloom | 0.30 / 0.37 | 0.28 / 0.40 |
+| 29-cymatic-macro | 0.34 / 0.49 | 0.30 / 0.40 |
+| 30-aether-of-escha | 0.48 / 0.64 | 0.40 / 0.52 |
+
+Its fluid is a fixed 1280x720 full-precision pass, so render scale lightens only the
+picture. Ten hours into its clock it still moves and costs the same (0.46 ms). Its
+author measured 0.80 ms native and 0.72 ms on ANGLE on an RX 6600.
 
 Not measured: any low-end GPU.
 

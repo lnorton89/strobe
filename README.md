@@ -13,7 +13,7 @@
 
 <img src="docs/images/hero-reel.webp" width="720" alt="A twelve-second loop of six Strobe scenes cutting on the bar to a 120 BPM beat: a black hole with a glowing disc bent over its top, flowing rainbow ribbons, a glowing jellyfish, a paper-cut theatre that folds from night to day, a neon grid horizon with dancing level bars, and coloured ink curling through pale water.">
 
-<sub>Six of the library's 29 scenes, rendered by `strobe-bench --sequence` on an AMD RX 580 through native OpenGL 3.3 at 1280x720 and the bench's synthetic 120 BPM track, cut on the bar. [More scenes](docs/FEATURES.md#scene-library).</sub>
+<sub>Six of the library's 30 scenes, rendered by `strobe-bench --sequence` on an AMD RX 580 through native OpenGL 3.3 at 1280x720 and the bench's synthetic 120 BPM track, cut on the bar. [More scenes](docs/FEATURES.md#scene-library).</sub>
 
 </div>
 
@@ -302,17 +302,17 @@ picture. It is the quickest way to try a shader without installing anything.
 
 ## Scene gallery
 
-Twenty-nine original scenes ship in [`scenes/`](scenes/), each a folder you can
-open. The stills are real renders on an RX 580. Of the numbered library, the first
-ten are a ladder of GPU load; the rest are a script demo, show pieces and scenes
-made for VR.
+Thirty original scenes ship in [`scenes/`](scenes/), each a folder you can
+open. The stills are real renders on an RX 580 (Aether of Escha's on a GTX 1080
+Ti). Of the numbered library, the first ten are a ladder of GPU load; the rest are
+a script demo, show pieces and scenes made for VR.
 
 | Showpieces | |
 |---|---|
 | ![A black hole with a glowing disc bent over its top](docs/images/gallery/26-event-horizon-groove.jpg)<br>**[Event Horizon](scenes/26-event-horizon.synScene/main.glsl)**<br>A black hole with every light ray bent on its way to you. The disc burns brighter with the bass, and the drop fires its jets. | ![A glowing jellyfish with a swarm around it](docs/images/gallery/27-leviathan-drop.jpg)<br>**[Leviathan](scenes/27-leviathan.synScene/main.glsl)**<br>A jellyfish that swims on the kick. The drop sends a pressure wave through the swarm and lights it in turn. |
 | ![Glowing ink curling on black](docs/images/gallery/ink-bloom-drop.jpg)<br>**[Ink Bloom](scenes/25-ink-bloom.synScene/main.glsl)**<br>Ink in clear water, simulated as a fluid. The drop flips the water to black and sets the ink glowing. | ![A paper-cut city on a toy stage](docs/images/gallery/paper-theatre-city.jpg)<br>**[Paper Theatre](scenes/28-paper-theatre.synScene/main.glsl)**<br>A toy theatre of cut card. The set folds flat and pops up again as a forest, a city, a sea or a desert. |
 | ![Mirror-metal blobs merging in a bright studio](docs/images/gallery/23-liquid-chrome-groove.jpg)<br>**[Liquid Chrome](scenes/23-liquid-chrome.synScene/main.glsl)**<br>Blobs of mercury that merge and part in a photo studio, reflecting softboxes and black flags. The drop slams them into one mirror sphere, holds it, then bursts it. | ![A rainy night street seen through a wet window](docs/images/gallery/24-midnight-rain-hang.jpg)<br>**[Midnight Rain](scenes/24-midnight-rain.synScene/main.glsl)**<br>A wet window on a night street, each drop a small upside-down lens. The drop is a rack focus: the lens pulls to the sharp wet city, then slams back in a burst of bokeh and a sheet of runners. |
-| ![Black water with thick banded rainbow strokes along its ridges, one sharp band and soft colour discs either side](docs/images/gallery/cymatic-macro-rainbow.jpg)<br>**[Cymatic Macro](scenes/29-cymatic-macro.synScene/main.glsl)**<br>Slow-motion macro of water shaken into a standing wave under split light: black glossy liquid, thick banded rainbow strokes, one sharp band and soft bokeh either side. Five looks to pick from (ripples, rings, cells, flooded bands, streaks), and Splash raises a droplet on a stalk. | |
+| ![Black water with thick banded rainbow strokes along its ridges, one sharp band and soft colour discs either side](docs/images/gallery/cymatic-macro-rainbow.jpg)<br>**[Cymatic Macro](scenes/29-cymatic-macro.synScene/main.glsl)**<br>Slow-motion macro of water shaken into a standing wave under split light: black glossy liquid, thick banded rainbow strokes, one sharp band and soft bokeh either side. Five looks to pick from (ripples, rings, cells, flooded bands, streaks), and Splash raises a droplet on a stalk. | ![Silver threads of fluid with mint-lit edges on black](docs/images/gallery/30-aether-of-escha.jpg)<br>**[Aether of Escha](scenes/30-aether-of-escha.synScene/main.glsl)**<br>Silver-mint aether from Sol-lux's game ESCHA. A swirl draws it into threads, each kick drops in a new blob, and each bass hit turns the colours one step round the wheel. |
 
 The rest of the library:
 

@@ -215,6 +215,57 @@ pub fn preview(
     preview_in(ui, model, theme, actions, false, offer);
 }
 
+/// The preview's right-click menu: what can be done with the output window
+/// (D1356).
+fn output_menu(
+    response: &egui::Response,
+    area: Rect,
+    model: &Model<'_>,
+    actions: &mut Vec<Action>,
+) {
+    let visible = model.output_visible;
+    let on_top = visible && model.output_on_top;
+    let fullscreen = visible && model.fullscreen;
+    widgets::context_menu_over(response, area, |ui| {
+        let entries = [
+            (
+                if on_top {
+                    "Stop keeping output on top"
+                } else {
+                    "Keep output on top"
+                },
+                Action::SetOutputOnTop(!on_top),
+                // Fullscreen it is an ordinary window (D1356).
+                !fullscreen,
+            ),
+            (
+                if fullscreen {
+                    "Leave fullscreen"
+                } else {
+                    "Fullscreen output"
+                },
+                Action::ToggleFullscreen,
+                true,
+            ),
+            (
+                if visible {
+                    "Hide output"
+                } else {
+                    "Show output"
+                },
+                Action::SetOutputVisible(!visible),
+                true,
+            ),
+        ];
+        for (label, action, enabled) in entries {
+            if widgets::menu_item(ui, None, label, enabled).clicked() {
+                actions.push(action);
+                ui.close();
+            }
+        }
+    });
+}
+
 /// [`preview`], `compact` for the side panel's small picture: the empty
 /// and loading states are a line each, with no button, and the size
 /// caption is left out.
@@ -251,6 +302,7 @@ pub fn preview_in(
             }
         });
     }
+    output_menu(&response, area, model, actions);
     ui.painter().rect_filled(
         area,
         CornerRadius::same(theme::RADIUS),

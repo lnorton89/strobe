@@ -188,7 +188,7 @@ use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::monitor::MonitorHandle;
-use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
+use winit::window::{Fullscreen, Window, WindowAttributes, WindowId, WindowLevel};
 
 /// The longest the first frame of a scene waits for the GPU to finish what
 /// was prepared before it, so that a hang in its draw is not blamed on those
@@ -1206,6 +1206,9 @@ struct Running {
     /// Whether the output window is shown. Tracked here because winit cannot
     /// report visibility on X11 or Wayland.
     output_visible: bool,
+    /// The output is kept above every other window while it is shown as one,
+    /// for this run (D1356).
+    output_on_top: bool,
     /// The output window's size and whether it is minimised (D1176).
     out_window: OutWindow,
     /// Where the two windows were when last up, for a rebuild (D1295).
@@ -2044,6 +2047,7 @@ impl Running {
             control_focused: false,
             foreground: crate::foreground::Watch::default(),
             output_visible: cli.show_output,
+            output_on_top: false,
             out_window: OutWindow::new(opened_size),
             output_place,
             control_place,
@@ -3541,6 +3545,8 @@ impl Running {
             live_stamp: None,
             ..self
         };
+        // The new output window opened at the ordinary level.
+        running.apply_output_level();
         if running.output_visible && running.out_window.minimised() {
             // It goes back to where the operator had it, down in the taskbar.
             running.stack.output.window().set_minimized(true);
@@ -4614,6 +4620,10 @@ impl Running {
                     // Going fullscreen puts the output on top.
                     self.control_on_top = false;
                 }
+                if self.output_on_top {
+                    // Into or out of fullscreen, by whichever way (D1356).
+                    self.apply_output_level();
+                }
                 self.update_covered();
             }
         } else if is_output && matches!(event, WindowEvent::Moved(_)) {
@@ -4788,6 +4798,15 @@ impl Running {
             self.stack.control.window().focus_window();
         }
         log::info!("output window {}", if visible { "shown" } else { "hidden" });
+    }
+
+    /// Puts the output window at the level the operator chose (D1356).
+    fn apply_output_level(&self) {
+        let window = self.stack.output.window();
+        window.set_window_level(output_level(
+            self.output_on_top,
+            window.fullscreen().is_some(),
+        ));
     }
 
     /// Toggles fullscreen on the output. Asking for fullscreen means "put it
@@ -10074,12 +10093,33 @@ impl Running {
                     self.fullscreen_on.forget();
                     self.set_output_visible(visible);
                 }
+                Action::SetOutputOnTop(on_top) => {
+                    self.output_on_top = on_top;
+                    self.apply_output_level();
+                    if on_top {
+                        self.set_output_visible(true);
+                    }
+                    log::info!(
+                        "output window {}",
+                        if on_top {
+                            "kept on top (D1356)"
+                        } else {
+                            "no longer kept on top"
+                        }
+                    );
+                }
                 Action::ToggleFullscreen => {
                     // The operator placed the output; a late projector
                     // no longer takes it (D451).
                     self.awaited_monitor.cancel();
                     self.fullscreen_on.forget();
+                    let out_of_sight = !self.output_visible || self.out_window.minimised();
                     self.toggle_fullscreen();
+                    if out_of_sight && self.close_facts(false).output_fills_control_monitor {
+                        // Showing it gave the control window the focus, which
+                        // on one monitor put that over the output (D1356).
+                        self.stack.output.window().focus_window();
+                    }
                 }
                 Action::MoveToMonitor(index) => {
                     self.awaited_monitor.cancel();
@@ -12237,6 +12277,7 @@ impl Running {
             output_visible: self.output_visible && !self.out_window.minimised(),
             output_minimised: self.output_visible && self.out_window.minimised(),
             fullscreen: self.stack.output.window().fullscreen().is_some(),
+            output_on_top: self.output_on_top,
             maximized: self.stack.control.window().is_maximized(),
             gl_summary: &self.gl_summary,
             audio: self.audio.panel(),
@@ -12978,6 +13019,18 @@ fn launch_scene<'a>(
             }
         }),
         LaunchPlaylist::Failed => last_at.or_else(first_other),
+    }
+}
+
+/// The level of an output window the operator keeps on top, or does not. A
+/// fullscreen one is an ordinary window whatever they chose: above
+/// everything on the only monitor, it would leave no way to bring the
+/// controls up (D1356).
+fn output_level(on_top: bool, fullscreen: bool) -> WindowLevel {
+    if on_top && !fullscreen {
+        WindowLevel::AlwaysOnTop
+    } else {
+        WindowLevel::Normal
     }
 }
 
@@ -14681,6 +14734,14 @@ mod tests {
             Some(CommandId::BlackoutOn),
             "an operator's Shift+B reaches its command from the output window too"
         );
+    }
+
+    #[test]
+    fn an_output_kept_on_top_lets_the_controls_over_it_when_fullscreen() {
+        assert_eq!(output_level(true, false), WindowLevel::AlwaysOnTop);
+        assert_eq!(output_level(true, true), WindowLevel::Normal, "fullscreen");
+        assert_eq!(output_level(false, false), WindowLevel::Normal, "not asked");
+        assert_eq!(output_level(false, true), WindowLevel::Normal, "neither");
     }
 
     #[test]

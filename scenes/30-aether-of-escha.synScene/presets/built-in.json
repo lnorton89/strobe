@@ -1,0 +1,30 @@
+{
+  "name": "built-in",
+  "channels": {
+    "scene": true,
+    "meta": false,
+    "media": false
+  },
+  "scene": {
+    "churn": 80.0,
+    "eddy_glow": 2.0,
+    "fade": 0.38740113,
+    "hue": 0.046481006,
+    "pixel_size": 0.0,
+    "react": 1.2987951,
+    "supply": 0.356395,
+    "swirl_size": 58.28187
+  },
+  "reactions": {
+    "hue": {
+      "on": "band",
+      "band": "bass",
+      "follow": "hits",
+      "attack": 0.15,
+      "release": 0.25,
+      "amount": 1.0,
+      "step": "ramp_up",
+      "steps": 20
+    }
+  }
+}

@@ -10,7 +10,7 @@
 
 use anyhow::{Result, anyhow};
 use strobe_scene::control::react::{
-    Axes, Band, Event, FASTEST, Follow, Rate, Reaction, Shape, Signals, Source, period,
+    Axes, Band, Event, FASTEST, Follow, Rate, Reaction, Shape, Signals, Source, Steps, period,
 };
 use strobe_scene::control::{ControlBank, ControlDef};
 use strobe_scene::json::RawControl;
@@ -105,6 +105,7 @@ fn reaction(source: Source, attack: f32, release: f32, amount: f32) -> Reaction 
         release,
         amount,
         axes: Axes::Both,
+        step: None,
     }
 }
 
@@ -946,6 +947,7 @@ fn library_startup_reactions_bind_to_every_bundled_scene() -> Result<()> {
         "27-leviathan",
         "28-paper-theatre",
         "29-cymatic-macro",
+        "30-aether-of-escha",
     ];
     for name in names {
         let dir = root.join(format!("{name}.synScene"));
@@ -1030,5 +1032,226 @@ fn voronoi_default_pan_moves_slowly_without_moving_its_other_axis() -> Result<()
         low >= -0.081 && high <= 0.081,
         "pan remains subtle: {low}..{high}"
     );
+    Ok(())
+}
+
+/// `source` stepping along `shape`, four steps to a turn, with no glide.
+fn stepping(source: Source, shape: Shape, amount: f32) -> Reaction {
+    Reaction {
+        step: Some(Steps { shape, count: 4 }),
+        ..reaction(source, 0.0, 0.0, amount)
+    }
+}
+
+/// Control 0 of `bank` halfway between each two of the first `beats` beats.
+fn between_beats(bank: &mut ControlBank, beats: u32) -> Vec<f32> {
+    let mut read = Vec::new();
+    // 60 frames a second at 120 BPM: 30 frames a beat.
+    run(bank, 60, beats * 30, |frame, bank| {
+        if frame % 30 == 15 {
+            read.push(out(bank, 0));
+        }
+    });
+    read
+}
+
+fn assert_near(what: &str, got: &[f32], want: &[f32]) {
+    assert_eq!(got.len(), want.len(), "{what}: {got:?}");
+    for (a, b) in got.iter().zip(want) {
+        assert!((a - b).abs() < 1.0e-3, "{what}: {got:?}, not {want:?}");
+    }
+}
+
+#[test]
+fn stepping_along_adds_up_and_a_ramp_goes_on_from_the_other_end() -> Result<()> {
+    // The range is 0 to 2 and the operator has it at 0.6.
+    for (what, shape, amount, want) in [
+        ("ramp", Shape::RampUp, 1.0, [0.6, 1.1, 1.6, 0.1, 0.6, 1.1]),
+        ("back", Shape::RampUp, -1.0, [0.6, 0.1, 1.6, 1.1, 0.6, 0.1]),
+        (
+            "half",
+            Shape::RampUp,
+            0.5,
+            [0.6, 0.85, 1.1, 1.35, 0.6, 0.85],
+        ),
+        (
+            "triangle",
+            Shape::Triangle,
+            0.5,
+            [0.6, 1.1, 1.6, 1.1, 0.6, 1.1],
+        ),
+        ("sine", Shape::Sine, 0.5, [0.6, 1.1, 1.6, 1.1, 0.6, 1.1]),
+    ] {
+        let mut bank = bank(&EVERY_KIND)?;
+        bank.set_reaction(0, stepping(beat(), shape, amount));
+        assert_near(what, &between_beats(&mut bank, 6), &want);
+        assert_eq!(
+            bank.target(0).map(|t| t[0]),
+            Some(0.6),
+            "{what}: the value is the operator's"
+        );
+        bank.clear_reaction(0);
+        bank.tick(1.0 / 60.0);
+        assert_eq!(out(&bank, 0), 0.6, "{what}: and comes back exactly");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_turn_starts_where_the_last_one_did_whatever_the_number_of_steps() -> Result<()> {
+    // Sixths and tenths added up fall just short of a whole turn, and just
+    // short of a ramp's start is its top.
+    for count in [1_u16, 3, 6, 7, 10, 49, 64] {
+        let mut bank = bank(&EVERY_KIND)?;
+        let steps = Steps {
+            shape: Shape::RampUp,
+            count,
+        };
+        bank.set_reaction(
+            0,
+            Reaction {
+                step: Some(steps),
+                ..reaction(beat(), 0.0, 0.0, 0.5)
+            },
+        );
+        let turn = usize::from(count);
+        let read = between_beats(&mut bank, 3 * u32::from(count) + 1);
+        for (beat, value) in read.iter().enumerate() {
+            let want = 0.6 + (beat % turn) as f32 / f32::from(count);
+            assert!(
+                (value - want).abs() < 1.0e-3,
+                "{count} steps, beat {beat}: {value}, not {want}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_bass_hit_is_one_step_however_long_it_lasts() -> Result<()> {
+    let mut bank = bank(&EVERY_KIND)?;
+    bank.set_reaction(0, stepping(bass(), Shape::RampUp, 1.0));
+    // The bass is already up in the first frame, so it steps there too.
+    assert_near(
+        "bass",
+        &between_beats(&mut bank, 5),
+        &[1.1, 1.6, 0.1, 0.6, 1.1],
+    );
+    Ok(())
+}
+
+#[test]
+fn a_list_steps_round_from_its_last_option_to_its_first() -> Result<()> {
+    let mut bank = bank(&EVERY_KIND)?;
+    let mode = index(&bank, "mode")?;
+    bank.set_reaction(
+        mode,
+        Reaction {
+            step: Some(Steps {
+                shape: Shape::RampUp,
+                count: 3,
+            }),
+            ..reaction(beat(), 0.0, 0.0, 1.0)
+        },
+    );
+    let mut read = Vec::new();
+    run(&mut bank, 60, 150, |frame, bank| {
+        if frame % 30 == 15 {
+            read.push(out(bank, mode));
+        }
+    });
+    assert_near("list", &read, &[3.0, 5.0, 9.0, 3.0, 5.0]);
+    Ok(())
+}
+
+#[test]
+fn a_gliding_step_is_one_curve_at_any_frame_rate_and_keeps_its_place() -> Result<()> {
+    let mut curves: Vec<Vec<f32>> = Vec::new();
+    for rate in [30_u32, 60, 240] {
+        let mut bank = bank(&EVERY_KIND)?;
+        let mut set = stepping(beat(), Shape::Triangle, 0.5);
+        set.attack = 0.3;
+        bank.set_reaction(0, set);
+        let mut curve = Vec::new();
+        run(&mut bank, rate, rate * 4, |frame, bank| {
+            if frame % (rate / 30) == 0 {
+                curve.push(out(bank, 0));
+            }
+        });
+        let before = out(&bank, 0);
+        // Setting it off by something else leaves it where it had got to.
+        set.source = Source::Event { event: Event::Drop };
+        bank.set_reaction(0, set);
+        bank.tick_with(0.0, 1.0, &music(4.0));
+        assert!((out(&bank, 0) - before).abs() < 1.0e-3, "no jump");
+        curves.push(curve);
+    }
+    let Some((first, rest)) = curves.split_first() else {
+        return Err(anyhow!("no curves"));
+    };
+    for other in rest {
+        assert_near("glide", other, first);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_preset_keeps_stepping_and_one_without_it_falls_back_as_before() -> Result<()> {
+    let set = stepping(bass(), Shape::RampUp, 1.0);
+    let text = serde_json::to_string(&set)?;
+    assert_eq!(serde_json::from_str::<Reaction>(&text)?, set, "{text}");
+    let plain = serde_json::to_string(&reaction(bass(), 0.0, 0.1, 0.5))?;
+    assert!(!plain.contains("step"), "nothing new is written: {plain}");
+    assert_eq!(serde_json::from_str::<Reaction>(&plain)?.step, None);
+    for source in [
+        lfo(Shape::Sine, Rate::Hz(1.0)),
+        Source::Band {
+            band: Band::Bass,
+            follow: Follow::Level,
+        },
+    ] {
+        let checked = stepping(source, Shape::RampUp, 1.0).checked();
+        assert_eq!(checked.step, None, "nothing to step on: {source:?}");
+    }
+    let mut wild = set;
+    wild.step = Some(Steps {
+        shape: Shape::Drift,
+        count: 0,
+    });
+    assert_eq!(
+        wild.checked().step,
+        Some(Steps {
+            shape: Shape::Triangle,
+            count: 1
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn a_curved_ramp_goes_the_whole_way_and_bends_as_it_is_called() -> Result<()> {
+    for shape in [Shape::Exponential, Shape::Logarithmic] {
+        assert!(shape.at(0.0, 0).abs() < 1.0e-6, "{shape:?} starts at 0");
+        assert!(shape.at(0.99999, 0) > 0.999, "{shape:?} ends at 1");
+        let heights: Vec<f32> = (0..100)
+            .map(|i| shape.at(f64::from(i) / 100.0, 0))
+            .collect();
+        assert!(
+            heights.windows(2).all(|w| matches!(w, [a, b] if a < b)),
+            "{shape:?} only rises"
+        );
+    }
+    let half = |shape: Shape| shape.at(0.5, 0);
+    assert!(half(Shape::Exponential) < 0.25, "slow, then fast");
+    assert!(half(Shape::Logarithmic) > 0.75, "fast, then slow");
+    // Stepped along, it goes on from the other end as a straight one does.
+    let mut bank = bank(&EVERY_KIND)?;
+    bank.set_reaction(0, stepping(beat(), Shape::Exponential, 1.0));
+    let read = between_beats(&mut bank, 6);
+    let bend = |p: f64| (0.6 + 2.0 * Shape::Exponential.at(p, 0)).rem_euclid(2.0);
+    let want: Vec<f32> = [0.0, 0.25, 0.5, 0.75, 0.0, 0.25].map(bend).to_vec();
+    assert_near("exponential", &read, &want);
+    let text = serde_json::to_string(&stepping(beat(), Shape::Logarithmic, 1.0))?;
+    assert!(text.contains(r#""step":"logarithmic""#), "{text}");
     Ok(())
 }

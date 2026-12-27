@@ -12,9 +12,11 @@
 //! A row's menu says "React to the music". Choosing it gives the control a
 //! reaction that is seen at once (each bass hit, half the range) and opens
 //! this editor under the row, so the row stays in sight, moving, while its
-//! numbers are set, and can still be dragged. The editor is rows in the
-//! controls' own grammar ([`super::controls`]): what to react to, that
-//! source's one or two choices, then Attack, Release and Amount.
+//! numbers are set, and can still be dragged. The editor is one card that
+//! reads as a sentence (D1359): *When* something happens, *Do* something,
+//! with a small drawing of the movement and where it is now, and under it
+//! only the settings that choice has. Everything in it is a cell in the
+//! controls' own grammar ([`super::controls`]), as many to a line as fit.
 //!
 //! One editor is open at a time. It writes the bank directly, as a row
 //! does; opening, closing and stopping go through [`Ask`], which the
@@ -28,6 +30,7 @@ use crate::palette::Palette;
 use egui::Ui;
 use strobe_scene::control::react::{
     Axes, Band, Event, FASTEST, Follow, MAX_ATTACK, MAX_RELEASE, Rate, SLOWEST, Shape, Source,
+    Steps,
 };
 use strobe_scene::control::{ControlBank, ControlKind, Reaction};
 
@@ -151,6 +154,8 @@ const fn shape_name(shape: Shape) -> &'static str {
         Shape::Sine => "Sine",
         Shape::Triangle => "Triangle",
         Shape::RampUp => "Ramp up",
+        Shape::Exponential => "Exponential",
+        Shape::Logarithmic => "Logarithmic",
         Shape::RampDown => "Ramp down",
         Shape::Square => "Square",
         Shape::Steps => "Random steps",
@@ -218,7 +223,19 @@ pub fn sentence(reaction: &Reaction) -> String {
             format!("an LFO ({}, {speed})", shape_name(shape).to_lowercase())
         }
     };
-    format!("Reacts to {to}, {:+.0}%", reaction.amount * 100.0)
+    let percent = reaction.amount * 100.0;
+    match reaction.step {
+        Some(Steps { shape, count }) => format!(
+            "Steps along {} {} on {to}, {count} to a turn, {percent:+.0}%",
+            if shape == Shape::Exponential {
+                "an"
+            } else {
+                "a"
+            },
+            step_name(shape).to_lowercase()
+        ),
+        None => format!("Reacts to {to}, {percent:+.0}%"),
+    }
 }
 
 /// The control's editor, under its row, when `extras` say it is open.
@@ -249,11 +266,22 @@ pub fn editor(
         ui.push_id(("reaction", index), |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = SPACE_XS;
-            source_rows(ui, theme, &mut reaction, by_key, scale);
-            if matches!(def.kind, ControlKind::Xy(_)) {
-                axes_row(ui, theme, &mut reaction, scale);
+            let whole = (is_hue(&def.name), whole_turn(bank, &def.name));
+            let now = Now {
+                value: bank.reaction_value(index).unwrap_or(0.0),
+                place: bank.reaction_place(index).unwrap_or(0.0),
+            };
+            let kind = def.kind;
+            sentence_line(ui, theme, &mut reaction, (kind, whole, now), by_key, scale);
+            let target = bank.target(index).copied().unwrap_or_default();
+            let mut usual = Reaction::new(reaction.source, def, &target).amount;
+            if reaction.step.is_some_and(Steps::wraps) {
+                usual = whole.1;
             }
-            number_rows(ui, theme, bank, index, &mut reaction, scale);
+            let settings = settings(kind, &reaction);
+            cells(ui, &settings, |ui, setting| {
+                setting_cell(ui, theme, &mut reaction, *setting, (usual, whole.1), scale);
+            });
             if let Some(note) = note(def.kind, &reaction) {
                 ui.label(
                     egui::RichText::new(note)
@@ -268,7 +296,7 @@ pub fn editor(
                 {
                     ask = Some(Ask::Stop(index));
                 }
-                if matches!(reaction.source, Source::Event { .. })
+                if (matches!(reaction.source, Source::Event { .. }) || reaction.step.is_some())
                     && widgets::button(ui, theme, Some(Icon::Play), "Try it")
                         .on_hover_text("Play the reaction once now, without waiting for the music")
                         .clicked()
@@ -301,7 +329,8 @@ pub fn editor(
     if reaction != before {
         bank.set_reaction(index, reaction);
         // Another source has other rows; show them all again.
-        if std::mem::discriminant(&reaction.source) != std::mem::discriminant(&before.source)
+        if (std::mem::discriminant(&reaction.source) != std::mem::discriminant(&before.source)
+            || reaction.step.is_some() != before.step.is_some())
             && let Some(editing) = editing.as_mut()
         {
             editing.fresh = true;
@@ -313,100 +342,519 @@ pub fn editor(
     ask
 }
 
-/// The rows that say what is reacted to.
-fn source_rows(ui: &mut Ui, theme: &Palette, reaction: &mut Reaction, by_key: bool, scale: Scale) {
-    let kind = match reaction.source {
-        Source::Band { .. } => 0,
-        Source::Event { .. } => 1,
-        Source::Lfo { .. } => 2,
-    };
+/// The least width a cell of the card is readable at, in points: a list's
+/// name beside its longest option, "Random steps".
+const CELL: f32 = 232.0;
+
+/// The drawing's width, in points.
+const DRAWING: f32 = 88.0;
+
+/// What sets a reaction off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum When {
+    Lfo,
+    Band(Band),
+    Event(Event),
+}
+
+impl When {
+    fn of(source: Source) -> Self {
+        match source {
+            Source::Lfo { .. } => Self::Lfo,
+            Source::Band { band, .. } => Self::Band(band),
+            Source::Event { event } => Self::Event(event),
+        }
+    }
+
+    /// Every one, in the order offered. The LFO is first: last of twelve, it
+    /// was taken for removed (D1359).
+    fn all() -> Vec<Self> {
+        std::iter::once(Self::Lfo)
+            .chain(Band::ALL.into_iter().map(Self::Band))
+            .chain(Event::ALL.into_iter().map(Self::Event))
+            .collect()
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Lfo => "LFO",
+            Self::Band(band) => band_name(band),
+            Self::Event(event) => event_name(event),
+        }
+    }
+}
+
+/// What a reaction does when it is set off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Does {
+    /// Moves and comes back.
+    FallBack,
+    /// Goes one step further and stays.
+    StepAlong,
+    /// Is as far as the band is loud.
+    Follow,
+    /// An LFO away from the operator's value and back.
+    OneWay,
+    /// An LFO to both sides of it.
+    BothWays,
+}
+
+impl Does {
+    fn of(reaction: &Reaction) -> Self {
+        match reaction.source {
+            Source::Lfo { both: true, .. } => Self::BothWays,
+            Source::Lfo { both: false, .. } => Self::OneWay,
+            Source::Band {
+                follow: Follow::Level,
+                ..
+            } => Self::Follow,
+            Source::Band {
+                follow: Follow::Hits,
+                ..
+            }
+            | Source::Event { .. } => {
+                if reaction.step.is_some() {
+                    Self::StepAlong
+                } else {
+                    Self::FallBack
+                }
+            }
+        }
+    }
+
+    /// What `source` can do to a control of `kind`.
+    fn offered(source: Source, kind: ControlKind) -> Vec<Self> {
+        let mut all = match source {
+            Source::Band { .. } => vec![Self::FallBack, Self::StepAlong, Self::Follow],
+            Source::Event { .. } => vec![Self::FallBack, Self::StepAlong],
+            Source::Lfo { .. } => vec![Self::OneWay, Self::BothWays],
+        };
+        if !can_step(kind) {
+            all.retain(|does| *does != Self::StepAlong);
+        }
+        all
+    }
+
+    /// Its name on a control of `kind`: a button is only ever pressed.
+    const fn name(self, kind: ControlKind) -> &'static str {
+        let button = matches!(kind, ControlKind::Bang(_));
+        match self {
+            Self::FallBack if button => "Press",
+            Self::Follow if button => "Press when loud",
+            Self::FallBack => "Fall back",
+            Self::StepAlong => "Step along",
+            Self::Follow => "Follow",
+            Self::OneWay => "One way",
+            Self::BothWays => "Both ways",
+        }
+    }
+}
+
+/// Where a reaction has got to, for its drawing.
+#[derive(Debug, Clone, Copy)]
+struct Now {
+    value: f32,
+    place: f32,
+}
+
+/// The card's first line: when, what it does, and what that looks like.
+fn sentence_line(
+    ui: &mut Ui,
+    theme: &Palette,
+    reaction: &mut Reaction,
+    (kind, whole, now): (ControlKind, (bool, f32), Now),
+    by_key: bool,
+    scale: Scale,
+) {
     if by_key {
         controls::focus_next_choice(ui);
     }
-    let picked = controls::choice_row(
+    #[derive(Clone, Copy)]
+    enum Part {
+        When,
+        Does,
+    }
+    let height = scale.bar_height(theme::density());
+    let draw = |ui: &mut Ui, part: &Part, reaction: &mut Reaction| match part {
+        Part::When => when_cell(ui, theme, reaction, scale),
+        Part::Does => does_cell(ui, theme, reaction, (kind, whole), scale),
+    };
+    let room = ui.available_width() - DRAWING - SPACE_XS;
+    let beside = room >= CELL;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = SPACE_XS;
+        let width = if beside { room } else { ui.available_width() };
+        let lines = ui
+            .allocate_ui_with_layout(
+                egui::vec2(width, height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(width);
+                    cells(ui, &[Part::When, Part::Does], |ui, part| {
+                        draw(ui, part, reaction);
+                    });
+                },
+            )
+            .response
+            .rect
+            .height();
+        if beside {
+            let size = egui::vec2(ui.available_width(), lines.max(height));
+            drawing(ui, theme, reaction, (now, whole.1), size);
+        }
+    });
+}
+
+/// What sets it off: everything there is, in one list.
+fn when_cell(ui: &mut Ui, theme: &Palette, reaction: &mut Reaction, scale: Scale) {
+    let all = When::all();
+    let names: Vec<&str> = all.iter().map(|when| when.name()).collect();
+    let now = When::of(reaction.source);
+    let picked = pick(
         ui,
         theme,
         (
-            "React to",
-            "A band of the sound, something that happens in the music, or a steady movement",
+            "When",
+            "An LFO, which is a steady movement of its own; a band of the sound the scenes hear; \
+             or something that happens in the music. Window is the band set in Settings, Audio. \
+             Bars start where the music's do once Strobe is sure of them",
         ),
-        &["Band", "Event", "LFO"],
-        Some(kind),
+        &names,
+        all.iter().position(|when| *when == now),
         scale,
     );
-    if let Some(picked) = picked {
-        let source = match picked {
-            0 => FIRST,
-            1 => Source::Event { event: Event::Beat },
-            _ => Source::Lfo {
-                shape: Shape::Sine,
-                rate: Rate::Beats(4.0),
-                both: false,
-            },
-        };
-        become_source(reaction, source);
-    }
-    match reaction.source {
-        Source::Band { band, follow } => {
-            if let Some(at) = pick(
-                ui,
-                theme,
-                (
-                    "Band",
-                    "The same bands the scenes hear, after Reactivity and the audio delay. Window \
-                     is your own, set in Settings, Audio",
-                ),
-                &Band::ALL.map(band_name),
-                Band::ALL.iter().position(|b| *b == band),
-                scale,
-            ) && let Some(band) = Band::ALL.get(at)
-            {
-                reaction.source = Source::Band {
-                    band: *band,
-                    follow,
-                };
-            }
-            let follows = [Follow::Hits, Follow::Level];
-            if let Some(at) = pick(
-                ui,
-                theme,
-                (
-                    "Moves with",
-                    "Each hit in the band, or how loud the band is",
-                ),
-                &["Each hit", "Loudness"],
-                follows.iter().position(|f| *f == follow),
-                scale,
-            ) && let Some(follow) = follows.get(at)
-            {
+    match picked.and_then(|at| all.get(at)) {
+        Some(When::Band(band)) => {
+            if let Source::Band { band: heard, .. } = &mut reaction.source {
+                *heard = *band;
+            } else {
                 become_source(
                     reaction,
                     Source::Band {
-                        band,
-                        follow: *follow,
+                        band: *band,
+                        follow: Follow::Hits,
                     },
                 );
             }
         }
-        Source::Event { event } => {
-            if let Some(at) = pick(
-                ui,
-                theme,
-                (
-                    "Event",
-                    "Bars start where the music's do once Strobe is sure of them, and on every \
-                     fourth beat until then",
-                ),
-                &Event::ALL.map(event_name),
-                Event::ALL.iter().position(|e| *e == event),
-                scale,
-            ) && let Some(event) = Event::ALL.get(at)
-            {
-                become_source(reaction, Source::Event { event: *event });
+        Some(When::Event(event)) => become_source(reaction, Source::Event { event: *event }),
+        Some(When::Lfo) if now != When::Lfo => become_source(
+            reaction,
+            Source::Lfo {
+                shape: Shape::Sine,
+                rate: Rate::Beats(4.0),
+                both: false,
+            },
+        ),
+        Some(When::Lfo) | None => {}
+    }
+}
+
+fn does_cell(
+    ui: &mut Ui,
+    theme: &Palette,
+    reaction: &mut Reaction,
+    (kind, (hue, whole)): (ControlKind, (bool, f32)),
+    scale: Scale,
+) {
+    let all = Does::offered(reaction.source, kind);
+    let names: Vec<&str> = all.iter().map(|does| does.name(kind)).collect();
+    let now = Does::of(reaction);
+    let Some(does) = pick(
+        ui,
+        theme,
+        (
+            "Do",
+            "Fall back moves it and lets it return to your value. Step along pushes it one step \
+             further each time, and it stays there. Follow keeps it as far as the band is loud",
+        ),
+        &names,
+        all.iter().position(|does| *does == now),
+        scale,
+    )
+    .and_then(|at| all.get(at).copied()) else {
+        return;
+    };
+    // A band's hits, or the event as it was.
+    let moment = match reaction.source {
+        Source::Band { band, .. } => Source::Band {
+            band,
+            follow: Follow::Hits,
+        },
+        Source::Event { .. } | Source::Lfo { .. } => reaction.source,
+    };
+    match does {
+        Does::FallBack => {
+            reaction.step = None;
+            become_source(reaction, moment);
+        }
+        Does::StepAlong => {
+            reaction.source = moment;
+            reaction.attack = STEP_TIME;
+            // A hue is the one thing known to look the same at both ends.
+            let shape = if hue {
+                reaction.amount = whole;
+                Shape::RampUp
+            } else {
+                Shape::Triangle
+            };
+            reaction.step = Some(Steps { shape, count: 16 });
+        }
+        Does::Follow => {
+            if let Source::Band { band, .. } = reaction.source {
+                become_source(
+                    reaction,
+                    Source::Band {
+                        band,
+                        follow: Follow::Level,
+                    },
+                );
             }
         }
-        Source::Lfo { shape, rate, both } => {
-            lfo_rows(ui, theme, reaction, (shape, rate, both), scale);
+        Does::OneWay | Does::BothWays => {
+            if let Source::Lfo { both, .. } = &mut reaction.source {
+                *both = does == Does::BothWays;
+            }
+        }
+    }
+}
+
+/// One setting of the card, a cell each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Setting {
+    /// What is stepped along.
+    Along,
+    /// How many steps make a turn.
+    Steps,
+    /// How long a step takes.
+    Glide,
+    /// An LFO's shape.
+    Shape,
+    /// An LFO's speed in beats, or free.
+    Turn,
+    /// A free LFO's speed.
+    Speed,
+    Attack,
+    Release,
+    /// Which way a pad is moved.
+    Direction,
+    Amount,
+    /// How small a hit presses a button.
+    Sensitivity,
+}
+
+/// The settings `reaction` has a use for on a control of `kind`.
+fn settings(kind: ControlKind, reaction: &Reaction) -> Vec<Setting> {
+    let mut all = Vec::new();
+    if let Source::Lfo { rate, .. } = reaction.source {
+        all.extend([Setting::Shape, Setting::Turn]);
+        if matches!(rate, Rate::Hz(_)) {
+            all.push(Setting::Speed);
+        }
+    }
+    if matches!(kind, ControlKind::Bang(_)) {
+        if matches!(reaction.source, Source::Band { .. }) {
+            all.push(Setting::Sensitivity);
+        }
+        return all;
+    }
+    if reaction.step.is_some() {
+        all.extend([Setting::Along, Setting::Steps, Setting::Glide]);
+    } else {
+        all.extend([Setting::Attack, Setting::Release]);
+    }
+    if matches!(kind, ControlKind::Xy(_)) {
+        all.push(Setting::Direction);
+    }
+    all.push(Setting::Amount);
+    all
+}
+
+/// How many cells to a line `count` of them make in `width`: as many as fit,
+/// one fewer where that would leave the last alone.
+fn to_a_line(count: usize, width: f32) -> usize {
+    let fit = ((width + SPACE_XS) / (CELL + SPACE_XS)).floor().max(1.0) as usize;
+    let fit = fit.min(count.max(1));
+    if fit > 2 && count % fit == 1 {
+        fit - 1
+    } else {
+        fit
+    }
+}
+
+/// Draws `items` in equal cells, as many to a line as fit; a short last line
+/// is filled.
+fn cells<T>(ui: &mut Ui, items: &[T], mut draw: impl FnMut(&mut Ui, &T)) {
+    let width = ui.available_width();
+    for line in items.chunks(to_a_line(items.len(), width)) {
+        let gaps = SPACE_XS * (line.len() as f32 - 1.0);
+        let cell = ((width - gaps) / line.len() as f32).floor();
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = SPACE_XS;
+            for item in line {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(cell, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(cell);
+                        draw(ui, item);
+                    },
+                );
+            }
+        });
+    }
+}
+
+/// The movement as a line, and a dot where it is now. An envelope and a
+/// level have no place in a turn, so their dot is where the line is as high.
+///
+/// Where there are shapes to choose from, a click on it offers them.
+fn drawing(
+    ui: &mut Ui,
+    theme: &Palette,
+    reaction: &mut Reaction,
+    (now, whole): (Now, f32),
+    size: egui::Vec2,
+) {
+    let offered = shapes(reaction);
+    let sense = if offered.is_empty() {
+        egui::Sense::hover()
+    } else {
+        egui::Sense::click()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    if !offered.is_empty() {
+        shape_menu(&response, reaction, offered, whole);
+        widgets::accessible(
+            ui,
+            &response,
+            egui::Role::Button,
+            "Shape of the movement",
+            None,
+            egui::CornerRadius::same(theme::RADIUS),
+        );
+    }
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius::same(theme::RADIUS),
+        theme::rgb(theme.app),
+    );
+    let inside = rect.shrink2(egui::vec2(SPACE_SM, SPACE_SM));
+    let at = |x: f32, y: f32| {
+        egui::pos2(
+            inside.left() + inside.width() * x.clamp(0.0, 1.0),
+            inside.bottom() - inside.height() * y.clamp(0.0, 1.0),
+        )
+    };
+    let quiet = egui::Stroke::new(1.5, theme::rgb(theme.text_muted));
+    let turn = match reaction.source {
+        Source::Lfo { shape, both, .. } => Some((shape, both)),
+        Source::Band { .. } | Source::Event { .. } => reaction.step.map(|step| (step.shape, false)),
+    };
+    let dot = if let Some((shape, both)) = turn {
+        // A random shape is another line each turn; only its dot is true.
+        if !matches!(shape, Shape::Steps | Shape::Drift) {
+            let line = (0..=32_u8)
+                .map(|i| {
+                    // Just short of the end, where a ramp is at its top.
+                    let x = f32::from(i) / 32.0;
+                    at(x, shape.at(f64::from(x * 0.999), 0))
+                })
+                .collect();
+            painter.add(egui::Shape::line(line, quiet));
+        }
+        let height = if both {
+            f32::midpoint(now.value, 1.0)
+        } else {
+            now.value
+        };
+        at(now.place, height)
+    } else if matches!(
+        reaction.source,
+        Source::Band {
+            follow: Follow::Level,
+            ..
+        }
+    ) {
+        painter.line_segment([at(0.0, 0.0), at(1.0, 1.0)], quiet);
+        at(now.value, now.value)
+    } else {
+        // Up over a fifth of the width, then down as the release falls.
+        let mut line = vec![at(0.0, 0.0), at(0.2, 1.0)];
+        line.extend((1..=24_u8).map(|i| {
+            let t = f32::from(i) / 24.0;
+            at(0.2 + 0.8 * t, (-4.0 * t).exp())
+        }));
+        painter.add(egui::Shape::line(line, quiet));
+        let fallen = -now.value.clamp(0.018, 1.0).ln() / 4.0;
+        at(0.2 + 0.8 * fallen, now.value)
+    };
+    painter.circle_filled(dot, 3.5, theme::rgb(theme.accent));
+    if response.has_focus() {
+        // Again, over the drawing's own ground.
+        widgets::focus_ring(ui, &response, egui::CornerRadius::same(theme::RADIUS));
+    }
+    if !offered.is_empty() {
+        // Hung on the drawing for its tooltip; the menu above is the answer.
+        let _ = response.on_hover_text("Click to choose the shape");
+    }
+}
+
+/// The shapes `reaction` can move along: every LFO's for an LFO, those that
+/// can be stepped along for one that steps, and none for the rest.
+fn shapes(reaction: &Reaction) -> &'static [Shape] {
+    if matches!(reaction.source, Source::Lfo { .. }) {
+        &Shape::ALL
+    } else if reaction.step.is_some() {
+        &STEPPED
+    } else {
+        &[]
+    }
+}
+
+/// The drawing's menu: a line for each of `offered`, the present one marked.
+fn shape_menu(response: &egui::Response, reaction: &mut Reaction, offered: &[Shape], whole: f32) {
+    let steps = reaction.step.is_some();
+    let now = match reaction.source {
+        Source::Lfo { shape, .. } => Some(shape),
+        Source::Band { .. } | Source::Event { .. } => reaction.step.map(|step| step.shape),
+    };
+    let mut chosen = None;
+    if response.secondary_clicked() {
+        // As on everything else that has a menu.
+        egui::Popup::open_id(&response.ctx, egui::Popup::default_response_id(response));
+    }
+    widgets::button_menu(response, |ui| {
+        for shape in offered {
+            let name = if steps {
+                step_name(*shape)
+            } else {
+                shape_name(*shape)
+            };
+            let mark = (now == Some(*shape)).then_some(Icon::Check);
+            if widgets::menu_item(ui, mark, name, true).clicked() {
+                chosen = Some(*shape);
+                ui.close();
+            }
+        }
+    });
+    if let Some(shape) = chosen {
+        set_shape(reaction, shape, whole);
+    }
+}
+
+/// Moves `reaction` along `shape` from now on. One that begins to go on from
+/// the other end starts with the amount that brings it round, `whole`.
+fn set_shape(reaction: &mut Reaction, shape: Shape, whole: f32) {
+    if let Source::Lfo { shape: old, .. } = &mut reaction.source {
+        *old = shape;
+    }
+    if let Some(steps) = &mut reaction.step {
+        let wrapped = steps.wraps();
+        steps.shape = shape;
+        if steps.wraps() && !wrapped {
+            reaction.amount = whole.copysign(reaction.amount);
         }
     }
 }
@@ -423,32 +871,221 @@ fn pick(
 }
 
 /// Changes what is reacted to, with the attack and release that suit it.
-/// The amount is the operator's and stays.
+/// The amount is the operator's and stays, and so does stepping along with
+/// the time a step takes, whatever sets it off.
 fn become_source(reaction: &mut Reaction, source: Source) {
+    if reaction.step.is_some() && source.can_step() {
+        reaction.source = source;
+        return;
+    }
+    reaction.step = None;
     let (attack, release) = source.times();
     reaction.source = source;
     reaction.attack = attack;
     reaction.release = release;
 }
 
-fn lfo_rows(
+/// What a reaction steps along, by the names it is offered under.
+const STEPPED: [Shape; 5] = [
+    Shape::RampUp,
+    Shape::Exponential,
+    Shape::Logarithmic,
+    Shape::Triangle,
+    Shape::Sine,
+];
+
+/// The most steps to a turn the card offers.
+const MOST_STEPS: f32 = 64.0;
+
+/// Seconds a step takes until the operator says otherwise: seen to move, and
+/// there well before the next beat.
+const STEP_TIME: f32 = 0.15;
+
+const fn step_name(shape: Shape) -> &'static str {
+    match shape {
+        Shape::RampUp => "Ramp",
+        Shape::Sine
+        | Shape::Triangle
+        | Shape::Exponential
+        | Shape::Logarithmic
+        | Shape::RampDown
+        | Shape::Square
+        | Shape::Steps
+        | Shape::Drift => shape_name(shape),
+    }
+}
+
+/// Whether stepping along is offered for a kind of control. A button has no
+/// place to be, and a speed control already adds up.
+fn can_step(kind: ControlKind) -> bool {
+    match kind {
+        ControlKind::Slider(mode) | ControlKind::Knob(mode) | ControlKind::Xy(mode) => {
+            matches!(
+                mode,
+                strobe_scene::control::Mode::Plain | strobe_scene::control::Mode::Smooth
+            )
+        }
+        ControlKind::Dropdown { .. } | ControlKind::Color { .. } => true,
+        ControlKind::Toggle { .. } | ControlKind::Bang(_) => false,
+    }
+}
+
+fn is_hue(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("hue")
+}
+
+/// The amount a ramp starts with: the whole range, or as much of it as
+/// brings the control back to where it looks the same. The output's own hue
+/// goes round the colours twice in its range (R21).
+fn whole_turn(bank: &ControlBank, name: &str) -> f32 {
+    if is_hue(name) && strobe_scene::meta::is_output(bank) {
+        0.5
+    } else {
+        1.0
+    }
+}
+
+/// Draws one setting and writes what was chosen.
+fn setting_cell(
     ui: &mut Ui,
     theme: &Palette,
     reaction: &mut Reaction,
-    (shape, rate, both): (Shape, Rate, bool),
+    setting: Setting,
+    (usual, whole): (f32, f32),
     scale: Scale,
 ) {
-    let (mut shape, mut rate, mut both) = (shape, rate, both);
+    let (attack, release) = reaction.source.times();
+    match setting {
+        Setting::Along => along_cell(ui, theme, reaction, whole, scale),
+        Setting::Steps => {
+            if let Some(steps) = &mut reaction.step {
+                let before = f32::from(steps.count);
+                let mut count = before;
+                number(
+                    ui,
+                    theme,
+                    ("Steps a turn", "", 0),
+                    (1.0, MOST_STEPS.max(before), 16.0),
+                    true,
+                    &mut count,
+                    scale,
+                );
+                steps.count = count.round() as u16;
+            }
+        }
+        Setting::Glide => number(
+            ui,
+            theme,
+            ("Glide", " s", 2),
+            (0.0, MAX_ATTACK, STEP_TIME),
+            true,
+            &mut reaction.attack,
+            scale,
+        ),
+        Setting::Shape | Setting::Turn | Setting::Speed => {
+            lfo_cell(ui, theme, reaction, setting, scale);
+        }
+        Setting::Attack => number(
+            ui,
+            theme,
+            ("Attack", " s", 2),
+            (0.0, MAX_ATTACK, attack),
+            true,
+            &mut reaction.attack,
+            scale,
+        ),
+        Setting::Release => number(
+            ui,
+            theme,
+            ("Release", " s", 2),
+            (0.0, MAX_RELEASE, release),
+            true,
+            &mut reaction.release,
+            scale,
+        ),
+        Setting::Direction => axes_cell(ui, theme, reaction, scale),
+        Setting::Amount => {
+            let mut percent = reaction.amount * 100.0;
+            number(
+                ui,
+                theme,
+                ("Amount", "%", 0),
+                (-100.0, 100.0, usual * 100.0),
+                false,
+                &mut percent,
+                scale,
+            );
+            reaction.amount = percent / 100.0;
+        }
+        Setting::Sensitivity => {
+            let mut percent = reaction.amount.abs() * 100.0;
+            number(
+                ui,
+                theme,
+                ("Sensitivity", "%", 0),
+                (0.0, 100.0, 50.0),
+                false,
+                &mut percent,
+                scale,
+            );
+            reaction.amount = percent / 100.0;
+        }
+    }
+}
+
+fn along_cell(ui: &mut Ui, theme: &Palette, reaction: &mut Reaction, whole: f32, scale: Scale) {
+    let Some(steps) = reaction.step else {
+        return;
+    };
     if let Some(at) = pick(
         ui,
         theme,
-        ("Shape", "How it moves through one turn"),
-        &Shape::ALL.map(shape_name),
-        Shape::ALL.iter().position(|s| *s == shape),
+        (
+            "Along",
+            "A ramp goes on from the other end, for a hue or an angle. An exponential one takes \
+             small steps first and large ones last, a logarithmic one the other way round. \
+             Triangle and Sine turn round and come back",
+        ),
+        &STEPPED.map(step_name),
+        STEPPED.iter().position(|s| *s == steps.shape),
         scale,
-    ) && let Some(chosen) = Shape::ALL.get(at)
+    ) && let Some(shape) = STEPPED.get(at)
     {
-        shape = *chosen;
+        set_shape(reaction, *shape, whole);
+    }
+}
+
+fn lfo_cell(ui: &mut Ui, theme: &Palette, reaction: &mut Reaction, setting: Setting, scale: Scale) {
+    let Source::Lfo { shape, rate, .. } = &mut reaction.source else {
+        return;
+    };
+    if setting == Setting::Shape {
+        if let Some(at) = pick(
+            ui,
+            theme,
+            ("Shape", "How it moves through one turn"),
+            &Shape::ALL.map(shape_name),
+            Shape::ALL.iter().position(|s| s == shape),
+            scale,
+        ) && let Some(chosen) = Shape::ALL.get(at)
+        {
+            *shape = *chosen;
+        }
+        return;
+    }
+    if setting == Setting::Speed {
+        if let Rate::Hz(hz) = rate {
+            number(
+                ui,
+                theme,
+                ("Speed", " a second", 2),
+                (SLOWEST, FASTEST, 0.5),
+                true,
+                hz,
+                scale,
+            );
+        }
+        return;
     }
     let mut names = [FREE; BEATS.len() + 1];
     for (name, (_, words)) in names.iter_mut().zip(BEATS) {
@@ -457,7 +1094,7 @@ fn lfo_rows(
     let at = match rate {
         Rate::Beats(beats) => BEATS
             .iter()
-            .position(|(b, _)| (b - beats).abs() < f32::EPSILON),
+            .position(|(b, _)| (b - *beats).abs() < f32::EPSILON),
         Rate::Hz(_) => Some(BEATS.len()),
     };
     if let Some(at) = pick(
@@ -472,39 +1109,14 @@ fn lfo_rows(
         at,
         scale,
     ) {
-        rate = match BEATS.get(at) {
+        *rate = match BEATS.get(at) {
             Some((beats, _)) => Rate::Beats(*beats),
             None => Rate::Hz(0.5),
         };
     }
-    if let Rate::Hz(hz) = &mut rate {
-        number(
-            ui,
-            theme,
-            ("Speed", " a second", 2),
-            (SLOWEST, FASTEST, 0.5),
-            true,
-            hz,
-            scale,
-        );
-    }
-    if let Some(at) = pick(
-        ui,
-        theme,
-        (
-            "Swings",
-            "Away from your value and back, or to both sides of it",
-        ),
-        &["One way", "Both ways"],
-        Some(usize::from(both)),
-        scale,
-    ) {
-        both = at == 1;
-    }
-    reaction.source = Source::Lfo { shape, rate, both };
 }
 
-fn axes_row(ui: &mut Ui, theme: &Palette, reaction: &mut Reaction, scale: Scale) {
+fn axes_cell(ui: &mut Ui, theme: &Palette, reaction: &mut Reaction, scale: Scale) {
     let all = [Axes::Both, Axes::X, Axes::Y];
     if let Some(at) = pick(
         ui,
@@ -517,67 +1129,6 @@ fn axes_row(ui: &mut Ui, theme: &Palette, reaction: &mut Reaction, scale: Scale)
     {
         reaction.axes = *axes;
     }
-}
-
-/// Attack, Release and Amount, as far as the control has a use for them.
-fn number_rows(
-    ui: &mut Ui,
-    theme: &Palette,
-    bank: &ControlBank,
-    index: usize,
-    reaction: &mut Reaction,
-    scale: Scale,
-) {
-    let defs = bank.shared_defs();
-    let Some(def) = defs.get(index) else { return };
-    if matches!(def.kind, ControlKind::Bang(_)) {
-        if matches!(reaction.source, Source::Band { .. }) {
-            let mut percent = reaction.amount.abs() * 100.0;
-            number(
-                ui,
-                theme,
-                ("Sensitivity", "%", 0),
-                (0.0, 100.0, 50.0),
-                false,
-                &mut percent,
-                scale,
-            );
-            reaction.amount = percent / 100.0;
-        }
-        return;
-    }
-    let (attack, release) = reaction.source.times();
-    number(
-        ui,
-        theme,
-        ("Attack", " s", 2),
-        (0.0, MAX_ATTACK, attack),
-        true,
-        &mut reaction.attack,
-        scale,
-    );
-    number(
-        ui,
-        theme,
-        ("Release", " s", 2),
-        (0.0, MAX_RELEASE, release),
-        true,
-        &mut reaction.release,
-        scale,
-    );
-    let target = bank.target(index).copied().unwrap_or_default();
-    let usual = Reaction::new(reaction.source, def, &target).amount;
-    let mut percent = reaction.amount * 100.0;
-    number(
-        ui,
-        theme,
-        ("Amount", "%", 0),
-        (-100.0, 100.0, usual * 100.0),
-        false,
-        &mut percent,
-        scale,
-    );
-    reaction.amount = percent / 100.0;
 }
 
 /// One number, as the controls' own value bar.
@@ -609,9 +1160,11 @@ fn number(
     let tip = match label {
         "Attack" => "How long it takes to rise",
         "Release" => "How long it takes to fall back",
+        "Glide" => "How long it takes to reach the next step; 0 jumps there",
         "Amount" => {
             "How far it goes from your value, of the control's whole range; below zero it goes down"
         }
+        "Steps a turn" => "How many steps until it is back at the start",
         "Sensitivity" => "How small a hit is enough to press it",
         _ => "How many turns a second",
     };
@@ -649,6 +1202,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cells_fill_a_line_and_none_is_left_alone() {
+        assert_eq!(to_a_line(4, 1000.0), 4, "all on one line");
+        assert_eq!(to_a_line(4, 720.0), 2, "three would leave one alone");
+        assert_eq!(to_a_line(3, 720.0), 3);
+        assert_eq!(to_a_line(5, 720.0), 3);
+        assert_eq!(to_a_line(4, 100.0), 1, "a narrow column has one");
+    }
+
+    #[test]
+    fn stepping_is_said_as_a_sentence() {
+        for (shape, words) in [
+            (Shape::RampUp, "Steps along a ramp"),
+            (Shape::Exponential, "Steps along an exponential"),
+            (Shape::Sine, "Steps along a sine"),
+        ] {
+            let reaction = Reaction {
+                source: Source::Event { event: Event::Beat },
+                attack: STEP_TIME,
+                release: 0.0,
+                amount: 1.0,
+                axes: Axes::Both,
+                step: Some(Steps { shape, count: 16 }),
+            };
+            assert_eq!(
+                sentence(&reaction),
+                format!("{words} on every beat, 16 to a turn, +100%"),
+                "{shape:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_band_is_said_in_the_number_it_has() {
         for (band, words) in [
             (Band::Bass, "Reacts to how loud the bass is, +50%"),
@@ -663,6 +1248,7 @@ mod tests {
                 release: 0.0,
                 amount: 0.5,
                 axes: Axes::Both,
+                step: None,
             };
             assert_eq!(sentence(&reaction), words, "{band:?}");
         }

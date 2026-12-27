@@ -1,0 +1,73 @@
+{
+  "name": "Electric Liquid",
+  "channels": {
+    "scene": true,
+    "meta": true
+  },
+  "scene": {
+    "churn": 80.0,
+    "eddy_glow": 2.0,
+    "fade": 0.38740113,
+    "hue": 0.046481006,
+    "pixel_size": 0.0,
+    "react": 1.2987951,
+    "supply": 0.356395,
+    "swirl_size": 58.28187
+  },
+  "meta_format": 2,
+  "meta": {
+    "audio_speed": 0.5,
+    "brightness": 0.46828175,
+    "contrast": 0.26993024,
+    "fit_or_fill": 1.0,
+    "gamma": 0.3026197,
+    "high_color": [
+      0.8706,
+      0.502,
+      0.051
+    ],
+    "hor_mirror": 0.0,
+    "hue": 0.0,
+    "invert": 0.0,
+    "limit_colors": 0.0,
+    "low_color": [
+      0.3686,
+      0.0314,
+      0.0314
+    ],
+    "palette_amount": 1.0,
+    "reactivity": 0.69450533,
+    "saturation": 0.72,
+    "vert_mirror": 0.0
+  },
+  "palette": "none",
+  "reactions": {
+    "hue": {
+      "on": "band",
+      "band": "bass",
+      "follow": "hits",
+      "attack": 0.15,
+      "release": 0.25,
+      "amount": 1.0,
+      "step": "ramp_up",
+      "steps": 20
+    }
+  },
+  "meta_reactions": {
+    "brightness": {
+      "on": "band",
+      "band": "bass",
+      "follow": "level",
+      "attack": 0.015721329,
+      "release": 0.47701308,
+      "amount": 0.22025667
+    },
+    "hue": {
+      "on": "event",
+      "event": "breakdown",
+      "attack": 0.05,
+      "release": 1.7044257,
+      "amount": 1.0
+    }
+  }
+}

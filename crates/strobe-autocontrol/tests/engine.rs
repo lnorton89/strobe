@@ -496,7 +496,7 @@ fn every_shadertoy_fixture_gets_controls_in_both_dialects_or_a_documented_reason
 /// shards of two were then the longest tests of the Linux job, each over
 /// a minute, uneven by what its scenes were. A test for each scene lets the
 /// runner start the heaviest first and fill the cores with the rest (D1134).
-const LIBRARY_TESTS: usize = 29;
+const LIBRARY_TESTS: usize = 30;
 
 /// A test for each library scene, by its place in `scenes/` in name order.
 macro_rules! library_scene_tests {
@@ -552,6 +552,7 @@ library_scene_tests! {
     library_scene_26_gets_controls_in_both_dialects => 26,
     library_scene_27_gets_controls_in_both_dialects => 27,
     library_scene_28_gets_controls_in_both_dialects => 28,
+    library_scene_29_gets_controls_in_both_dialects => 29,
 }
 
 #[test]

@@ -168,6 +168,11 @@ fn fetch(dest: &Path) -> Result<(), String> {
         .arg(&script)
         .arg("-Destination")
         .arg(dest)
+        // PowerShell 7 puts its own module folders first in this, and a build
+        // started from it hands them on. Windows PowerShell then finds that
+        // version's modules, cannot load them, and has no `Get-FileHash`.
+        // Without the variable it uses its own.
+        .env_remove("PSModulePath")
         .output()
         .map_err(|error| format!("could not start PowerShell: {error}"))?;
     if output.status.success() {
