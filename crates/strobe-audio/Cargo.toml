@@ -11,7 +11,7 @@ publish = false
 default = ["capture"]
 # The live-capture half: cpal input streams, the SPSC ring, and the analysis
 # thread. Off, the crate is pure DSP and builds without a system audio library
-# (ALSA headers on Linux), which is what the offline tuning harness needs.
+# (ALSA and PulseAudio headers on Linux), which is what the offline tuning harness needs.
 capture = ["dep:cpal", "dep:rtrb", "dep:arc-swap", "dep:log", "dep:thiserror", "dep:libpulse-binding"]
 
 [dependencies]
@@ -35,4 +35,4 @@ name = "listen"
 required-features = ["capture"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libpulse-binding = { version = "2.30", optional = true }
+libpulse-binding = { workspace = true, optional = true }

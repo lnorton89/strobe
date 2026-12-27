@@ -484,7 +484,8 @@ pub struct AudioPanel<'a> {
     pub songs: strobe_audio::response::Sensitivity,
     /// Whether capture was asked for (`--audio synthetic` says no).
     pub can_capture: bool,
-    /// Capturable devices, inputs and (on Windows) outputs for loopback.
+    /// Capturable devices: inputs, on Windows and Linux outputs for loopback,
+    /// and on Linux applications.
     pub devices: &'a [DeviceInfo],
     /// The device chosen.
     pub choice: &'a DeviceChoice,

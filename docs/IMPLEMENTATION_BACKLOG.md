@@ -94,7 +94,7 @@
 
 ### R-08 Linux on a real GPU
 - **Status:** Built, not run on a real Linux GPU driver (STATUS_AUDIT "P1: Linux"). Left: a Linux desktop with a real GPU, a person with that machine. Nothing in code is known to be missing. Linux is documented and built (D295) and has run under Xvfb, Weston and WSL2 with Mesa, Mesa's D3D12 driver on an RX 580 included, never on a real Linux GPU driver.
-- **Work:** run the app, the bench and the corpus on a real Linux machine with a desktop GPU (Mesa radeonsi or iris, and NVIDIA's driver), under X11 and GNOME Wayland; live capture through PipeWire/ALSA and standalone PulseAudio, including output and application selection, default-output changes, stream restart and device reconnection; the Nix flake. A virtual PipeWire-Pulse test covers output and isolation of two application streams (D1363), but does not replace real hardware validation.
+- **Work:** run the app, the bench and the corpus on a real Linux machine with a desktop GPU (Mesa radeonsi or iris, and NVIDIA's driver), under X11 and GNOME Wayland; live capture through PipeWire/ALSA, and of an output and an application, with headphones or HDMI plugged in and out while it runs (D1363; `pulse_routing.rs` covers the same against real servers with pretend outputs); whether Linux should then start on what the computer plays, as Windows does (D1340); the Nix flake.
 - **Acceptance:** STATUS_AUDIT's P1 Linux checklist ticked with the machine's record in `hardware/`.
 
 ### R-09 Small findings from the packaged run

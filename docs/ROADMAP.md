@@ -731,10 +731,11 @@ which backend proved a claim.
   the Vega 3 numbers above are the real ones.
 
 - **Linux output and application capture (D1363).** The audio picker lists
-  PulseAudio-compatible output monitors and active application playback streams,
-  including PipeWire-Pulse. A virtual PipeWire test captured two simultaneous
-  test tones both together and in isolation. Real Linux audio hardware and a
-  standalone PulseAudio server remain to be checked.
+  outputs and playing applications, from PipeWire or PulseAudio. A choice
+  follows the default output, and an application through restarts and from one
+  output to another; one that goes away is waited for in silence, never
+  swapped for a microphone. Tested against PipeWire 1.4.2 and PulseAudio 17.0
+  with pretend outputs. Real Linux sound hardware remains (R-08).
 
 - **Linux support (2026-10-15, D295), documented and built, not yet seen on
   real Linux hardware:** the README has a Linux section (Debian and Ubuntu

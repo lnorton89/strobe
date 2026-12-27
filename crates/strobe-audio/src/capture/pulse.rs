@@ -1,38 +1,73 @@
 // ============================================================================
 // Module:       strobe_audio::capture::pulse
-// Description:  Linux sound-server output and application stream capture.
-// Dependencies: libpulse-binding, rtrb; crate::capture
+// Description:  What a Linux computer plays, whole or one application's:
+//               capture from a PulseAudio server, or PipeWire's stand-in.
+//
+// Dependencies: libpulse-binding, rtrb, log; crate::capture
 // ============================================================================
 
-//! PulseAudio-compatible monitor capture, including PipeWire's pulse server.
+//! PulseAudio-compatible monitor capture, PipeWire's pulse server included
+//! (D1363).
+//!
+//! One thread per open capture owns the connection, the record stream and the
+//! producer ends of the rings. It ends, and says so through `failed`, when the
+//! server ends the stream or when the choice has come to mean another stream:
+//! the default output changed, or the application started a new one. The
+//! capture worker then opens the choice again, as it does for a lost device.
+//!
+//! **A capture never moves.** Every stream asks for `DONT_MOVE`. Without it
+//! PipeWire answers a closed application, or an unplugged output, by linking
+//! the capture to the default input: the show would follow the room's
+//! microphone under the application's name (D1203).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use libpulse_binding as pulse;
 use pulse::callbacks::ListResult;
+use pulse::context::subscribe::InterestMaskSet;
 use pulse::context::{Context, FlagSet as ContextFlags, State as ContextState};
+use pulse::def::BufferAttr;
 use pulse::mainloop::standard::Mainloop;
 use pulse::operation::State as OperationState;
+use pulse::proplist::properties::APPLICATION_NAME;
 use pulse::sample::{Format, Spec};
 use pulse::stream::{FlagSet as StreamFlags, PeekResult, State as StreamState, Stream};
-use rtrb::RingBuffer;
+use pulse::time::MicroSeconds;
+use rtrb::{Producer, RingBuffer};
 
 use super::CaptureError;
 use super::device::{ChannelPick, DeviceChoice, DeviceInfo, DeviceKind, Opened, mix_frame};
-use super::tap::{Gate, device_tap};
+use super::tap::{CallbackTap, Gate, device_tap};
 
-const PREFIX: &str = "pulse-monitor:";
-const APP_PREFIX: &str = "pulse-app:";
+/// An output's id is this and its monitor source's name.
+const OUTPUT_PREFIX: &str = "pulse-monitor:";
+/// An application's id is this and the name it gives itself. The picker shows
+/// the id of a choice that is not there now, so it is one a person can read.
+const APP_PREFIX: &str = "application:";
+/// What the server is asked for, whatever the device runs at.
 const RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;
+/// The longest wait for each answer of the server.
 const TIMEOUT: Duration = Duration::from_secs(3);
+/// The longest a turn of the loop waits for something to happen, and so how
+/// long a capture of silence takes to notice that it should stop.
+const TURN: MicroSeconds = MicroSeconds(50_000);
+/// The least time between two looks at what the choice means now: a volume
+/// being faded reports a change at every step.
+const RECHECK: Duration = Duration::from_millis(500);
 
-#[derive(Clone)]
+fn error(message: impl ToString) -> CaptureError {
+    CaptureError::Stream(message.to_string())
+}
+
+/// An output of the server.
+#[derive(Clone, Debug)]
 struct Sink {
     index: u32,
     name: String,
@@ -40,326 +75,445 @@ struct Sink {
     description: String,
 }
 
-struct App {
+/// One stream an application is playing.
+#[derive(Clone, Debug)]
+struct Playback {
     index: u32,
     sink: u32,
+    app: String,
+    /// Not paused.
+    playing: bool,
+}
+
+/// What a choice means at the moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Target {
+    /// The monitor source to record.
+    source: String,
+    /// The one playback stream to record from it; `None` for the whole mix.
+    playback: Option<u32>,
+    /// What to call it.
     name: String,
 }
 
+/// What the server has, as of one look.
+#[derive(Clone, Debug, Default)]
 struct Catalog {
     sinks: Vec<Sink>,
-    apps: Vec<App>,
+    playbacks: Vec<Playback>,
     default: Option<String>,
 }
 
-fn error(message: impl ToString) -> CaptureError {
-    CaptureError::Stream(message.to_string())
+impl Catalog {
+    /// The output that plays by default: the one the server names, else the
+    /// only one there is.
+    fn default_sink(&self) -> Option<&Sink> {
+        let named = self.default.as_deref();
+        match (
+            self.sinks
+                .iter()
+                .find(|sink| Some(sink.name.as_str()) == named),
+            self.sinks.as_slice(),
+        ) {
+            (Some(sink), _) | (None, [sink]) => Some(sink),
+            (None, _) => None,
+        }
+    }
+
+    /// Every output, then every application that is playing, once each
+    /// however many streams it has.
+    fn devices(&self) -> Vec<DeviceInfo> {
+        let default = self.default_sink().map(|sink| sink.index);
+        let mut found: Vec<DeviceInfo> = self
+            .sinks
+            .iter()
+            .map(|sink| DeviceInfo {
+                id: format!("{OUTPUT_PREFIX}{}", sink.monitor),
+                name: output_name(sink),
+                kind: DeviceKind::Loopback,
+                is_default: default == Some(sink.index),
+            })
+            .collect();
+        for playback in &self.playbacks {
+            let id = format!("{APP_PREFIX}{}", playback.app);
+            if self.sink_of(playback).is_some() && !found.iter().any(|device| device.id == id) {
+                found.push(DeviceInfo {
+                    id,
+                    name: app_name(&playback.app),
+                    kind: DeviceKind::Loopback,
+                    is_default: false,
+                });
+            }
+        }
+        found
+    }
+
+    fn sink_of(&self, playback: &Playback) -> Option<&Sink> {
+        self.sinks.iter().find(|sink| sink.index == playback.sink)
+    }
+
+    /// What `choice` means now. An application with several streams is its
+    /// playing one: `current`, the one being recorded, for as long as it
+    /// plays, else the newest.
+    fn target(&self, choice: &DeviceChoice, current: Option<u32>) -> Result<Target, CaptureError> {
+        let output = |sink: &Sink| Target {
+            source: sink.monitor.clone(),
+            playback: None,
+            name: output_name(sink),
+        };
+        let id = match choice {
+            DeviceChoice::DefaultInput => return Err(CaptureError::NoDevice),
+            DeviceChoice::DefaultLoopback => {
+                return self.default_sink().map(output).ok_or_else(|| {
+                    if self.sinks.is_empty() {
+                        CaptureError::NoDevice
+                    } else {
+                        error("the sound server has no default output; choose an output by name")
+                    }
+                });
+            }
+            DeviceChoice::ById(id) => id,
+        };
+        let found = if let Some(app) = id.strip_prefix(APP_PREFIX) {
+            self.playbacks
+                .iter()
+                .filter(|playback| playback.app == app)
+                .filter_map(|playback| Some((playback, self.sink_of(playback)?)))
+                .max_by_key(|(playback, _)| {
+                    let kept = current == Some(playback.index);
+                    (playback.playing, kept, playback.index)
+                })
+                .map(|(playback, sink)| Target {
+                    source: sink.monitor.clone(),
+                    playback: Some(playback.index),
+                    name: app_name(app),
+                })
+        } else {
+            let monitor = id.strip_prefix(OUTPUT_PREFIX);
+            self.sinks
+                .iter()
+                .find(|sink| Some(sink.monitor.as_str()) == monitor)
+                .map(output)
+        };
+        found.ok_or_else(|| CaptureError::DeviceNotFound(id.clone()))
+    }
 }
 
-fn connect() -> Result<(Mainloop, Context), CaptureError> {
-    let mut mainloop = Mainloop::new().ok_or_else(|| error("PulseAudio mainloop unavailable"))?;
-    let mut context =
-        Context::new(&mainloop, "Strobe").ok_or_else(|| error("PulseAudio context unavailable"))?;
-    context
-        .connect(None, ContextFlags::NOAUTOSPAWN, None)
-        .map_err(error)?;
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
-        match context.get_state() {
-            ContextState::Ready => return Ok((mainloop, context)),
+fn output_name(sink: &Sink) -> String {
+    format!("{} (output)", sink.description)
+}
+
+fn app_name(app: &str) -> String {
+    format!("{app} (application)")
+}
+
+/// A connection to the sound server. Its fields drop in this order: the
+/// context belongs to the loop.
+struct Server {
+    context: Context,
+    mainloop: Mainloop,
+}
+
+impl Server {
+    /// Connects to the user's sound server, and starts none if there is none.
+    fn connect() -> Result<Self, CaptureError> {
+        let mainloop =
+            Mainloop::new().ok_or_else(|| error("the PulseAudio client could not start"))?;
+        let mut context = Context::new(&mainloop, "Strobe")
+            .ok_or_else(|| error("the PulseAudio client could not start"))?;
+        context
+            .connect(None, ContextFlags::NOAUTOSPAWN, None)
+            .map_err(error)?;
+        let mut server = Self { context, mainloop };
+        server.wait("connecting", |context| match context.get_state() {
+            ContextState::Ready => Ok(true),
             ContextState::Failed | ContextState::Terminated => {
-                return Err(error("sound server unavailable"));
+                Err(error("no PulseAudio or PipeWire sound server is running"))
             }
             ContextState::Unconnected
             | ContextState::Connecting
             | ContextState::Authorizing
-            | ContextState::SettingName
-                if Instant::now() >= deadline =>
+            | ContextState::SettingName => Ok(false),
+        })?;
+        Ok(server)
+    }
+
+    /// Sleeps until the server has something to say, [`TURN`] at most, and
+    /// deals with it.
+    fn turn(&mut self) -> Result<(), CaptureError> {
+        self.mainloop.prepare(Some(TURN)).map_err(error)?;
+        self.mainloop.poll().map_err(error)?;
+        self.mainloop.dispatch().map_err(error)?;
+        Ok(())
+    }
+
+    /// Turns the loop until `done`, for [`TIMEOUT`] at most.
+    fn wait(
+        &mut self,
+        doing: &str,
+        mut done: impl FnMut(&Context) -> Result<bool, CaptureError>,
+    ) -> Result<(), CaptureError> {
+        let deadline = Instant::now() + TIMEOUT;
+        while !done(&self.context)? {
+            if Instant::now() >= deadline {
+                return Err(error(format!("the sound server did not answer ({doing})")));
+            }
+            self.turn()?;
+        }
+        Ok(())
+    }
+
+    fn catalog(&mut self) -> Result<Catalog, CaptureError> {
+        let catalog = Rc::new(RefCell::new(Catalog::default()));
+        let introspect = self.context.introspect();
+        let into = Rc::clone(&catalog);
+        let sinks = introspect.get_sink_info_list(move |item| {
+            if let ListResult::Item(info) = item
+                && let (Some(name), Some(monitor)) = (&info.name, &info.monitor_source_name)
             {
-                return Err(error("sound server connection timed out"));
+                into.borrow_mut().sinks.push(Sink {
+                    index: info.index,
+                    name: name.to_string(),
+                    monitor: monitor.to_string(),
+                    description: info.description.as_ref().unwrap_or(name).to_string(),
+                });
             }
-            ContextState::Unconnected
-            | ContextState::Connecting
-            | ContextState::Authorizing
-            | ContextState::SettingName => {
-                mainloop.iterate(false);
-                thread::sleep(Duration::from_millis(2));
+        });
+        let into = Rc::clone(&catalog);
+        let playbacks = introspect.get_sink_input_info_list(move |item| {
+            if let ListResult::Item(info) = item {
+                let app = info
+                    .proplist
+                    .get_str(APPLICATION_NAME)
+                    .or_else(|| info.name.as_ref().map(ToString::to_string))
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| "Unnamed".to_owned());
+                into.borrow_mut().playbacks.push(Playback {
+                    index: info.index,
+                    sink: info.sink,
+                    app,
+                    playing: !info.corked,
+                });
             }
+        });
+        let into = Rc::clone(&catalog);
+        let default = introspect.get_server_info(move |info| {
+            into.borrow_mut().default = info.default_sink_name.as_ref().map(ToString::to_string);
+        });
+        self.wait("listing outputs", |context| {
+            if context.get_state() != ContextState::Ready {
+                return Err(error("the sound server closed the connection"));
+            }
+            Ok(sinks.get_state() != OperationState::Running
+                && playbacks.get_state() != OperationState::Running
+                && default.get_state() != OperationState::Running)
+        })?;
+        Ok(catalog.take())
+    }
+
+    /// Asks to be told of changes; the flag is set whenever something a
+    /// [`Target`] depends on may have changed.
+    fn watch(&mut self) -> Rc<Cell<bool>> {
+        let changed = Rc::new(Cell::new(false));
+        let flag = Rc::clone(&changed);
+        self.context
+            .set_subscribe_callback(Some(Box::new(move |_, _, _| flag.set(true))));
+        // Refused, nothing is followed, and a lost stream is still noticed.
+        let _ = self.context.subscribe(
+            InterestMaskSet::SINK | InterestMaskSet::SINK_INPUT | InterestMaskSet::SERVER,
+            |_| {},
+        );
+        changed
+    }
+
+    /// Starts recording `target`.
+    fn record(&mut self, target: &Target) -> Result<Stream, CaptureError> {
+        /// 20 ms at a time.
+        const FRAGMENT: u32 = RATE / 50 * CHANNELS as u32 * 4;
+        let spec = Spec {
+            format: Format::F32le,
+            channels: CHANNELS as u8,
+            rate: RATE,
+        };
+        let mut stream = Stream::new(&mut self.context, "Strobe capture", &spec, None)
+            .ok_or_else(|| error("the sound server refused a capture stream"))?;
+        if let Some(playback) = target.playback {
+            stream.set_monitor_stream(playback).map_err(error)?;
         }
+        let buffer = BufferAttr {
+            maxlength: u32::MAX,
+            tlength: u32::MAX,
+            prebuf: u32::MAX,
+            minreq: u32::MAX,
+            fragsize: FRAGMENT,
+        };
+        stream
+            .connect_record(
+                Some(&target.source),
+                Some(&buffer),
+                StreamFlags::ADJUST_LATENCY | StreamFlags::DONT_MOVE,
+            )
+            .map_err(error)?;
+        self.wait("opening the capture", |_| match stream.get_state() {
+            StreamState::Ready => Ok(true),
+            StreamState::Failed | StreamState::Terminated => {
+                Err(error(format!("`{}` could not be captured", target.name)))
+            }
+            StreamState::Unconnected | StreamState::Creating => Ok(false),
+        })?;
+        Ok(stream)
     }
 }
 
-fn catalog() -> Result<Catalog, CaptureError> {
-    let (mut mainloop, context) = connect()?;
-    let sinks = Rc::new(RefCell::new(Vec::new()));
-    let apps = Rc::new(RefCell::new(Vec::new()));
-    let default = Rc::new(RefCell::new(None));
-    let sink_copy = Rc::clone(&sinks);
-    let sink_op = context.introspect().get_sink_info_list(move |item| {
-        if let ListResult::Item(info) = item
-            && let (Some(name), Some(monitor)) = (&info.name, &info.monitor_source_name)
-        {
-            sink_copy.borrow_mut().push(Sink {
-                index: info.index,
-                name: name.to_string(),
-                monitor: monitor.to_string(),
-                description: info.description.as_deref().unwrap_or(name).to_string(),
-            });
-        }
-    });
-    let app_copy = Rc::clone(&apps);
-    let app_op = context.introspect().get_sink_input_info_list(move |item| {
-        if let ListResult::Item(info) = item {
-            let name = info
-                .proplist
-                .get_str(pulse::proplist::properties::APPLICATION_NAME)
-                .or_else(|| info.name.as_ref().map(ToString::to_string))
-                .unwrap_or_else(|| "Application".to_owned());
-            app_copy.borrow_mut().push(App {
-                index: info.index,
-                sink: info.sink,
-                name,
-            });
-        }
-    });
-    let default_copy = Rc::clone(&default);
-    let default_op = context.introspect().get_server_info(move |info| {
-        *default_copy.borrow_mut() = info.default_sink_name.as_ref().map(ToString::to_string);
-    });
-    let deadline = Instant::now() + TIMEOUT;
-    while sink_op.get_state() == OperationState::Running
-        || app_op.get_state() == OperationState::Running
-        || default_op.get_state() == OperationState::Running
-    {
-        if Instant::now() >= deadline || context.get_state() != ContextState::Ready {
-            return Err(error("sound server enumeration failed"));
-        }
-        mainloop.iterate(false);
-        thread::sleep(Duration::from_millis(2));
-    }
-    let sinks = std::mem::take(&mut *sinks.borrow_mut());
-    let apps = std::mem::take(&mut *apps.borrow_mut());
-    let default = default.borrow_mut().take();
-    Ok(Catalog {
-        sinks,
-        apps,
-        default,
-    })
-}
-
+/// Every output and every playing application.
 pub(super) fn list() -> Result<Vec<DeviceInfo>, CaptureError> {
-    Ok(list_from_catalog(&catalog()?))
+    Ok(Server::connect()?.catalog()?.devices())
 }
 
+/// Whether `choice` is the sound server's to open.
 pub(super) fn handles(choice: &DeviceChoice) -> bool {
     match choice {
         DeviceChoice::DefaultLoopback => true,
-        DeviceChoice::ById(id) => id.starts_with(PREFIX) || id.starts_with(APP_PREFIX),
+        DeviceChoice::ById(id) => id.starts_with(OUTPUT_PREFIX) || id.starts_with(APP_PREFIX),
         DeviceChoice::DefaultInput => false,
     }
 }
 
-struct Target {
-    source: String,
-    app: Option<u32>,
-    name: String,
-}
-fn target(choice: &DeviceChoice) -> Result<Target, CaptureError> {
-    let catalog = catalog()?;
-    let devices = list_from_catalog(&catalog);
-    let chosen = match choice {
-        DeviceChoice::DefaultLoopback => devices.iter().find(|d| d.is_default),
-        DeviceChoice::ById(id) => devices.iter().find(|d| &d.id == id),
-        DeviceChoice::DefaultInput => None,
-    }
-    .ok_or_else(|| match choice {
-        DeviceChoice::ById(id) => CaptureError::DeviceNotFound(id.clone()),
-        DeviceChoice::DefaultLoopback if !catalog.sinks.is_empty() => {
-            error("sound server has no default output; select an output monitor")
-        }
-        DeviceChoice::DefaultInput | DeviceChoice::DefaultLoopback => CaptureError::NoDevice,
-    })?;
-    let (source, app) = if let Some(source) = chosen.id.strip_prefix(PREFIX) {
-        (source.to_owned(), None)
-    } else {
-        let rest = chosen
-            .id
-            .strip_prefix(APP_PREFIX)
-            .ok_or(CaptureError::NoDevice)?;
-        let (index, rest) = rest.split_once(':').ok_or(CaptureError::NoDevice)?;
-        let (_, source) = rest.split_once(':').ok_or(CaptureError::NoDevice)?;
-        (source.to_owned(), Some(index.parse().map_err(error)?))
-    };
-    Ok(Target {
-        source,
-        app,
-        name: chosen.name.clone(),
-    })
-}
-fn list_from_catalog(c: &Catalog) -> Vec<DeviceInfo> {
-    let mut out: Vec<_> = c
-        .sinks
-        .iter()
-        .map(|s| DeviceInfo {
-            id: format!("{PREFIX}{}", s.monitor),
-            name: format!("{} (output monitor)", s.description),
-            kind: DeviceKind::Loopback,
-            is_default: match c
-                .default
-                .as_deref()
-                .and_then(|name| c.sinks.iter().find(|sink| sink.name == name))
-                .or_else(|| (c.sinks.len() == 1).then(|| &c.sinks[0]))
-            {
-                Some(default) => default.index == s.index,
-                None => false,
-            },
-        })
-        .collect();
-    for app in &c.apps {
-        if let Some(s) = c.sinks.iter().find(|s| s.index == app.sink) {
-            out.push(DeviceInfo {
-                id: format!(
-                    "{APP_PREFIX}{}:{}:{}",
-                    app.index,
-                    app.name
-                        .as_bytes()
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect::<String>(),
-                    s.monitor
-                ),
-                name: format!("{} (application)", app.name),
-                kind: DeviceKind::Loopback,
-                is_default: false,
-            });
-        }
-    }
-    out
+/// Where the captured sound goes.
+struct Feed {
+    producer: Producer<f32>,
+    tap: CallbackTap,
+    pick: Arc<AtomicU32>,
+    glitches: Arc<AtomicU64>,
 }
 
+impl Feed {
+    /// Takes everything `stream` holds. Allocates nothing.
+    fn drain(&mut self, stream: &mut Stream) -> Result<(), CaptureError> {
+        /// Samples converted at a time, a whole number of frames.
+        const BLOCK: usize = 1024;
+        let mut block = [0.0_f32; BLOCK];
+        loop {
+            match stream.peek().map_err(error)? {
+                PeekResult::Empty => return Ok(()),
+                // Sound the server lost.
+                PeekResult::Hole(_) => {
+                    self.glitches.fetch_add(1, Ordering::Relaxed);
+                }
+                PeekResult::Data(bytes) => {
+                    for part in bytes.as_chunks::<4>().0.chunks(BLOCK) {
+                        for (sample, raw) in block.iter_mut().zip(part) {
+                            *sample = f32::from_le_bytes(*raw);
+                        }
+                        let (samples, _) = block.split_at(part.len());
+                        self.push(samples);
+                    }
+                }
+            }
+            stream.discard().map_err(error)?;
+        }
+    }
+
+    fn push(&mut self, samples: &[f32]) {
+        self.tap.push(samples, |sample| sample);
+        let pick = ChannelPick::from_bits(self.pick.load(Ordering::Relaxed));
+        for frame in samples.chunks_exact(usize::from(CHANNELS)) {
+            // A full ring means the analysis thread is behind: drop the
+            // sample, as the CPAL callback does.
+            let _ = self.producer.push(mix_frame(frame, pick, |sample| sample));
+        }
+    }
+}
+
+/// Captures `choice` until `stop`, or until the stream or what the choice
+/// means is lost. `opened` hears once: the name of what was opened. An error
+/// before that is the caller's to report.
+fn capture(
+    choice: &DeviceChoice,
+    feed: &mut Feed,
+    stop: &AtomicBool,
+    opened: &SyncSender<Result<String, CaptureError>>,
+) -> Result<(), CaptureError> {
+    let mut server = Server::connect()?;
+    // Before the first look, so nothing that changes after it is missed.
+    let changed = server.watch();
+    let target = server.catalog()?.target(choice, None)?;
+    let mut stream = server.record(&target)?;
+    if opened.send(Ok(target.name.clone())).is_err() {
+        return Ok(());
+    }
+    let mut next_look = Instant::now();
+    while !stop.load(Ordering::Acquire) {
+        server.turn()?;
+        if stream.get_state() != StreamState::Ready
+            || server.context.get_state() != ContextState::Ready
+        {
+            return Err(error(format!("`{}` is gone", target.name)));
+        }
+        feed.drain(&mut stream)?;
+        if changed.get() && Instant::now() >= next_look {
+            changed.set(false);
+            next_look = Instant::now() + RECHECK;
+            let now = server.catalog()?.target(choice, target.playback)?;
+            if now != target {
+                return Err(error(format!("following it to `{}`", now.name)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The thread of an open capture; dropping it ends the capture.
 pub(super) struct PulseThread {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
+
 impl Drop for PulseThread {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(t) = self.thread.take()
-            && t.join().is_err()
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
         {
-            log::warn!("sound server capture thread stopped unexpectedly");
+            log::warn!("the sound server capture thread stopped unexpectedly");
         }
     }
 }
 
+/// Opens `choice`, one that [`handles`] claims, and starts it playing.
 pub(super) fn open(
     choice: &DeviceChoice,
     pick: &Arc<AtomicU32>,
     gate: &Arc<Gate>,
 ) -> Result<Opened, CaptureError> {
-    let target = target(choice)?;
-    let (mut producer, consumer) = RingBuffer::new(RATE as usize);
-    let (mut tap, device_side) = device_tap(gate, CHANNELS, RATE);
+    // One second, as for a device.
+    let (producer, consumer) = RingBuffer::new(RATE as usize);
+    let (callback_tap, device_side) = device_tap(gate, CHANNELS, RATE);
     let failed = Arc::new(AtomicBool::new(false));
     let glitches = Arc::new(AtomicU64::new(0));
     let stop = Arc::new(AtomicBool::new(false));
-    let (tx, rx) = mpsc::sync_channel(1);
-    let worker_stop = Arc::clone(&stop);
-    let worker_failed = Arc::clone(&failed);
-    let worker_pick = Arc::clone(pick);
-    let name = target.name.clone();
+    let mut feed = Feed {
+        producer,
+        tap: callback_tap,
+        pick: Arc::clone(pick),
+        glitches: Arc::clone(&glitches),
+    };
+    let (opened, answer) = sync_channel(1);
     let thread = thread::Builder::new()
         .name("strobe-pulse".into())
-        .spawn(move || {
-            let mut run = || -> Result<(), CaptureError> {
-                let (mut mainloop, mut context) = connect()?;
-                let spec = Spec {
-                    format: Format::F32le,
-                    channels: CHANNELS as u8,
-                    rate: RATE,
-                };
-                let mut stream = Stream::new(&mut context, "Strobe capture", &spec, None)
-                    .ok_or_else(|| error("could not create monitor stream"))?;
-                if let Some(app) = target.app {
-                    stream.set_monitor_stream(app).map_err(error)?;
-                }
-                let buffer = pulse::def::BufferAttr {
-                    maxlength: u32::MAX,
-                    tlength: u32::MAX,
-                    prebuf: u32::MAX,
-                    minreq: u32::MAX,
-                    fragsize: RATE * u32::from(CHANNELS) * 4 / 50,
-                };
-                stream
-                    .connect_record(
-                        Some(&target.source),
-                        Some(&buffer),
-                        StreamFlags::ADJUST_LATENCY,
-                    )
-                    .map_err(error)?;
-                let deadline = Instant::now() + TIMEOUT;
-                loop {
-                    mainloop.iterate(false);
-                    match stream.get_state() {
-                        StreamState::Ready => break,
-                        StreamState::Failed | StreamState::Terminated => {
-                            return Err(error("monitor stream could not start"));
-                        }
-                        StreamState::Unconnected | StreamState::Creating
-                            if Instant::now() >= deadline =>
-                        {
-                            return Err(error("monitor stream timed out"));
-                        }
-                        StreamState::Unconnected | StreamState::Creating => {
-                            thread::sleep(Duration::from_millis(2))
-                        }
-                    }
-                }
-                if tx.send(Ok(())).is_err() {
-                    return Ok(());
-                }
-                while !worker_stop.load(Ordering::Acquire) {
-                    mainloop.iterate(false);
-                    if stream.get_state() != StreamState::Ready
-                        || context.get_state() != ContextState::Ready
+        .spawn({
+            let (choice, stop, failed) = (choice.clone(), Arc::clone(&stop), Arc::clone(&failed));
+            move || {
+                if let Err(reason) = capture(&choice, &mut feed, &stop, &opened) {
+                    // Once open, nobody waits for an answer: `failed` is what
+                    // the worker looks at, and the log says why.
+                    if let Err(unsent) = opened.send(Err(reason))
+                        && let Err(reason) = unsent.0
                     {
-                        return Err(error("sound server stream stopped"));
+                        log::info!("sound server capture ended: {reason}");
                     }
-                    loop {
-                        match stream.peek().map_err(error)? {
-                            PeekResult::Empty => break,
-                            PeekResult::Hole(_) => {}
-                            PeekResult::Data(bytes) => {
-                                // Convert a single bounded chunk at a time, preserving channel frames.
-                                for chunk in bytes.chunks(4096) {
-                                    let mut buffer = [0.0_f32; 1024];
-                                    let count = chunk.len() / 4;
-                                    for (dst, b) in
-                                        buffer.iter_mut().zip(chunk.as_chunks::<4>().0.iter())
-                                    {
-                                        *dst = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                                    }
-                                    let samples = &buffer[..count];
-                                    tap.push(samples, |s| s);
-                                    let choice =
-                                        ChannelPick::from_bits(worker_pick.load(Ordering::Relaxed));
-                                    for frame in samples.as_chunks::<2>().0.iter() {
-                                        // A full ring drops samples rather than blocking capture.
-                                        let _ = producer.push(mix_frame(frame, choice, |s| s));
-                                    }
-                                }
-                            }
-                        }
-                        stream.discard().map_err(error)?;
-                    }
-                    thread::sleep(Duration::from_millis(5));
+                    failed.store(true, Ordering::Release);
                 }
-                Ok(())
-            };
-            if let Err(e) = run() {
-                // After opening, the receiver is gone; the worker sees `failed`.
-                let _ = tx.send(Err(e));
-                worker_failed.store(true, Ordering::Release);
             }
         })
         .map_err(|e| CaptureError::Thread(e.to_string()))?;
@@ -367,10 +521,10 @@ pub(super) fn open(
         stop,
         thread: Some(thread),
     };
-    match rx.recv_timeout(TIMEOUT * 2 + Duration::from_secs(1)) {
-        Ok(result) => result?,
-        Err(_) => return Err(error("sound server open timed out")),
-    }
+    // Every step of the thread up to its answer has a time limit.
+    let name = answer
+        .recv()
+        .map_err(|_| error("the sound server capture thread stopped"))??;
     Ok(Opened {
         _stream: None,
         _pulse: Some(guard),
@@ -387,66 +541,139 @@ pub(super) fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::{Context as _, Result};
+
+    fn sink(index: u32, name: &str) -> Sink {
+        Sink {
+            index,
+            name: name.to_owned(),
+            monitor: format!("{name}.monitor"),
+            description: name.to_uppercase(),
+        }
+    }
+
+    fn playback(index: u32, sink: u32, app: &str, playing: bool) -> Playback {
+        Playback {
+            index,
+            sink,
+            app: app.to_owned(),
+            playing,
+        }
+    }
+
+    fn by_id(id: &str) -> DeviceChoice {
+        DeviceChoice::ById(id.to_owned())
+    }
+
+    /// The stream and source `application:Player` means in `catalog`.
+    fn player(catalog: &Catalog, current: Option<u32>) -> Result<(Option<u32>, String)> {
+        let target = catalog.target(&by_id("application:Player"), current)?;
+        Ok((target.playback, target.source))
+    }
 
     #[test]
-    fn monitor_and_app_choices_follow_their_sinks_and_do_not_reuse_other_app_ids() {
+    fn an_application_is_listed_once_and_found_again_after_it_restarts() -> Result<()> {
         let mut catalog = Catalog {
-            sinks: vec![Sink {
-                index: 7,
-                name: "speakers".into(),
-                monitor: "speakers.monitor".into(),
-                description: "Speakers".into(),
-            }],
-            apps: vec![App {
-                index: 42,
-                sink: 7,
-                name: "Player A".into(),
-            }],
-            default: Some("missing".into()),
+            sinks: vec![sink(7, "speakers")],
+            playbacks: vec![
+                playback(42, 7, "Player", true),
+                playback(43, 7, "Player", true),
+                playback(44, 9, "Nowhere", true),
+            ],
+            default: Some("speakers".to_owned()),
         };
-        let devices = list_from_catalog(&catalog);
+        let ids: Vec<String> = catalog.devices().into_iter().map(|d| d.id).collect();
         assert_eq!(
-            devices.len(),
-            2,
-            "the output and its application are selectable"
+            ids,
+            ["pulse-monitor:speakers.monitor", "application:Player"],
+            "the output, and the application once; not one on an unknown output"
         );
         assert!(
-            devices[0].is_default,
-            "an unavailable default falls back to an available output"
+            ids.iter().all(|id| handles(&by_id(id))),
+            "everything listed is opened here"
         );
-        assert!(
-            !devices[1].is_default,
-            "application streams are not default outputs"
-        );
-        assert!(
-            handles(&DeviceChoice::ById(devices[1].id.clone())),
-            "the application goes to the sound server"
-        );
-        let before = devices[1].id.clone();
-        catalog.apps[0].name = "Player B".into();
-        assert_ne!(
-            list_from_catalog(&catalog)[1].id,
-            before,
-            "an index reused by another application must not select it"
-        );
-        catalog.sinks.push(Sink {
-            index: 8,
-            name: "headphones".into(),
-            monitor: "headphones.monitor".into(),
-            description: "Headphones".into(),
-        });
-        assert!(
-            list_from_catalog(&catalog)
-                .iter()
-                .all(|device| !device.is_default),
-            "an unknown default must not choose an arbitrary output"
-        );
-        let _ = catalog.sinks.pop();
-        catalog.apps[0].sink = 8;
+        catalog.playbacks = vec![playback(99, 7, "Player", true)];
         assert_eq!(
-            list_from_catalog(&catalog).len(),
-            1,
-            "a stream without a known monitor is not offered"
+            player(&catalog, None)?.0,
+            Some(99),
+            "the same choice finds the stream it plays after a restart"
         );
+        catalog.playbacks = vec![playback(99, 7, "Other", true)];
+        assert!(
+            matches!(
+                catalog.target(&by_id("application:Player"), Some(99)),
+                Err(CaptureError::DeviceNotFound(_))
+            ),
+            "another application is never taken for it"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_applications_playing_stream_is_followed() -> Result<()> {
+        let mut catalog = Catalog {
+            sinks: vec![sink(7, "speakers"), sink(8, "hdmi")],
+            playbacks: vec![
+                playback(1, 7, "Player", true),
+                playback(2, 8, "Player", true),
+            ],
+            default: None,
+        };
+        assert_eq!(player(&catalog, None)?.0, Some(2), "the newest at first");
+        assert_eq!(
+            player(&catalog, Some(1))?.0,
+            Some(1),
+            "a second stream does not take over from one that is playing"
+        );
+        for stream in catalog.playbacks.iter_mut().filter(|p| p.index == 1) {
+            stream.playing = false;
+        }
+        assert_eq!(
+            player(&catalog, Some(1))?,
+            (Some(2), "hdmi.monitor".to_owned()),
+            "paused, it gives way to the one that plays, on its own output"
+        );
+        catalog.playbacks.retain(|p| p.index == 1);
+        assert_eq!(
+            player(&catalog, Some(1))?.0,
+            Some(1),
+            "paused with nothing else playing, it is kept"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_default_output_is_the_servers_or_the_only_one() -> Result<()> {
+        let source = |catalog: &Catalog| {
+            catalog
+                .target(&DeviceChoice::DefaultLoopback, None)
+                .map(|target| target.source)
+        };
+        let mut catalog = Catalog {
+            sinks: vec![sink(7, "speakers")],
+            playbacks: Vec::new(),
+            default: Some("gone".to_owned()),
+        };
+        assert_eq!(source(&catalog)?, "speakers.monitor", "the only one");
+        catalog.sinks.push(sink(8, "hdmi"));
+        let refusal = source(&catalog)
+            .err()
+            .context("two outputs and no default")?;
+        assert!(
+            refusal.to_string().contains("choose an output"),
+            "none is picked at random, and the message says what to do: {refusal}"
+        );
+        assert!(
+            catalog.devices().iter().all(|device| !device.is_default),
+            "and none is marked as the default"
+        );
+        catalog.default = Some("hdmi".to_owned());
+        assert_eq!(source(&catalog)?, "hdmi.monitor", "the one it names");
+        catalog.sinks.clear();
+        assert!(
+            matches!(source(&catalog), Err(CaptureError::NoDevice)),
+            "no output, no device"
+        );
+        Ok(())
     }
 }

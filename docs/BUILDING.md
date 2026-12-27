@@ -165,23 +165,25 @@ got.
 
 Capture uses ALSA through cpal for inputs, from the default input unless
 Settings picks another, and falls back to synthetic audio when none opens.
-With PulseAudio or PipeWire's PulseAudio server, the input picker also lists
-output monitors and active application playback streams. Choose **What this
-computer plays** for the default output, an output monitor for one device,
-or an application entry to hear just that stream. If the default output changes,
-choose a different input and then **What this computer plays** to follow it. Start playback and
-refresh the list if an application is missing. Application entries represent current
-streams and may need to be selected again after the app restarts or moves to
-another output. The Linux build links libpulse; install the PulseAudio client
-runtime library as well as ALSA. Input through the ALSA sound-server bridge
+With PulseAudio, or PipeWire with `pipewire-pulse`, the input picker also
+lists outputs and the applications that are playing. Choose **What this
+computer plays** for the default output, which is followed when it changes, an
+output by name to stay with that one, or an application to hear nothing else.
+Start its music and refresh the list if an application is missing. A chosen
+application or output that goes away is waited for in silence: Strobe finds it
+again when it plays, on any output, and never turns to a microphone instead. An
+application that plays several streams at once is heard through one of them.
+The build links libpulse, so the PulseAudio client library must be installed
+where Strobe runs. Input through the ALSA sound-server bridge
 still needs `pipewire-alsa` or `libasound2-plugins`. If the default input
 will not open, Strobe tries an input named `pulse`, then `pipewire`, before
 falling back to synthetic audio. MIDI input uses ALSA's sequencer and needs
 `/dev/snd/seq`; with none, Strobe says MIDI is unavailable and carries on
 ([`DEBUGGING.md`](DEBUGGING.md)). Game controllers are not read on Linux yet (D1320).
-No MIDI hardware has been tried on Linux yet. Output and per-application
-capture have been exercised on a virtual PipeWire-Pulse server; real Linux
-hardware and a standalone PulseAudio server still need testing.
+No MIDI hardware has been tried on Linux yet. Output and application capture
+are tested against PipeWire 1.4.2 and PulseAudio 17.0 with pretend outputs
+(`crates/strobe-audio/tests/pulse_routing.rs`), not yet with real sound
+hardware.
 
 ### WSL2
 

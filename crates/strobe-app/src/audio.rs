@@ -143,8 +143,10 @@ pub fn choice_key(choice: &DeviceChoice) -> String {
     }
 }
 
-/// What a start opens when nothing was chosen (D1340): what the computer
-/// plays, where it can be captured, and otherwise the default input.
+/// What a start opens when nothing was chosen (D1340): on Windows what the
+/// computer plays, and otherwise the default input. Linux can capture what it
+/// plays too, but not every sound server does it and no real machine has been
+/// seen to yet (D1363, backlog R-08).
 pub const FIRST_CHOICE: DeviceChoice = if cfg!(windows) {
     DeviceChoice::DefaultLoopback
 } else {

@@ -80,6 +80,9 @@ keyring-core = "1"
 # audio callback to the analysis thread, arc-swap publishes the result to
 # the render thread, hound reads WAVs for the offline tuning harness.
 cpal = "0.18"
+# On Linux only, where cpal sees ALSA alone: what the computer plays, from
+# PulseAudio or PipeWire (D1363). Links libpulse.
+libpulse-binding = "2.30"
 realfft = "3.5"
 rtrb = "0.4"
 arc-swap = "1.9"
