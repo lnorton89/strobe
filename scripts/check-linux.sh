@@ -64,7 +64,7 @@ else
   # pulseaudio-utils for the audio listing, libasound2-plugins so ALSA's
   # "default" device can reach PulseAudio (what WSLg provides).
   if $sudo apt-get update && $sudo apt-get install -y \
-    build-essential pkg-config libasound2-dev git curl ca-certificates \
+    build-essential pkg-config libasound2-dev libpulse-dev git curl ca-certificates \
     libegl1 libgl1 libegl-mesa0 libgl1-mesa-dri mesa-utils \
     libx11-6 libxcursor1 libxi6 libxrandr2 libxkbcommon0 libxkbcommon-x11-0 \
     libwayland-client0 libwayland-cursor0 libwayland-egl1 \

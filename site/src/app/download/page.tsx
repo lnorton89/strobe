@@ -111,7 +111,7 @@ export default async function DownloadPage() {
             <ShellBlock
               title="Debian and Ubuntu"
               lines={[
-                "sudo apt-get install -y build-essential pkg-config libasound2-dev",
+                "sudo apt-get install -y build-essential pkg-config libasound2-dev libpulse-dev",
                 "cargo build --release -p strobe-app  # about 10 minutes on 4 cores",
                 "target/release/strobe --diagnose     # GPU, driver and audio",
               ]}
