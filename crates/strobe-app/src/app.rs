@@ -3940,6 +3940,8 @@ impl Running {
             return now;
         }
         self.control_drive.pass();
+        let windowed = self.output_windowed();
+        self.control_drive.set_in_view(windowed);
         self.output_drive.pass();
         if let Some(shot) = self.screenshot.as_mut()
             && shot.give_up_control(now)
@@ -4233,8 +4235,20 @@ impl Running {
     /// Whether nobody can see the control window: the fullscreen output
     /// covers it, or Windows has stopped painting it (D290). Either way it
     /// redraws at [`COVERED_PERIOD`] (or the desktop stream's rate).
+    ///
+    /// A windowed output above it takes its paints too, but leaves it in
+    /// view: the loop then runs its frames at the ordinary rate (D1357).
     fn control_unseen(&self) -> bool {
-        self.control_covered || self.control_drive.driving()
+        control_unseen(
+            self.control_covered,
+            self.control_drive.driving(),
+            self.output_windowed(),
+        )
+    }
+
+    /// Whether the output is shown as an ordinary window.
+    fn output_windowed(&self) -> bool {
+        self.output_shown() && self.stack.output.window().fullscreen().is_none()
     }
 
     /// Decides whether the output covers the control window: it is shown,
@@ -4618,7 +4632,15 @@ impl Running {
                     // Back from the unseen rate without waiting it out.
                     self.next_control = self.next_control.min(Instant::now() + CONTROL_PERIOD);
                 }
-                self.redraw_control(false);
+                // The loop is drawing a starved window that is in view: a
+                // stray paint before its next frame is due needs no frame of
+                // its own, least of all while the pacer slows them (D221).
+                let drawn = self.control_drive.driving()
+                    && self.output_windowed()
+                    && Instant::now() < self.next_control;
+                if !drawn {
+                    self.redraw_control(false);
+                }
             }
         } else if is_output && let WindowEvent::CursorMoved { position, .. } = &event {
             self.mouse.moved([position.x as f32, position.y as f32]);
@@ -12690,11 +12712,18 @@ fn is_input(event: &WindowEvent) -> bool {
     )
 }
 
+/// Whether nobody can see the control window. `covered`: the fullscreen
+/// output is over it. `starved`: Windows withholds its paints (D290), which
+/// says only that the output is above it. `windowed`: the output is shown as
+/// a window, so the controls beside it are in use (D1357).
+fn control_unseen(covered: bool, starved: bool, windowed: bool) -> bool {
+    covered || (starved && !windowed)
+}
+
 /// What decides how often the control window redraws.
 #[derive(Debug, Clone, Copy)]
 struct ControlFacts {
-    /// Nobody can see it: the fullscreen output covers it, or Windows has
-    /// stopped painting it (D290).
+    /// Nobody can see it ([`control_unseen`]).
     unseen: bool,
     /// A desktop remote holds the lease on this window (D275).
     streaming: bool,
@@ -14732,6 +14761,17 @@ mod tests {
         assert_eq!(hidden_period(2.0), OUTPUT_PERIOD, "a 500 Hz monitor");
         assert_eq!(hidden_period(0.0), OUTPUT_PERIOD, "zero budget");
         assert_eq!(hidden_period(f32::NAN), OUTPUT_PERIOD, "nan budget");
+    }
+
+    #[test]
+    fn controls_beside_a_windowed_output_above_them_are_in_view() {
+        // An output kept on top starved the controls of paints, and they
+        // redrew at 2 Hz under the operator's hand (D1357).
+        assert!(!control_unseen(false, true, true), "windowed and above");
+        assert!(control_unseen(false, true, false), "fullscreen: D290");
+        assert!(control_unseen(true, false, false), "covered: D206");
+        assert!(control_unseen(true, true, false), "covered and starved");
+        assert!(!control_unseen(false, false, false), "painted");
     }
 
     #[test]

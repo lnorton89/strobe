@@ -566,7 +566,17 @@ pub struct ControlDrive {
     driving: bool,
     /// How many times the event loop has taken over, for the log.
     takeovers: u32,
+    /// The window is in use though starved ([`ControlDrive::set_in_view`]).
+    in_view: bool,
+    /// Requests in a row answered by a paint while driving in view.
+    answered: u32,
 }
+
+/// How many requests in a row a paint must answer before the event loop hands
+/// back a window that is in view (D1357): a quarter of a second at 30 Hz. A
+/// starved window gets a stray paint now and then, and handing back to each
+/// one froze the controls for [`PAINT_PATIENCE`] every time.
+const PAINTS_AGAIN: u32 = 8;
 
 /// How long a requested control redraw may go unanswered before the event
 /// loop runs the control frame itself. A painted window is answered within
@@ -617,7 +627,16 @@ impl ControlDrive {
             passes: 0,
             driving: false,
             takeovers: 0,
+            in_view: false,
+            answered: 0,
         }
+    }
+
+    /// Says whether the window is in use whatever Windows paints: a windowed
+    /// output is above it (D1357). While the loop drives such a window, every
+    /// due frame runs, and only [`PAINTS_AGAIN`] hands it back.
+    pub fn set_in_view(&mut self, in_view: bool) {
+        self.in_view = in_view;
     }
 
     /// Counts one pass of the event loop (`about_to_wait`).
@@ -629,6 +648,12 @@ impl ControlDrive {
     /// runs its frame or a paint is waited for. The caller requests a
     /// redraw either way, so a paint that does come is never lost.
     pub fn due(&mut self, now: Instant) -> ControlStep {
+        if self.driving && self.in_view {
+            if self.asked.replace(now).is_some() {
+                self.answered = 0;
+            }
+            return ControlStep::RunHere;
+        }
         let Some(asked) = self.asked else {
             self.asked = Some(now);
             self.passes = 0;
@@ -642,6 +667,7 @@ impl ControlDrive {
             return ControlStep::RunHere;
         }
         self.driving = true;
+        self.answered = 0;
         self.takeovers = self.takeovers.saturating_add(1);
         ControlStep::TakeOver {
             waited,
@@ -656,6 +682,13 @@ impl ControlDrive {
     /// let through) leaves the event loop in charge, so the two do not take
     /// turns.
     pub fn painted(&mut self, now: Instant) -> bool {
+        if self.driving && self.in_view {
+            if self.asked.take().is_some() {
+                self.answered += 1;
+            }
+            self.driving = self.answered < PAINTS_AGAIN;
+            return !self.driving;
+        }
         let prompt = self
             .asked
             .take()
@@ -889,6 +922,36 @@ mod tests {
                 "every due frame runs from the loop ({frame})"
             );
         }
+    }
+
+    #[test]
+    fn a_starved_window_in_view_keeps_its_frames_through_a_stray_paint() {
+        let mut drive = ControlDrive::default();
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        drive.set_in_view(true);
+        drive.due(at(0));
+        passes(&mut drive, 30);
+        assert!(
+            matches!(drive.due(at(300)), ControlStep::TakeOver { .. }),
+            "starved: the loop takes over"
+        );
+        for frame in 0..100_u64 {
+            let now = 333 + 33 * frame;
+            assert_eq!(
+                drive.due(at(now)),
+                ControlStep::RunHere,
+                "frame {frame} runs, stray paint before it or not"
+            );
+            if frame % 3 != 0 {
+                assert!(!drive.painted(at(now + 5)), "a stray paint changes nothing");
+            }
+        }
+        for frame in 0..u64::from(PAINTS_AGAIN) {
+            drive.due(at(4000 + 33 * frame));
+            drive.painted(at(4005 + 33 * frame));
+        }
+        assert!(!drive.driving(), "painted every time: handed back");
     }
 
     #[test]
