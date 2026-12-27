@@ -45,7 +45,8 @@
 //!   [`settings`] (with [`audio`], and [`credits`] on its About page).
 //! - The side panel's tabs: [`inspector`] (Controls and Edit, with
 //!   [`controls`]; [`tags`] is the tag row it shares with the browser and
-//!   import), [`presets`] and the playlist's [`playlist`] timeline.
+//!   import), [`presets`], the playlist's [`playlist`] timeline and, while
+//!   the Editor is shown, [`assistant`].
 //! - [`keys`] turns key events into commands under the focus rule.
 //! - [`host`] runs egui on the control window.
 //! - [`cache`] keeps what the panes derive from data that rarely changes
@@ -60,6 +61,7 @@
 //! resize handle that does nothing.
 
 pub mod ai;
+pub mod assistant;
 pub mod audio;
 pub mod band_window;
 pub mod browser;

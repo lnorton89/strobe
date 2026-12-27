@@ -16,6 +16,7 @@
 //! Editor's tabs only when accepted and never writes a file.
 
 pub mod conversation;
+pub mod diff;
 pub mod prompt;
 pub mod proposal;
 pub mod reply;

@@ -47,6 +47,8 @@ use strobe_audio::capture::DeviceChoice;
 use strobe_scene::control::ControlBank;
 use strobe_scene::scene::SceneDef;
 
+mod assistant;
+
 /// The sizes UI_DESIGN section 22 and the plan name, plus two small ones.
 const SIZES: [(f32, f32); 6] = [
     (1920.0, 1080.0),
@@ -600,6 +602,21 @@ fn scenarios() -> Vec<Scenario> {
             name: "editor alone, code pinned",
             pinned: true,
             panes: &[Pane::Editor],
+            ..BASE
+        },
+        Scenario {
+            name: "editor with the assistant, code pinned",
+            pinned: true,
+            failed: true,
+            panes: &[Pane::Editor, Pane::Inspector],
+            side_tab: crate::ui::side::SideTab::Assistant,
+            ..BASE
+        },
+        Scenario {
+            name: "editor with the assistant, nothing open",
+            editor_empty: true,
+            panes: &[Pane::Editor, Pane::Inspector],
+            side_tab: crate::ui::side::SideTab::Assistant,
             ..BASE
         },
         Scenario {
@@ -1521,6 +1538,22 @@ fn draw_events(
     draw_events_with(scenario, size, frames, false)
 }
 
+/// What a [`Script`] sees of the pass before the one it is asked for.
+struct Seen<'a> {
+    shapes: &'a [egui::epaint::ClippedShape],
+    tree: Option<&'a egui::accesskit::TreeUpdate>,
+    actions: &'a [Action],
+}
+
+/// A test that drives the frames itself, seeing the app's state: it gives the
+/// next frame's events, or ends the run.
+type Script<'a> = dyn FnMut(
+        &mut UiState,
+        Option<&mut crate::editor::Doc>,
+        &Seen<'_>,
+    ) -> Result<Option<Vec<egui::Event>>>
+    + 'a;
+
 /// [`draw_events`], with egui's AccessKit tree built when `accesskit` is
 /// set, so [`Drawn::stops`] can say what each focused widget is called.
 fn draw_events_with(
@@ -1529,7 +1562,7 @@ fn draw_events_with(
     frames: Vec<Vec<egui::Event>>,
     accesskit: bool,
 ) -> Result<Drawn> {
-    draw_core(scenario, size, frames, accesskit, None)
+    draw_core(scenario, size, frames, accesskit, None, None)
 }
 
 /// [`draw`] for `frames` passes that also keeps what pass number `early`
@@ -1543,7 +1576,14 @@ fn draw_sharing(
     frames: usize,
     early: usize,
 ) -> Result<Drawn> {
-    draw_core(scenario, size, vec![Vec::new(); frames], false, Some(early))
+    draw_core(
+        scenario,
+        size,
+        vec![Vec::new(); frames],
+        false,
+        Some(early),
+        None,
+    )
 }
 
 fn draw_core(
@@ -1552,6 +1592,7 @@ fn draw_core(
     frames: Vec<Vec<egui::Event>>,
     accesskit: bool,
     early_at: Option<usize>,
+    mut driver: Option<&mut Script<'_>>,
 ) -> Result<Drawn> {
     let ctx = egui::Context::default();
     shot_fonts(&ctx);
@@ -1941,7 +1982,26 @@ fn draw_core(
     let mut allocations = Vec::with_capacity(frames.len());
     let mut set_sent = false;
     let mut early = None;
-    for (pass_number, mut events) in frames.into_iter().enumerate() {
+    let mut queued = frames.into_iter();
+    let mut pass_number = 0;
+    loop {
+        let next = match driver.as_mut() {
+            Some(driver) => driver(
+                &mut ui_state,
+                editor_doc.as_mut(),
+                &Seen {
+                    shapes: &shapes,
+                    tree: tree.as_ref(),
+                    actions: &actions,
+                },
+            ),
+            None => Ok(queued.next()),
+        };
+        // A texture delta dropped on the way out panics over the failure.
+        let next = next.inspect_err(|_| textures.clear())?;
+        let Some(mut events) = next else {
+            break;
+        };
         actions.clear();
         if scenario.accept_at == Some(pass_number)
             && let Some(doc) = editor_doc.as_mut()
@@ -2069,6 +2129,7 @@ fn draw_core(
             },
             transport: TransportPanel {
                 paused: scenario.paused,
+                can_pause: scenario.playing && !scenario.playlist,
                 now: scenario.playing.then_some("01-scene-0"),
                 next: (scenario.scenes > 1).then_some("02-scene-1"),
                 next_note: (scenario.scenes > 1 && scenario.playlist).then_some("Dim the house"),
@@ -2238,6 +2299,7 @@ fn draw_core(
         tree = pass.accesskit.or(tree);
         shapes = pass.shapes;
         all_actions.extend(actions.iter().cloned());
+        pass_number += 1;
     }
     let open_panes = Pane::ALL
         .into_iter()
@@ -2334,7 +2396,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 5] = [
             mapped: true,
             ..BASE
         },
-        1190,
+        1206,
     ),
 ];
 

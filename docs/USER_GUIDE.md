@@ -257,7 +257,31 @@ until you change it, it follows Windows' *Show animations in Windows*.
   some code and press *Pin selection* (Ctrl+Shift+P) to keep it marked: pin as
   many parts as you like, click a pin's chip to go to it, and its cross to
   remove it. Pins follow their code as you edit, and last while the scene is
-  open.
+  open. *Ask about the code*, below, sends them to a model.
+
+### Ask about the code
+
+While the Editor is open, the side panel has an **Assistant** tab, which asks
+the model set up in [*Settings > AI*](#your-own-ai-model) about the scene.
+
+1. **Pause**, if it helps to look at one frame: the button at the head of the
+   tab, or Ctrl+Shift+Space while typing. *Resume* lets it run again. The model
+   is not sent the picture.
+2. **Pin** the code you mean: select it and press Ctrl+Shift+P. Each pin shows
+   as a chip over the message box, naming its file and lines. Press a chip to
+   leave that pin out of one message.
+3. **Ask**, or ask for a change, and press Enter (Shift+Enter makes a new
+   line). The pins, the open file and any compile error on screen go with it.
+   The answer arrives as it is written; **Stop** ends it.
+4. **Accept or discard.** A change is shown as a diff: `+` lines are added, `-`
+   lines removed. **Accept changes** puts them in the tabs as unsaved edits, so
+   *Save and reload* applies them and Ctrl+Z takes them back. Parts that could
+   not be placed are listed with the reason.
+
+**New conversation** forgets what was said. Changing the provider or model
+starts a new one too, and nothing is kept after closing Strobe.
+
+![The assistant tab with a proposed change](images/d1360-assistant-proposal.png)
 
 ### Making a control react
 
@@ -1147,8 +1171,8 @@ photosensitive epilepsy.
 ## Your own AI model
 
 *Settings > AI* connects Strobe to a model on your own account, for the scene
-editor's assistant, which is still being built. Nothing is sent until you press
-one of the page's buttons.
+editor's assistant ([*Ask about the code*](#ask-about-the-code)). Nothing is sent
+until you press one of the page's buttons or send a message there.
 
 1. Pick the **AI provider**: Anthropic, OpenAI, Google, OpenRouter, Ollama on
    your computer, or a custom server that speaks OpenAI's Chat Completions.

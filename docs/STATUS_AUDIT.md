@@ -449,6 +449,12 @@ driver, AMD.md Task A14, below).
 
 ## P1: performer-facing UI
 
+- [ ] The Editor assistant's chat panel (D1360) with real models in the real
+  window (U-40). Built and tested by shell tests that drive the drawn panel
+  with a scripted model, and by pictures from headless Mesa renders. No Windows
+  window run and no real model: no cloud provider, no local one. Acceptance: a
+  request about a pinned range is accepted, seen after Save and reload, and
+  undone, with each kind.
 - [ ] Pause, step and the paused reload (D1342, D1343) on real hardware
   (U-38). Built and tested on headless Mesa only: session tests (TIME,
   FRAMECOUNT and the feedback buffer stand, one step is one frame, a paused

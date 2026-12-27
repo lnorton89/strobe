@@ -25,6 +25,10 @@
 //! +--------------------------------+
 //! ```
 //!
+//! While the Editor is the main view there is a fifth tab, *Assistant*, the
+//! chat about the open scene's code (D1360). Elsewhere it is not drawn, so
+//! performing keeps the four; a saved choice of it shows Controls there.
+//!
 //! - The **preview** is the scene's own output texture, fitted to the
 //!   panel's width ([`super::perform::preview_in`]), with the LIVE,
 //!   BLACKOUT and output-hidden badges the large preview has. A panel too
@@ -61,7 +65,7 @@ use super::icon as icons;
 use super::model::{Action, Model};
 use super::theme::{self, SPACE_SM, SPACE_XS};
 use super::widgets;
-use super::{inspector, perform, playlist, presets};
+use super::{assistant, inspector, perform, playlist, presets};
 use crate::icon::Icon;
 use crate::palette::Palette;
 use crate::workspace::{Dock, Pane};
@@ -80,11 +84,22 @@ pub enum SideTab {
     /// The scene's tags, picture, media, Generate and the Editor. Shown as
     /// SCENE: the rail's EDIT is the code editor itself.
     Edit,
+    /// The Editor assistant's chat, offered while the Editor is shown.
+    Assistant,
 }
 
 impl SideTab {
     /// Every tab, in the order the bar shows them.
-    pub const ALL: [Self; 4] = [Self::Playlist, Self::Controls, Self::Presets, Self::Edit];
+    pub const ALL: [Self; 5] = [
+        Self::Playlist,
+        Self::Controls,
+        Self::Presets,
+        Self::Edit,
+        Self::Assistant,
+    ];
+
+    /// The tabs offered away from the Editor.
+    pub const PERFORM: [Self; 4] = [Self::Playlist, Self::Controls, Self::Presets, Self::Edit];
 
     /// The name saved in the preferences file.
     pub const fn key(self) -> &'static str {
@@ -93,6 +108,7 @@ impl SideTab {
             Self::Controls => "controls",
             Self::Presets => "presets",
             Self::Edit => "edit",
+            Self::Assistant => "assistant",
         }
     }
 
@@ -108,6 +124,7 @@ impl SideTab {
             Self::Controls => "CONTROLS",
             Self::Presets => "PRESETS",
             Self::Edit => "SCENE",
+            Self::Assistant => "ASSISTANT",
         }
     }
 
@@ -118,6 +135,7 @@ impl SideTab {
             Self::Controls => "Controls: the playing scene's controls",
             Self::Presets => "Presets: fav slots and the scene's saved looks",
             Self::Edit => "Scene: its tags, picture and media, Generate controls, and the Editor",
+            Self::Assistant => "Assistant: ask a model about the code in the Editor",
         }
     }
 
@@ -128,6 +146,7 @@ impl SideTab {
             Self::Controls => Icon::Controls,
             Self::Presets => Icon::Star,
             Self::Edit => Icon::Info,
+            Self::Assistant => Icon::Chat,
         }
     }
 }
@@ -187,7 +206,13 @@ pub fn show(
     let favs_above = ui.available_height() >= FAVS_ABOVE;
     // A drawer in a short window has no room for both the picture and the
     // tab's body: the controls win, and PLAY still has the picture.
-    let height = preview_cap(ui.available_height());
+    // The chat needs the height: it takes the smaller picture at any size.
+    let editing = model.ui.panes.shown_in(Dock::Main) == Some(Pane::Editor);
+    let height = if editing && model.ui.side_tab == SideTab::Assistant {
+        ui.available_height() * PREVIEW_SHARE_SHORT
+    } else {
+        preview_cap(ui.available_height())
+    };
     if height >= PREVIEW_MIN {
         preview(ui, model, theme, actions, height);
         ui.add_space(SPACE_XS);
@@ -202,18 +227,29 @@ pub fn show(
     // presets rather than the same controls again (D291). A drawer covers
     // the main view, so it keeps its own Controls tab.
     let controls_in_main = docked && model.ui.controls_in_main();
-    let shown = if controls_in_main && model.ui.side_tab == SideTab::Controls {
-        SideTab::Presets
+    let chosen = if model.ui.side_tab == SideTab::Assistant && !editing {
+        SideTab::Controls
     } else {
         model.ui.side_tab
     };
-    tab_bar(ui, model, theme, shown, controls_in_main);
+    let shown = if controls_in_main && chosen == SideTab::Controls {
+        SideTab::Presets
+    } else {
+        chosen
+    };
+    let tabs: &[SideTab] = if editing {
+        &SideTab::ALL
+    } else {
+        &SideTab::PERFORM
+    };
+    tab_bar(ui, model, tabs, shown, controls_in_main);
     ui.add_space(SPACE_SM);
     match shown {
         SideTab::Playlist => playlist_tab(ui, model, theme, actions),
         SideTab::Controls => inspector::show(ui, model, theme, actions, inspector::Part::Controls),
         SideTab::Presets => presets_tab(ui, model, theme, actions, !favs_above),
         SideTab::Edit => inspector::show(ui, model, theme, actions, inspector::Part::Edit),
+        SideTab::Assistant => assistant::show(ui, model, theme, actions),
     }
 }
 
@@ -429,16 +465,14 @@ pub fn audio_level(rms: f32) -> f32 {
 fn tab_bar(
     ui: &mut Ui,
     model: &mut Model<'_>,
-    _theme: &Palette,
+    offered: &[SideTab],
     shown: SideTab,
     controls_in_main: bool,
 ) {
     let width = ui.available_width();
-    let labelled = width >= LABELLED;
-    let mut index = SideTab::ALL
-        .iter()
-        .position(|tab| *tab == shown)
-        .unwrap_or(0);
+    // Each tab needs the room one of the four had.
+    let labelled = width >= LABELLED * offered.len() as f32 / SideTab::PERFORM.len() as f32;
+    let mut index = offered.iter().position(|tab| *tab == shown).unwrap_or(0);
     let before = index;
     let mut tabs = egui_material3::MaterialTabs::secondary(&mut index).id_salt("side-tabs");
     let tooltip = |tab: SideTab| {
@@ -448,7 +482,7 @@ fn tab_bar(
             tab.tooltip()
         }
     };
-    for tab in SideTab::ALL {
+    for tab in offered.iter().copied() {
         let elsewhere = controls_in_main && tab == SideTab::Controls;
         let (name, _) = super::m3::symbol(tab.icon());
         let label = if labelled { tab.caption() } else { "" };
@@ -466,14 +500,14 @@ fn tab_bar(
     if response.hovered()
         && let Some(pos) = ui.ctx().pointer_hover_pos()
     {
-        let cell = response.rect.width() / SideTab::ALL.len() as f32;
+        let cell = response.rect.width() / offered.len() as f32;
         let hovered = ((pos.x - response.rect.left()) / cell).floor().max(0.0) as usize;
-        if let Some(tab) = SideTab::ALL.get(hovered) {
+        if let Some(tab) = offered.get(hovered) {
             super::help::say(tooltip(*tab));
         }
     }
     if index != before
-        && let Some(tab) = SideTab::ALL.get(index)
+        && let Some(tab) = offered.get(index)
     {
         model.ui.side_tab = *tab;
     }

@@ -143,7 +143,7 @@ which backend proved a claim.
   credential store, with List models and Test connection. Tested against
   loopback servers, and the Windows 10 Credential Manager round trip with a
   throwaway value; no real provider or key has been used, and the Keychain and
-  Secret Service are untried. The assistant that uses it is not built yet.
+  Secret Service are untried. The Editor assistant (below) uses it.
 - **Pinned code in the Editor (D1328, D1329, U-39).** Several parts of a
   scene's code can be pinned, by button or Ctrl+Shift+P, and the code has line
   numbers. This is what the planned assistant will refer to. Verified headless
@@ -151,7 +151,12 @@ which backend proved a claim.
 - **The Editor assistant's engine (D1355, U-40, 2026-12-26).** A conversation
   with a model on a worker thread, the prompts, a search-and-replace reply
   format, and a proposal that changes the tabs only when accepted, with undo.
-  By tests with a scripted model; no real provider yet, and no panel.
+  By tests with a scripted model; no real provider yet.
+- **The Editor assistant's chat panel (D1360, U-40, 2026-12-27).** A side tab
+  beside the code: pins go with a message, the reply streams, and its edits are
+  a diff to accept or discard, with Pause at its head. By tests with a scripted
+  model and headless pictures; not yet used in a real window or with a real
+  model.
 - **Small open items (D1179 to D1181, 2026-12-22).** An anchored show that plays
   once starts again every day (P-28); an NDI sender goes black on its next frame
   and a slow one is no longer two of its own frames late (M-13); a scene's script

@@ -122,6 +122,10 @@ fn drop_unseen_captures(model: &mut Model<'_>) {
 /// Draws the whole control window.
 pub fn show(ui: &mut Ui, shell: &mut ShellState, model: &mut Model<'_>, actions: &mut Vec<Action>) {
     let theme = theme::palette();
+    // The assistant's turn is taken in whether or not its tab is drawn
+    // (D1360).
+    let failure = model.failure.map(|f| (f.scene, f.summary));
+    model.ui.chat.tick(model.editor.doc.as_deref_mut(), failure);
     model.ui.sync_zoom(ui.ctx());
     let modal_question = import::replace_question(model);
     let ask_question = model.ui.asking.as_ref().map(|ask| ask.question.clone());

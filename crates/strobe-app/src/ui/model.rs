@@ -683,6 +683,8 @@ pub struct TransportPanel<'a> {
     pub blackout: bool,
     /// Whether the scene is paused (D1342).
     pub paused: bool,
+    /// Whether it could be paused now.
+    pub can_pause: bool,
     /// Whether there is more than one scene to step through.
     pub can_step: bool,
     /// The scene the last load by hand replaced, which Back loads again

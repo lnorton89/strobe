@@ -608,6 +608,8 @@ pub struct UiState {
     pub sharing: SharingUi,
     /// The AI provider's settings, and what is being asked of it (D1354).
     pub llm: super::ai::LlmUi,
+    /// The Editor assistant's conversation (D1360). Not saved.
+    pub chat: super::assistant::ChatUi,
     /// The VR output's choices and state (M-08).
     pub vr: crate::vr_settings::VrUi,
     /// What the "Control another Strobe" form remembers (D294). Saved.
@@ -787,6 +789,7 @@ impl UiState {
             panes: prefs.to_panes(),
             sharing: SharingUi::from_saved(prefs.sharing.clone()),
             llm: super::ai::LlmUi::new(prefs.llm.clone()),
+            chat: super::assistant::ChatUi::default(),
             vr: crate::vr_settings::VrUi::from_saved(prefs.vr.clone(), crate::vr_settings::BUILT),
             browser: BrowserState {
                 query: prefs.browser.query.clone(),

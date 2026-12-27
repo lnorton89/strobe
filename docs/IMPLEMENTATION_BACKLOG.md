@@ -500,11 +500,23 @@
 - **Dependencies:** the T480 and a second display.
 
 ### U-40 The Editor assistant's chat panel
-- **Status:** Open. The engine is built (D1355, `strobe_app::assistant`): conversation, streaming turn on a thread, cancel, prompts, edit blocks and a proposal with accept, discard and undo, tested against a scripted model. Nothing draws it or connects it, and no real model has been sent its prompts.
+- **Status:** **Built (D1360), not tried with a model or in a real window.** The side panel's Assistant tab over the engine (D1355): pins as chips, the compile error, the streamed reply, a diff with Accept and Discard and the refused blocks, Stop, New conversation and Pause. By tests that drive the drawn panel with a scripted model, and pictures of it from headless renders.
 - **Priority:** P2.
-- **Work:** the Editor's side tab: connect an `Author` from the AI settings, send what is typed with `EditorPanel::excerpts` and the compile error, show the conversation and a proposal's diff with Accept and Discard and its refused blocks, poll once a frame; try the reply format against real providers and local models, and adjust the prompts to what they return.
+- **Work:** use it in the real window on Windows; try the reply format against real providers and local models, and adjust the prompts to what they return.
 - **Acceptance:** a request about a pinned range gets a reply whose edits can be accepted, seen on the show after Save and reload, and undone, with a cloud provider and a local one.
 - **Dependencies:** the AI provider settings (D1354, built); I-17.
+
+### U-41 The assistant sees the picture
+- **Status:** Open. Only text goes to the model: the request, pins, compile error, file names and the open file (D1355).
+- **Priority:** P3.
+- **Work:** send the paused frame with a message to a model that takes pictures, off the frame path, and say in the panel that it goes.
+- **Acceptance:** a request about how the scene looks reaches the model with the frame, and a model without vision is told of in words.
+
+### U-42 The assistant keeps a conversation
+- **Status:** Open. A conversation is lost on closing the app and starts again when the provider or model changes (D1360).
+- **Priority:** P3.
+- **Work:** save conversations per scene, and hand the history to a new `Author`.
+- **Acceptance:** a scene reopened after a restart shows what was said, and the next reply takes account of it.
 
 ## Epic C — SSF, scripting and shader compatibility
 
