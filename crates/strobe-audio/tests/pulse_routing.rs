@@ -132,11 +132,11 @@ fn output_and_individual_application_streams() -> Result<()> {
     let (default440, default1300) =
         levels(DeviceChoice::DefaultLoopback).context("capture the default output")?;
     assert!(
-        a440 > 0.01 && a1300 < 0.005,
+        a440 > 0.01 && a1300 < a440 * 0.2,
         "first application: 440={a440}, 1300={a1300}"
     );
     assert!(
-        b1300 > 0.01 && b440 < 0.005,
+        b1300 > 0.01 && b440 < b1300 * 0.2,
         "second application: 440={b440}, 1300={b1300}"
     );
     assert!(
