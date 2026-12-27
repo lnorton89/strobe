@@ -19,7 +19,7 @@ float boxDist2(vec2 g, vec2 f) {
 // box is already farther than the best point so far, and the border search
 // skips a cell that cannot bring the border distance below `reach`, the
 // largest value that still changes the picture (the lead is fully open from
-// edge + 0.02 up). Border distance to a point at distance |r| from the pixel
+// edge + lead_softness up). Border distance to a point at distance |r| from the pixel
 // is at least (|r| - |mr|) / 2, with mr the nearest point.
 vec3 voronoi(vec2 x, float t, float reach) {
     vec2 n = floor(x);
@@ -58,14 +58,38 @@ vec3 voronoi(vec2 x, float t, float reach) {
 }
 
 vec4 renderMain(void) {
-    vec2 p = _uvc * density;
-    vec3 v = voronoi(p, TIME * 0.6 + syn_MidTime * 0.5, edge + 0.02);
-    float id = _hash12(v.yz + floor(syn_BeatTime));
-    vec3 glass = _hsv2rgb(vec3(id, 0.7, 0.9));
-    glass *= 0.6 + 0.6 * syn_MidLevel + 0.5 * _hash12(v.yz) * syn_MidHits;
+    // Bass gently breathes the whole window; smooth levels avoid hard kicks.
+    float bass = clamp(syn_BassLevel, 0.0, 1.0);
+    float mids = clamp(syn_MidLevel, 0.0, 1.0);
+    float highs = clamp(syn_HighLevel, 0.0, 1.0);
+    // Project the flat window as a tilted plane. The denominator stays
+    // positive throughout the control range, even outside the viewport.
+    float cs = cos(rotation);
+    float sn = sin(rotation);
+    vec2 camera = mat2(cs, -sn, sn, cs) * _uvc;
+    float perspective = 1.0 + tilt * clamp(camera.y, -1.0, 1.0) * 0.5;
+    vec2 p = (camera / (perspective * scale) + pan) * density * (1.0 + 0.06 * reactivity * bass);
+    vec3 v = voronoi(p, drift + syn_MidTime * 0.5, edge + lead_softness);
+    // A pane keeps its identity instead of every pane jumping to a new
+    // colour on each beat. The mid clock moves the palette continuously.
+    float id = _hash12(v.yz);
+    float hue = fract(id * color_range + hue_shift + syn_MidTime * 0.025);
+    vec3 glass = _hsv2rgb(vec3(hue, saturation, 0.82));
+    glass *= 0.65 + 0.25 * mids;
+    // A coloured glint inside the pane, driven by highs without adding white.
+    float rim = 1.0 - smoothstep(0.0, 0.24, v.x);
+    glass *= 1.0 + 0.18 * sheen * rim * (0.4 + 0.6 * highs);
+    // The border-distance gradient gives a bevel normal without another
+    // Voronoi search. Negative relief reverses the light for recessed panes.
+    vec2 grad = vec2(dFdx(v.x), dFdy(v.x));
+    vec2 normal = grad * inversesqrt(max(dot(grad, grad), 0.000001));
+    float bevel = 1.0 - smoothstep(edge, edge + 0.14, v.x);
+    vec2 light = vec2(cos(light_angle), sin(light_angle));
+    glass *= 1.0 + 0.32 * relief * bevel * dot(normal, light);
 
-    float lead = smoothstep(edge, edge + 0.02, v.x);
-    vec3 col = mix(lead_color, glass, lead);
-    col += (1.0 - lead) * syn_HighHits * vec3(0.8, 0.9, 1.0);
+    float lead = smoothstep(edge, edge + lead_softness, v.x);
+    // Highs gently tint the lead rather than flashing the whole border white.
+    vec3 litLead = lead_color + vec3(0.08, 0.11, 0.16) * highs * reactivity;
+    vec3 col = mix(litLead, glass, lead);
     return vec4(col, 1.0);
 }

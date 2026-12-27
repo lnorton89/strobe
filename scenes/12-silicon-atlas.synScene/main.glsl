@@ -151,7 +151,7 @@ vec4 renderMain(void) {
     float bevel = 1.0 - smoothstep(0.004, 0.014, abs(boardD));
     col = mix(col, vec3(0.009, 0.026, 0.035), board);
     col += bevel * vec3(0.035, 0.18, 0.21);
-    if (board > 0.0) { col += board * boardTrace(p); }
+    if (board > 0.0) { col += board * boardTrace(p) * signal_gain; }
 
     // Large central GPU package and die.
     col += chip(p, vec2(0.04, 0.02), vec2(0.205, 0.19), -0.035, 3.1);

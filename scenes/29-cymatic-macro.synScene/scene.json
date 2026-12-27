@@ -3,7 +3,7 @@
   "IMAGE_PATH": "thumbnail.png",
   "CREDIT": "Strobe, inspired by slow-motion macro footage of cymatic water patterns",
   "LICENSE": "MIT",
-  "DESCRIPTION": "Water in a glass tray shaken into a standing wave under split light, seen in slow-motion macro: a black glossy liquid whose ridges throw thick banded rainbows, sharp in one band and melting into spectral bokeh either side. Five looks, picked or cycled with a slow crossfade: ripples, rings, cells, flooded bands and streaks. Kicks push the wave's phase, bass raises the crests, mids turn the pattern, highs sparkle the glints, and splash raises a droplet on a stalk. Procedural, with no pictures to load.",
+  "DESCRIPTION": "Water in a glass tray shaken into a standing wave under split light, seen in slow-motion macro: a black glossy liquid whose ridges throw thick banded rainbows, sharp in one band and melting into spectral bokeh either side. Five selectable looks: ripples, rings, cells, flooded bands and streaks. Kicks push the wave's phase, bass raises the crests, mids turn the pattern, highs sparkle the glints, and splash raises a droplet on a stalk. Procedural, with no pictures to load.",
   "PASSES": [
     {
       "TARGET": "clock",
@@ -28,7 +28,6 @@
       "NAME": "look",
       "TYPE": "dropdown",
       "LABELS": [
-        "auto",
         "ripples",
         "rings",
         "cells",
@@ -36,7 +35,6 @@
         "streaks"
       ],
       "VALUES": [
-        0,
         1,
         2,
         3,
@@ -44,17 +42,7 @@
         5
       ],
       "DEFAULT": 0,
-      "DESCRIPTION": "Which of the footage's looks to show. Auto crossfades through all five every few bars: ripples (a field of ridges in one sharp band), rings (a drop seen from above), cells (a honeycomb of rainbow), bands (light flooding the frame) and streaks (tall vertical rainbow).",
-      "UI_GROUP": "look"
-    },
-    {
-      "NAME": "cycle",
-      "TYPE": "slider smooth",
-      "MIN": 2,
-      "MAX": 16,
-      "DEFAULT": 8,
-      "PARAMS": 0.03,
-      "DESCRIPTION": "In auto, how many bars each look stays before the slow crossfade to the next one (the fade takes the last quarter, at most two bars). Ignored when a look is chosen.",
+      "DESCRIPTION": "Choose a fixed view: ripples, rings, cells, flooded bands or streaks.",
       "UI_GROUP": "look"
     },
     {

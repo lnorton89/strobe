@@ -12,6 +12,11 @@ summary line: every branch edited it, so every merge conflicted there
 
 ## Now
 
+- Linux audio routing: the build guide now explains how to select an output
+  monitor through the sound server and the external routing needed for one
+  application. Next: implement sound-server monitor and application selection
+  in Strobe and verify capture on Linux; those features are not implemented yet.
+
 **Owner goal:** a working, testable, benchmarkable VJ engine, down to an
 OpenGL 3.3 floor. Prefer measured improvements and explicit acceptance tests over
 speculative tuning. "Compiled" is not "verified": say which machine and
@@ -44,6 +49,18 @@ which backend proved a claim.
 | `strobe-capture` | Webcams behind `syn_Media` (D528): Media Foundation listing and open through nokhwa (its frame leak patched, D529), a capture thread per camera with a 5 s watchdog and reconnect by name, YUY2/NV12/MJPEG to RGBA; in the app a camera is the media choice `camera:<name>` (Inspector > Media > Camera, `--media`, cues, presets), `syn_MediaType` 3, one reused texture, black and said once when it fails; `strobe --list-cameras` | A fake camera on every OS; headless GL in both dialects (`crates/strobe-gfx/tests/live.rs`); the Media Foundation listing on the AMD desktop, which has no camera. **No real camera yet** (M-04's checklist) |
 
 ### In flight
+
+- **Voronoi Glass controls and faux depth (D1353, 2026-12-27).** Pane colours
+  no longer jump each beat or flash the lead white; the owner preferred the
+  calmer first revision with live music. Scale, tilt, pan, raised/recessed shading,
+  palette, lighting and motion controls plus editable band reactions and a
+  slow beat-synced pan are built. Next:
+  the owner can try the final depth and response live.
+
+- **Library audio reactions (D1351, D1352, 2026-12-27).** All 29 bundled scenes
+  have editable startup reactions to bands, the frequency window or musical
+  events. Silicon Atlas gains a signal control; Cymatic Macro holds the view
+  chosen in its Look control. Next: tune by eye and ear with real music.
 
 - **Pause and step (D1342, D1343, 2026-12-24).** P stops a scene that runs by
   itself on its frame (time, script, audio uniforms and feedback), O draws the
