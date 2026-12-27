@@ -211,15 +211,12 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    # About 16 minutes on master with a warm cache; a cold one builds
+    # Longest on master, which adds the fat-LTO build; a cold cache builds
     # three profiles' dependencies from scratch.
     timeout-minutes: 90
-    # The platform the show runs on. A GitHub runner has no GPU and no
-    # interactive session, so the renderer tests skip themselves here (no
-    # headless GL context) and the lane's summary counts them (D249); the
-    # Linux job is where shaders are actually compiled. This job proves the
-    # Windows build, the WGL/EGL context code and the release settings
-    # compile and link.
+    # The platform the show runs on. This job proves the Windows build, the
+    # WGL/EGL context code and the release settings compile and link;
+    # `windows-test` runs the tests beside it (D1361).
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -247,12 +244,6 @@ jobs:
       # repository's 10 GB (D853). A
       # release's run (D521) skips the fat-LTO build: release.yml builds
       # exactly that, from the same commit, in its own job.
-      # The nextest pilot (D535): Windows is the longest job, and its test
-      # step the longest part of it, so this is where per-test times,
-      # timeouts and scheduling across test binaries are measured.
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
-        with:
-          tool: cargo-nextest@0.9.151
       # The `package` lane downloads the pinned ANGLE archive, built from
       # Google's source (D536, D972); it is the same bytes until the manifest changes.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -270,7 +261,7 @@ jobs:
       - name: Install PSScriptAnalyzer
         shell: powershell
         run: ./scripts/install-script-analyzer.ps1
-      - name: Lint, check, test, build and package
+      - name: Lint, check, build and package
         shell: bash
         env:
           STROBE_REQUIRE_RESOURCES: "1"
@@ -278,25 +269,76 @@ jobs:
           PACKAGE: ${{ needs.changes.outputs.package }}
         run: |
           if [ "$SHIPPING" = "true" ]; then
-            cargo --locked xtask ci --strict lint check test build package --nextest --shipping
+            cargo --locked xtask ci --strict lint check build package --shipping
           elif [ "$PACKAGE" = "true" ]; then
-            cargo --locked xtask ci --strict lint check test build package --nextest
+            cargo --locked xtask ci --strict lint check build package
           else
-            # The optimised build and the release zip are about half this
-            # job; a change none of whose files feed the package skips them
-            # (D850). Master's push still builds and checks both.
-            cargo --locked xtask ci --strict lint check test --nextest
+            # The optimised build and the release zip are most of this job; a
+            # change none of whose files feed the package skips them (D850).
+            # Master's push still builds and checks both.
+            cargo --locked xtask ci --strict lint check
           fi
-      # Where the time went: each test's duration (JUnit) and each crate's
-      # build (cargo's timings report), kept for comparing runs (D535).
-      - name: Upload test and build timings
+      # Where the time went: each crate's build (cargo's timings report),
+      # kept for comparing runs (D535). There is none without the build.
+      - name: Upload build timings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-timings
-          path: |
-            target/nextest/ci/junit.xml
-            target/cargo-timings/
+          name: windows-build-timings
+          path: target/cargo-timings/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # The tests, dealt over two runners (D1361): a run waits for its longest
+  # job, and the tests were more than half of both platforms'. Each shard
+  # builds the tests itself, since a warm build is quicker than waiting for
+  # another job's archive of them. The matrix is the only list of shards: the
+  # lane's `--shard N/OF` takes OF from its length, and refuses a part that is
+  # not there, so a shard cannot be dropped and its tests go unrun.
+  windows-test:
+    name: windows tests (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      # Every failure in one run, as nextest's own `ci` profile has it.
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    # A GitHub runner has no GPU and no interactive session, so the renderer
+    # tests skip themselves here (no headless GL context) and the lane's
+    # summary counts them (D249); `linux-test` is where shaders are actually
+    # compiled.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-08
+        with:
+          toolchain: "1.98.0"
+      # One cache for both shards, which build the same things: the first
+      # saves it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-test
+          save-if: ${{ !inputs.ref && github.ref == 'refs/heads/master' && matrix.shard == 1 }}
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-nextest@0.9.151
+      - name: Test
+        shell: bash
+        env:
+          STROBE_REQUIRE_RESOURCES: "1"
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: cargo --locked xtask ci --strict test --nextest --shard "$SHARD"
+      # Each test's duration (JUnit), kept for comparing runs (D535).
+      - name: Upload test timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-timings-${{ matrix.shard }}
+          path: target/nextest/ci/junit.xml
           if-no-files-found: warn
           retention-days: 30
 
@@ -333,7 +375,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    # About 8 minutes on master with a warm cache.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -351,41 +392,16 @@ jobs:
         with:
           key: linux-fast
           save-if: ${{ !inputs.ref && github.ref == 'refs/heads/master' }}
-      # nextest runs every test binary's tests in parallel where `cargo
-      # test` runs the binaries one after another (D850, after D535's pilot).
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
-        with:
-          tool: cargo-nextest@0.9.151
-      # Mesa's software rasteriser behind surfaceless EGL: a real GLSL
-      # compiler for both desktop GL 3.3 core (the native path) and GLES 3.0
-      # (the dialect the ANGLE path speaks), with no display and no GPU,
-      # and Xvfb for the `render` lane's window tests.
       - name: Install headless GL
-        # The runner image lists Microsoft's package server too. Nothing here comes
-        # from it, and when it answers 403 `apt-get update` fails the job.
-        run: |
-          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -delete
-          sudo apt-get update
-          sudo apt-get install -y libegl1 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libxkbcommon-dev libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxi6 libxrandr2 xvfb libasound2-dev pkg-config
+        run: scripts/install-headless-gl.sh
       # `check`: clippy, strobe-io without MIDI, the Windows cross-check.
-      # `test`: with STROBE_REQUIRE_HEADLESS_GL, so a missing driver fails.
       # `render`: the app on Xvfb (two windows, one shared context, frames
       # read back to PNGs), auto-controls on a window context (D140), and
       # the scene library in both dialects. Mesa's llvmpipe is CPU
       # rasterisation, so results.md's timings are not a GPU's, but the
       # images are a pure function of time, so a reviewer can open the
       # contact sheet from any pull request.
-      - run: cargo --locked xtask ci --strict check test render --nextest
-      # Each test's duration, as the Windows job keeps them (D1133): the
-      # headless-GL tests run only here, and their times were not recorded.
-      - name: Upload test timings
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux-timings
-          path: target/nextest/ci/junit.xml
-          if-no-files-found: warn
-          retention-days: 30
+      - run: cargo --locked xtask ci --strict check render
       # `!cancelled()` rather than the default success(): a run where one
       # scene broke is exactly the run whose other frames you want to see.
       - name: Upload frames (desktop GL)
@@ -415,6 +431,50 @@ jobs:
           path: target/corpus-gate
           if-no-files-found: warn
           retention-days: 14
+
+  # The tests over two runners, as `windows-test` has them (D1361). nextest
+  # runs every test binary's tests in parallel where `cargo test` runs the
+  # binaries one after another (D850, D1133). With STROBE_REQUIRE_HEADLESS_GL,
+  # which the lane sets here, a missing driver fails.
+  linux-test:
+    name: linux tests (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-08
+        with:
+          toolchain: "1.98.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-test
+          save-if: ${{ !inputs.ref && github.ref == 'refs/heads/master' && matrix.shard == 1 }}
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-nextest@0.9.151
+      - name: Install headless GL
+        run: scripts/install-headless-gl.sh
+      - name: Test
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: cargo --locked xtask ci --strict test --nextest --shard "$SHARD"
+      # Each test's duration (D1133): the headless-GL tests run only here.
+      - name: Upload test timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-timings-${{ matrix.shard }}
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: warn
+          retention-days: 30
 
   # The website and its browser engine (D552): `npm ci`, lint, types and
   # unit tests, the static build (which compiles strobe-web to wasm and runs
@@ -492,7 +552,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, docs, format, deny, changelog, windows, macos, linux, site]
+    needs: [changes, docs, format, deny, changelog, windows, windows-test, macos, linux, linux-test, site]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -534,7 +594,9 @@ jobs:
           expect changelog success
           expect docs "$docs"
           expect windows "$platform"
+          expect windows-test "$platform"
           expect macos "$macos"
           expect linux "$platform"
+          expect linux-test "$platform"
           expect site "$site"
           exit "$fail"

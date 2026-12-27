@@ -27,7 +27,7 @@
 //! | `fmt` | `cargo fmt --all -- --check` | `rustfmt` |
 //! | `lint` | Linux: actionlint over the workflows and shellcheck over the `.sh` scripts; Windows: PSScriptAnalyzer over the `.ps1` scripts (D541) | `rustfmt`, `windows` |
 //! | `check` | clippy `-D warnings` over the workspace; on Linux also `strobe-io`, `strobe-audio`, `strobe-shadertoy`, `strobe-llm`, `strobe-forge` and `strobe-output` each without its default feature, `strobe-web` and `strobe-gfx` for `wasm32-unknown-unknown` (D544, D552), rustdoc with `-D warnings`, and the Windows cross-check (D541); on macOS the portable crates only | each platform job |
-//! | `test` | `cargo test --workspace --all-features`; on macOS the portable crates | each platform job |
+//! | `test` | `cargo test --workspace --all-features`; on macOS the portable crates | `linux-test` and `windows-test`, each a `--shard` of it (D1361); `macos` |
 //! | `deny` | `cargo deny --locked check` | `cargo-deny` |
 //! | `generated` | the changelog, release-notes, icon and credits checks | `changelog` |
 //! | `render` | Linux: the app on Xvfb, auto-controls on a window context, the scene library in both GLSL dialects, the corpus gate (D534) | `linux` |
@@ -139,6 +139,38 @@ pub(crate) struct Args {
     /// doctests through `cargo test --doc` (D535).
     #[arg(long)]
     nextest: bool,
+    /// In the `test` lane, run one part of the tests, such as `1/2`, so CI
+    /// can spread them over that many runners. Together the parts are every
+    /// test once; the first also runs the doctests (D1361).
+    #[arg(long, value_name = "N/OF", requires = "nextest")]
+    shard: Option<Shard>,
+}
+
+/// One part of the test suite: `index` of `of`, counting from 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Shard {
+    index: u32,
+    of: u32,
+}
+
+impl std::str::FromStr for Shard {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let shard = text
+            .split_once('/')
+            .and_then(|(index, of)| {
+                Some(Self {
+                    index: index.parse().ok()?,
+                    of: of.parse().ok()?,
+                })
+            })
+            .ok_or_else(|| format!("`{text}` is not a part such as `1/2`"))?;
+        if shard.index == 0 || shard.index > shard.of {
+            return Err(format!("there is no part {} of {}", shard.index, shard.of));
+        }
+        Ok(shard)
+    }
 }
 
 /// A named group of steps, matching a CI job.
@@ -792,7 +824,8 @@ fn check_lane(steps: &mut Vec<Step>, machine: &Machine) {
 /// The test suite, with this host's exclusions and environment: one
 /// `cargo test`, or with `--nextest` the tests through cargo-nextest and
 /// the doctests (which nextest does not run) through `cargo test --doc`
-/// (D535).
+/// (D535). With `--shard` nextest runs its part of the tests and the first
+/// shard the doctests (D1361).
 fn test_steps(args: &Args, machine: &Machine) -> Vec<Step> {
     let mut env: Vec<(&'static str, String)> = Vec::new();
     if machine.host == Host::Linux && !args.allow_gl_skip && !machine.require_gl_set {
@@ -832,7 +865,14 @@ fn test_steps(args: &Args, machine: &Machine) -> Vec<Step> {
         if machine.ci {
             run.extend(["--profile", "ci"]);
         }
-        step("nextest", run)
+        let mut nextest = step("nextest", run);
+        // `slice` deals the tests of all the binaries out in turn, so the
+        // shards differ by at most one test and none is in two or in none.
+        if let (Some(shard), Action::Run { args, .. }) = (args.shard, &mut nextest.action) {
+            args.push("--partition".to_owned());
+            args.push(format!("slice:{}/{}", shard.index, shard.of));
+        }
+        nextest
     } else {
         Step::new(
             Lane::Test,
@@ -843,9 +883,19 @@ fn test_steps(args: &Args, machine: &Machine) -> Vec<Step> {
             },
         )
     };
-    let mut doc = scope(vec!["test"]);
-    doc.push("--doc");
-    vec![nextest, step("doctests", doc)]
+    let doctests = match args.shard {
+        Some(shard) if shard.index > 1 => Step::new(
+            Lane::Test,
+            "doctests",
+            Action::NotHere(format!("shard 1 of {} runs them", shard.of)),
+        ),
+        Some(_) | None => {
+            let mut doc = scope(vec!["test"]);
+            doc.push("--doc");
+            step("doctests", doc)
+        }
+    };
+    vec![nextest, doctests]
 }
 
 /// Linux's real-driver checks: the app on a virtual display, the window
@@ -1776,6 +1826,7 @@ mod tests {
             allow_gl_skip: false,
             no_deny: false,
             nextest: false,
+            shard: None,
         }
     }
 
@@ -2145,6 +2196,44 @@ mod tests {
             ),
             "asked for and absent is missing"
         );
+    }
+
+    #[test]
+    fn the_shards_are_nextest_slices_and_only_the_first_runs_the_doctests() {
+        let mut part = args(&[Lane::Test]);
+        part.nextest = true;
+        for (text, partition, doctests) in [
+            ("1/2", "--partition slice:1/2", true),
+            ("2/2", "--partition slice:2/2", false),
+        ] {
+            part.shard = text.parse().ok();
+            let steps = test_steps(&part, &machine(Host::Linux));
+            assert_eq!(
+                names(&steps),
+                vec!["test nextest", "test doctests"],
+                "{text}: the same two steps"
+            );
+            assert!(
+                steps.first().is_some_and(|s| {
+                    let command = command(s);
+                    command.contains("--workspace --all-features") && command.ends_with(partition)
+                }),
+                "{text}: every test of the workspace is dealt out: {steps:?}"
+            );
+            assert_eq!(
+                steps
+                    .get(1)
+                    .is_some_and(|s| matches!(s.action, Action::Run { .. })),
+                doctests,
+                "{text}: the doctests run once: {steps:?}"
+            );
+        }
+        for wrong in ["", "1", "0/2", "3/2", "1/0", "a/b", "1/2/3", "-1/2"] {
+            assert!(
+                wrong.parse::<Shard>().is_err(),
+                "`{wrong}` names no part, and must not run as if it did"
+            );
+        }
     }
 
     #[test]

@@ -95,9 +95,11 @@ every job that should have run passed. A warning is a build failure.
 
 ### What CI can and can't prove
 
-The Linux job compiles and renders every test shader on a real GLSL
+The Linux jobs compile and render every test shader on a real GLSL
 compiler (Mesa llvmpipe), in both the desktop GL 3.3 and GLES 3.0
-dialects. The Windows job proves the build, the context code, and the
+dialects. Linux and Windows each run the tests in two jobs beside the one
+for everything else, half of them in each (`cargo xtask ci test --nextest
+--shard 1/2`, D1361). The Windows job proves the build, the context code, and the
 optimised settings compile and link: a pull request builds
 `release-fast`, and the shipping `release` build (fat LTO, about six
 minutes on a runner) runs once the change is on master, and again for a

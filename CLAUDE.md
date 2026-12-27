@@ -66,7 +66,9 @@ binaries), `package` (Windows: the release zip, unpacked and checked,
 D537) and `site` (the website: lint, types, unit tests, the static build
 with its wasm engine, then the Playwright suite as an `e2e` step and the
 `/play` smoke test on its own, D552, D863), with each host's
-policy in `crates/xtask/src/ci.rs` (D533).
+policy in `crates/xtask/src/ci.rs` (D533). On Linux and Windows CI runs
+`test` in jobs of its own, dealt over two runners each with
+`test --nextest --shard N/OF` (D1361).
 `conventions` runs the conventions tests alone, which is all a docs-only
 pull request runs (D531). A
 step that does not apply here says `n/a`; one whose tool is missing says
