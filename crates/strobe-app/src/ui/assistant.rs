@@ -27,9 +27,10 @@ use super::settings::SettingsPage;
 use super::theme::{self, SPACE_SM, SPACE_XS};
 use super::widgets::{self, Tone};
 use crate::assistant::diff::{self, Kind};
+use crate::assistant::reply::{REPLACE, SEARCH};
 use crate::assistant::{Assistant, Proposal, Reply, Request};
 use crate::editor::Doc;
-use crate::editor::pins::{Excerpt, PinId};
+use crate::editor::pins::{Excerpt, Pin, PinId};
 use crate::icon::Icon;
 use crate::llm_settings::{self, KeyStore, NotSetUp};
 use crate::palette::Palette;
@@ -44,8 +45,12 @@ use strobe_llm::Author;
 const BOX: &str = "assistant-box";
 /// What a screen reader calls it.
 const BOX_NAME: &str = "Message to the assistant";
-/// How tall the field grows before it scrolls.
-const BOX_HEIGHT: f32 = 96.0;
+/// The field's lines when empty, and the most it shows before it scrolls.
+const BOX_ROWS: (usize, f32) = (2, 6.0);
+/// The room beside the field for Send or Stop.
+const SEND_ROOM: f32 = 84.0;
+/// The height Send or Stop is centred in.
+const SEND_HEIGHT: f32 = 40.0;
 /// The least height the conversation is worth keeping above the composer;
 /// with less, the two scroll as one.
 const ROOM: f32 = 72.0;
@@ -486,7 +491,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
                 .auto_shrink([false, false])
                 .stick_to_bottom(true)
                 .min_scrolled_height(0.0)
-                .show(ui, |ui| conversation(ui, chat, pinned, theme, &mut asked));
+                .show(ui, |ui| conversation(ui, chat, pinned, theme));
         });
         let below = body.with_min_y(split);
         ui.scope_builder(egui::UiBuilder::new().max_rect(below), |ui| {
@@ -501,7 +506,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
             .stick_to_bottom(true)
             .min_scrolled_height(0.0)
             .show(ui, |ui| {
-                conversation(ui, chat, pinned, theme, &mut asked);
+                conversation(ui, chat, pinned, theme);
                 let top = ui.cursor().top();
                 composer(ui, chat, doc, failure, theme, &mut asked);
                 chat.composer_height = ui.cursor().top() - top;
@@ -558,6 +563,9 @@ fn composer(
         });
     }
 
+    if let Some(review) = &chat.review {
+        verdict(ui, theme, review, asked);
+    }
     match &chat.problem {
         Some(Problem::NotSetUp(reason)) => {
             trouble(ui, theme, Tone::Warning, reason);
@@ -574,29 +582,7 @@ fn composer(
     if !doc.pins.is_empty() {
         ui.horizontal_wrapped(|ui| {
             for pin in doc.pins.list() {
-                let out = chat.left_out.contains(&pin.id);
-                let (icon, label, tip) = if out {
-                    (
-                        Icon::Plus,
-                        format!("{} (left out)", pin.label),
-                        format!("Send {} with this message", pin.label),
-                    )
-                } else {
-                    (
-                        Icon::Close,
-                        pin.label.clone(),
-                        format!("Leave {} out of this message. It stays pinned.", pin.label),
-                    )
-                };
-                let chip = widgets::button(ui, theme, Some(icon), &label);
-                widgets::name_control(ui, chip.id, &tip);
-                if super::help::tooltip(chip, &tip).clicked() {
-                    if out {
-                        chat.left_out.retain(|id| *id != pin.id);
-                    } else {
-                        chat.left_out.push(pin.id);
-                    }
-                }
+                pin_chip(ui, chat, pin, theme);
             }
         });
     }
@@ -613,46 +599,143 @@ fn composer(
         line.on_hover_text(error);
     }
 
-    egui::ScrollArea::vertical()
-        .id_salt("assistant-box-scroll")
-        .max_height(BOX_HEIGHT)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            let field = egui::TextEdit::multiline(&mut chat.draft)
-                .id(id)
-                .desired_rows(3)
-                .desired_width(f32::INFINITY)
-                .return_key(egui::KeyboardShortcut::new(
-                    egui::Modifiers::SHIFT,
-                    Key::Enter,
-                ))
-                .hint_text("Ask about this scene. Enter sends, Shift+Enter makes a line.")
-                .show(ui);
-            widgets::name_control(ui, field.response.id, BOX_NAME);
-        });
+    // The field, with Send or Stop at the foot of its right edge.
+    let whole = ui.available_width();
+    let row = ui.text_style_height(&egui::TextStyle::Body);
+    let tallest = row * BOX_ROWS.1 + SPACE_SM;
+    let start = ui.cursor().min;
+    let field_width = (whole - SEND_ROOM - SPACE_XS).max(0.0);
+    let room = egui::Rect::from_min_size(start, egui::vec2(field_width, tallest));
+    let used = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("assistant-box-scroll")
+                .max_height(tallest)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let field = egui::TextEdit::multiline(&mut chat.draft)
+                        .id(id)
+                        .desired_rows(BOX_ROWS.0)
+                        .desired_width(f32::INFINITY)
+                        .return_key(egui::KeyboardShortcut::new(
+                            egui::Modifiers::SHIFT,
+                            Key::Enter,
+                        ))
+                        .hint_text("Ask about this scene (Shift+Enter: new line)")
+                        .show(ui);
+                    widgets::name_control(ui, field.response.id, BOX_NAME);
+                });
+        })
+        .response
+        .rect;
 
+    // Level with a two-line field, and at the foot of a taller one.
+    let beside = egui::Rect::from_min_max(
+        egui::pos2(
+            room.right() + SPACE_XS,
+            used.bottom() - used.height().min(SEND_HEIGHT),
+        ),
+        egui::pos2(start.x + whole, used.bottom()),
+    );
     let busy = chat.is_busy();
-    ui.horizontal(|ui| {
-        if busy {
-            let stopping = chat.assistant.is_cancelling();
-            ui.add_enabled_ui(!stopping, |ui| {
-                let label = if stopping { "Stopping" } else { "Stop" };
-                if widgets::button(ui, theme, Some(Icon::Close), label)
-                    .on_hover_text("Stop the answer")
-                    .clicked()
-                {
-                    asked.stop = true;
-                }
-            });
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    ui.scope_builder(
+        egui::UiBuilder::new().max_rect(beside).layout(layout),
+        |ui| {
+            if busy {
+                let stopping = chat.assistant.is_cancelling();
+                ui.add_enabled_ui(!stopping, |ui| {
+                    let label = if stopping { "Stopping" } else { "Stop" };
+                    if widgets::button(ui, theme, None, label)
+                        .on_hover_text("Stop the answer")
+                        .clicked()
+                    {
+                        asked.stop = true;
+                    }
+                });
+            } else {
+                ui.add_enabled_ui(!chat.draft.trim().is_empty(), |ui| {
+                    if widgets::primary_button(ui, theme, "Send")
+                        .on_hover_text("Send the message with its pins (Enter)")
+                        .clicked()
+                    {
+                        asked.send = true;
+                    }
+                });
+            }
+        },
+    );
+}
+
+/// A pin of the message being written: a chip that is on while the pin goes
+/// with it.
+fn pin_chip(ui: &mut Ui, chat: &mut ChatUi, pin: &Pin, theme: &Palette) {
+    let mut sent = !chat.left_out.contains(&pin.id);
+    let was = sent;
+    let (state, tip) = if was {
+        (
+            "sent with this message",
+            "Sent with this message. Click to leave it out.",
+        )
+    } else {
+        (
+            "left out of this message",
+            "Left out of this message. Click to send it.",
+        )
+    };
+    let mut chip = egui_material3::MaterialChip::filter(pin.label.clone(), &mut sent).small();
+    if !was {
+        chip = chip.content_color(theme::rgb(theme.text_faint));
+    }
+    let chip = chip.show(ui);
+    widgets::name_control(ui, chip.response.id, format_args!("{}, {state}", pin.label));
+    let clicked = chip.clicked();
+    super::help::tooltip(widgets::in_view(chip.response), tip);
+    if clicked {
+        if was {
+            chat.left_out.push(pin.id);
         } else {
-            ui.add_enabled_ui(!chat.draft.trim().is_empty(), |ui| {
-                if widgets::primary_button(ui, theme, "Send")
-                    .on_hover_text("Send the message with its pins (Enter)")
-                    .clicked()
-                {
-                    asked.send = true;
-                }
-            });
+            chat.left_out.retain(|id| *id != pin.id);
+        }
+    }
+}
+
+/// The waiting proposal's buttons and what they would do, kept over the
+/// composer however long the diff is.
+fn verdict(ui: &mut Ui, theme: &Palette, review: &Review, asked: &mut Asked) {
+    let files = review.files.len();
+    let refused = review.proposal.refused().len();
+    let mut summary = String::new();
+    if files > 0 {
+        let s = if files == 1 { "" } else { "s" };
+        summary = format!("{files} file{s}");
+    }
+    if refused > 0 {
+        if !summary.is_empty() {
+            summary.push_str(", ");
+        }
+        let s = if refused == 1 { "" } else { "s" };
+        summary.push_str(&format!("{refused} block{s} not applied"));
+    }
+    aside(ui, theme, summary);
+    ui.horizontal(|ui| {
+        if files == 0 {
+            if widgets::button(ui, theme, None, "Dismiss").clicked() {
+                asked.discard = true;
+            }
+            return;
+        }
+        if widgets::primary_button(ui, theme, "Accept changes")
+            .on_hover_text("Put the changes in the Editor's tabs, unsaved")
+            .clicked()
+        {
+            asked.accept = true;
+        }
+        if widgets::button(ui, theme, None, "Discard")
+            .on_hover_text("Leave the code as it is")
+            .clicked()
+        {
+            asked.discard = true;
         }
     });
 }
@@ -667,9 +750,60 @@ fn trouble(ui: &mut Ui, theme: &Palette, tone: Tone, why: &str) {
     });
 }
 
-/// A line under a speaker's name.
+/// A reply's or a request's words, wrapped, with its code in monospace.
 fn said(ui: &mut Ui, theme: &Palette, text: &str) {
-    ui.add(egui::Label::new(egui::RichText::new(text).color(theme::rgb(theme.text))).wrap());
+    pieces(text, |code, piece| {
+        let words = egui::RichText::new(piece).color(theme::rgb(theme.text));
+        if !code {
+            ui.add(egui::Label::new(words).wrap());
+            return;
+        }
+        egui::Frame::new()
+            .fill(theme::rgb(theme.raised))
+            .corner_radius(SPACE_XS)
+            .inner_margin(SPACE_XS)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(words.monospace()).wrap());
+            });
+    });
+}
+
+/// Splits `text` into words and code: what stands between ``` fences, and an
+/// edit block with its markers, as it arrives. The fences are not handed on.
+fn pieces<'a>(text: &'a str, mut each: impl FnMut(bool, &'a str)) {
+    let mut give = |code: bool, from: usize, to: usize| {
+        let piece = text
+            .get(from..to)
+            .map(|piece| piece.trim_matches(['\r', '\n']));
+        if let Some(piece) = piece.filter(|piece| !piece.trim().is_empty()) {
+            each(code, piece);
+        }
+    };
+    let (mut start, mut at) = (0, 0);
+    let (mut fenced, mut block) = (false, false);
+    for line in text.split_inclusive('\n') {
+        let end = at + line.len();
+        if !block && line.trim_start().starts_with("```") {
+            give(fenced, start, at);
+            fenced = !fenced;
+            start = end;
+        } else if !block && line.trim_end() == SEARCH {
+            if !fenced {
+                give(false, start, at);
+                start = at;
+            }
+            block = true;
+        } else if block && line.trim_end() == REPLACE {
+            block = false;
+            if !fenced {
+                give(true, start, end);
+                start = end;
+            }
+        }
+        at = end;
+    }
+    give(fenced || block, start, at);
 }
 
 /// A quieter line: who, or what is happening.
@@ -708,7 +842,7 @@ fn places(excerpts: &[Excerpt]) -> String {
     out
 }
 
-fn conversation(ui: &mut Ui, chat: &ChatUi, pinned: bool, theme: &Palette, asked: &mut Asked) {
+fn conversation(ui: &mut Ui, chat: &ChatUi, pinned: bool, theme: &Palette) {
     if let Some(notice) = chat.notice {
         aside(ui, theme, notice);
         ui.add_space(SPACE_SM);
@@ -732,7 +866,7 @@ fn conversation(ui: &mut Ui, chat: &ChatUi, pinned: bool, theme: &Palette, asked
         if let Some(review) = &chat.review
             && review.exchange == index
         {
-            proposal(ui, theme, review, asked);
+            proposal(ui, theme, review);
         }
         for (_, outcome) in chat.outcomes.iter().filter(|(at, _)| *at == index) {
             ui.add_space(SPACE_XS);
@@ -810,7 +944,7 @@ fn reply(ui: &mut Ui, theme: &Palette, reply: &Reply) {
     }
 }
 
-fn proposal(ui: &mut Ui, theme: &Palette, review: &Review, asked: &mut Asked) {
+fn proposal(ui: &mut Ui, theme: &Palette, review: &Review) {
     ui.add_space(SPACE_XS);
     for file in &review.files {
         ui.label(
@@ -842,26 +976,6 @@ fn proposal(ui: &mut Ui, theme: &Palette, review: &Review, asked: &mut Asked) {
         }
         ui.add_space(SPACE_XS);
     }
-    ui.horizontal(|ui| {
-        if review.files.is_empty() {
-            if widgets::button(ui, theme, None, "Dismiss").clicked() {
-                asked.discard = true;
-            }
-            return;
-        }
-        if widgets::primary_button(ui, theme, "Accept changes")
-            .on_hover_text("Put the changes in the Editor's tabs, unsaved")
-            .clicked()
-        {
-            asked.accept = true;
-        }
-        if widgets::button(ui, theme, None, "Discard")
-            .on_hover_text("Leave the code as it is")
-            .clicked()
-        {
-            asked.discard = true;
-        }
-    });
 }
 
 /// One line of a diff: a sign and the line's number, so that added and
@@ -893,4 +1007,29 @@ fn diff_line(ui: &mut Ui, theme: &Palette, line: &diff::Line) {
         ));
     }
     ui.add(egui::Label::new(text).extend());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pieces;
+
+    #[test]
+    fn code_is_told_from_words() {
+        let split = |text| {
+            let mut out = Vec::new();
+            pieces(text, |code, piece| out.push((code, piece)));
+            out
+        };
+        assert_eq!(
+            split("Like this:\n```glsl\nfloat a;\n```\nDone."),
+            [(false, "Like this:"), (true, "float a;"), (false, "Done.")],
+            "a fence is code, its ticks left out"
+        );
+        assert_eq!(
+            split("FILE: a\n<<<<<<< SEARCH\nx\n=======\ny"),
+            [(false, "FILE: a"), (true, "<<<<<<< SEARCH\nx\n=======\ny")],
+            "a block still arriving is code"
+        );
+        assert_eq!(split("Plain."), [(false, "Plain.")], "words alone");
+    }
 }

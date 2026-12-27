@@ -271,15 +271,16 @@ the model set up in [*Settings > AI*](#your-own-ai-model) about the scene.
    tab, or Ctrl+Shift+Space while typing. *Resume* lets it run again. The model
    is not sent the picture.
 2. **Pin** the code you mean: select it and press Ctrl+Shift+P. Each pin shows
-   as a chip over the message box, naming its file and lines. Press a chip to
-   leave that pin out of one message.
+   as a ticked chip over the message box, naming its file and lines. Press a
+   chip to leave that pin out of one message; it stays pinned.
 3. **Ask**, or ask for a change, and press Enter (Shift+Enter makes a new
    line). The pins, the open file and any compile error on screen go with it.
    The answer arrives as it is written; **Stop** ends it.
 4. **Accept or discard.** A change is shown as a diff: `+` lines are added, `-`
    lines removed. **Accept changes** puts them in the tabs as unsaved edits, so
    *Save and reload* applies them and Ctrl+Z takes them back. Parts that could
-   not be placed are listed with the reason.
+   not be placed are listed with the reason. The buttons stay over the
+   message box while you scroll the diff.
 
 **New conversation** forgets what was said. Changing the provider or model
 starts a new one too, and nothing is kept after closing Strobe.

@@ -113,6 +113,8 @@ enum Step {
     Press(Key, Modifiers),
     /// Draws until some painted text holds this.
     Until(&'static str),
+    /// Looks that the toggle of this name is on, or off.
+    Toggled(&'static str, bool),
     /// The model does something.
     Model(Model),
     /// Looks, or changes something, between frames. The actions are every
@@ -225,6 +227,25 @@ fn drive_at(
                     steps.push_front(Step::Until(part));
                     events.push_back(Vec::new());
                 }
+                Step::Toggled(name, on) => {
+                    let tree = seen.tree.context("the tree is built")?;
+                    let node = tree
+                        .nodes
+                        .iter()
+                        .map(|(_, node)| node)
+                        .find(|node| node.label() == Some(name))
+                        .with_context(|| format!("nothing is called {name:?}"))?;
+                    let want = if on {
+                        egui::accesskit::Toggled::True
+                    } else {
+                        egui::accesskit::Toggled::False
+                    };
+                    ensure!(
+                        node.toggled() == Some(want),
+                        "{name:?}: {:?}",
+                        node.toggled()
+                    );
+                }
                 Step::Model(does) => send
                     .send(does)
                     .map_err(|_| anyhow!("the fake model is gone"))?,
@@ -320,14 +341,17 @@ fn a_message_carries_its_pins_and_the_reply_streams_in() -> Result<()> {
 
 #[test]
 fn a_pin_left_out_stays_pinned_and_is_not_sent() -> Result<()> {
-    let mut steps = vec![Step::Click(
-        "Leave scene.json 1 out of this message. It stays pinned.",
-    )];
-    steps.push(Step::Until("scene.json 1 (left out)"));
+    let mut steps = vec![
+        Step::Toggled("scene.json 1, sent with this message", true),
+        Step::Click("scene.json 1, sent with this message"),
+        Step::Toggled("scene.json 1, left out of this message", false),
+    ];
     steps.extend(ask("Just the shader"));
     steps.extend([
         Step::Model(Model::Answer("Ok.")),
         Step::Until("Ok."),
+        // Back for the next message.
+        Step::Toggled("scene.json 1, sent with this message", true),
         check(|_, doc, _| {
             let pins = doc.context("open")?.pins.list().len();
             ensure!(pins == 2, "both are still pinned: {pins}");
@@ -428,6 +452,93 @@ fn a_proposal_shows_its_diff_and_accept_leaves_unsaved_edits() -> Result<()> {
         }),
     ]);
     drive(CHAT, true, steps)?;
+    Ok(())
+}
+
+/// A reply whose diff is taller than the window.
+fn long_reply() -> &'static str {
+    let lines: String = (0..60).map(|n| format!("// line {n}\n")).collect();
+    let reply = format!(
+        "Longer.\nFILE: scene.json\n<<<<<<< SEARCH\n{{ \"TITLE\": \"Aurora\" }}\n=======\n{lines}>>>>>>> REPLACE\n"
+    );
+    Box::leak(reply.into_boxed_str())
+}
+
+#[test]
+fn accept_stays_over_the_composer_however_long_the_diff() -> Result<()> {
+    for size in [SIZE, (1366.0, 768.0)] {
+        let mut steps = vec![check(|ui, _, _| {
+            ui.panes.set_width(Pane::Inspector, 280.0);
+            Ok(())
+        })];
+        steps.push(Step::Until("New conversation"));
+        steps.extend(ask("Rename it"));
+        steps.extend([
+            Step::Model(Model::Answer(long_reply())),
+            Step::Until("Accept changes"),
+        ]);
+        let (_, drawn) = drive_at(CHAT, size, true, steps)?;
+        let read = texts_of(&drawn.shapes);
+        for name in ["Accept changes", "Discard", "1 file", "Send"] {
+            ensure!(
+                read.iter()
+                    .any(|(_, text, rect)| text == name && rect.bottom() <= size.1),
+                "{name:?} is in view at {size:?}: {read:?}"
+            );
+        }
+    }
+    let mut steps = ask("Rename it");
+    steps.extend([
+        Step::Model(Model::Answer(long_reply())),
+        Step::Until("Accept changes"),
+        Step::Click("Accept changes"),
+        Step::Until("Accepted into scene.json."),
+    ]);
+    drive(CHAT, true, steps)?;
+    Ok(())
+}
+
+/// A reply with code longer than the narrow panel is wide.
+const CODE_REPLY: &str = "Warm the palette like this:\n```glsl\nvec3 warm = mix(vec3(1.0, 0.55, 0.2), vec3(0.9, 0.2, 0.35), 0.5 + 0.5 * sin(TIME * 0.25));\nfloat aVeryLongNameThatHasNoSpaceToBreakAtAnywhereInItAtAll = 1.0;\n```\nThen halve the drift.";
+
+#[test]
+fn code_in_a_reply_wraps_inside_a_narrow_panel() -> Result<()> {
+    let mut steps = vec![check(|ui, _, _| {
+        ui.panes.set_width(Pane::Inspector, 280.0);
+        Ok(())
+    })];
+    steps.push(Step::Until("New conversation"));
+    steps.extend(ask("Warmer"));
+    steps.extend([
+        Step::Model(Model::Text(CODE_REPLY)),
+        Step::Until("halve the drift"),
+    ]);
+    let (_, drawn) = drive_at(CHAT, (1366.0, 768.0), true, steps)?;
+    let mut code = 0;
+    for clipped in &drawn.shapes {
+        let egui::Shape::Text(text) = &clipped.shape else {
+            continue;
+        };
+        if !text.galley.job.text.contains("vec3 warm") {
+            continue;
+        }
+        code += 1;
+        let drawn = text.galley.rect.translate(text.pos.to_vec2());
+        ensure!(
+            text.galley.rows.len() > 2 && drawn.right() <= clipped.clip_rect.right(),
+            "wrapped inside the panel: {drawn:?} in {:?}",
+            clipped.clip_rect
+        );
+        ensure!(
+            text.galley
+                .job
+                .sections
+                .iter()
+                .all(|section| section.format.font_id.family == egui::FontFamily::Monospace),
+            "in monospace"
+        );
+    }
+    ensure!(code == 1, "the code is drawn once: {code}");
     Ok(())
 }
 
@@ -620,10 +731,8 @@ fn the_assistant_pictures_when_asked() -> Result<()> {
     let streaming = || {
         let mut steps = ask("Make the colours warmer and slower");
         steps.extend([
-            Step::Model(Model::Text(
-                "Warming the palette and halving the drift. The first change",
-            )),
-            Step::Until("halving the drift"),
+            Step::Model(Model::Text(CODE_REPLY)),
+            Step::Until("halve the drift"),
         ]);
         steps
     };
