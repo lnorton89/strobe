@@ -1665,55 +1665,67 @@ fn the_chosen_tempo_octave_holds_on_drum_and_bass() -> Result<()> {
 /// (D1155). D1128 compared the tempo with the last call's, so at the app's
 /// 95 calls a second no jump was large enough, and the old bar line was
 /// reported with full confidence, in the wrong place, for 10 to 17 s.
-#[test]
-fn a_bar_line_is_not_kept_across_a_jump_of_the_tempo_at_any_call_rate() -> Result<()> {
+fn the_bar_line_follows_a_jump(from: f64, to: f64) -> Result<()> {
     let mut report = String::new();
     let mut failures = Vec::new();
-    for (from, to) in [
-        (124.0, 130.0),
-        (120.0, 140.0),
-        (100.0, 174.0),
-        (87.0, 174.0),
-        (128.0, 100.0),
-        (165.0, 82.5),
-    ] {
-        let beats = 95.0;
-        let at = 0.2 + beats * 60.0 / from;
-        let track = render(&Spec {
-            start_in_bar: 1,
-            ..Spec::new(
-                "step",
-                Style::House,
-                Tempo::Step(from, to, beats),
-                at + 160.0 * 60.0 / to,
-            )
-        });
-        for fps in [60.0, 95.0, 144.0] {
-            let run = listen_at(&track, TempoReading::Auto, fps);
-            let after: Vec<f64> = bar_starts(&run)
-                .iter()
-                .filter(|(t, sure)| {
-                    *sure && *t > at && *t < track.samples.len() as f64 / f64::from(RATE) - 1.0
-                })
-                .map(|(t, _)| *t)
-                .collect();
-            let right = match_times(&track.bars, &after).iter().flatten().count();
-            let wrong = after.len() - right;
-            report.push_str(&format!(
-                "{from} to {to} at {fps} calls a second: {right} right, {wrong} wrong\n"
+    let beats = 95.0;
+    let at = 0.2 + beats * 60.0 / from;
+    let track = render(&Spec {
+        start_in_bar: 1,
+        ..Spec::new(
+            "step",
+            Style::House,
+            Tempo::Step(from, to, beats),
+            at + 160.0 * 60.0 / to,
+        )
+    });
+    for fps in [60.0, 95.0, 144.0] {
+        let run = listen_at(&track, TempoReading::Auto, fps);
+        let after: Vec<f64> = bar_starts(&run)
+            .iter()
+            .filter(|(t, sure)| {
+                *sure && *t > at && *t < track.samples.len() as f64 / f64::from(RATE) - 1.0
+            })
+            .map(|(t, _)| *t)
+            .collect();
+        let right = match_times(&track.bars, &after).iter().flatten().count();
+        let wrong = after.len() - right;
+        report.push_str(&format!(
+            "{from} to {to} at {fps} calls a second: {right} right, {wrong} wrong\n"
+        ));
+        // The tempo window needs a few seconds to hear the new track, and
+        // until then the bars go wrong for two to four starts.
+        if wrong > 4 || right < 25 {
+            failures.push(format!(
+                "{from} to {to} at {fps}: {right} right, {wrong} wrong"
             ));
-            // The tempo window needs a few seconds to hear the new track, and
-            // until then the bars go wrong for two to four starts.
-            if wrong > 4 || right < 25 {
-                failures.push(format!(
-                    "{from} to {to} at {fps}: {right} right, {wrong} wrong"
-                ));
-            }
         }
     }
     eprintln!("{report}");
     ensure!(failures.is_empty(), "{}", failures.join("; "));
     Ok(())
+}
+
+/// A test for each jump, so the runner spreads them over its cores: one test
+/// held all six and took 97 s of CI's Linux run on its own (D1361).
+macro_rules! tempo_jump_tests {
+    ($($name:ident: $from:literal => $to:literal),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() -> Result<()> {
+                the_bar_line_follows_a_jump($from, $to)
+            }
+        )+
+    };
+}
+
+tempo_jump_tests! {
+    a_bar_line_is_not_kept_across_a_jump_from_124_to_130: 124.0 => 130.0,
+    a_bar_line_is_not_kept_across_a_jump_from_120_to_140: 120.0 => 140.0,
+    a_bar_line_is_not_kept_across_a_jump_from_100_to_174: 100.0 => 174.0,
+    a_bar_line_is_not_kept_across_a_jump_from_87_to_174: 87.0 => 174.0,
+    a_bar_line_is_not_kept_across_a_jump_from_128_to_100: 128.0 => 100.0,
+    a_bar_line_is_not_kept_across_a_jump_from_165_to_82_5: 165.0 => 82.5,
 }
 
 /// An outside clock's bar is the bar (D1155): what the estimate had learned
