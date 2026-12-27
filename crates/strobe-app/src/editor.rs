@@ -295,13 +295,15 @@ impl Doc {
     }
 
     /// Puts `text` in `file`'s tab as an unsaved edit that undo takes back
-    /// (D1355). Returns whether the file is open.
+    /// (D1355), with its pins moved as after typing. Returns whether the
+    /// file is open.
     pub fn replace_text(&mut self, file: &str, text: String) -> bool {
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.file == file) else {
             return false;
         };
         if tab.text != text {
             tab.undo_points.push(std::mem::replace(&mut tab.text, text));
+            self.pins.sync(&tab.file, &tab.text);
         }
         true
     }

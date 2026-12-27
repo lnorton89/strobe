@@ -137,7 +137,6 @@ impl Proposal {
                 accepted.stale.push(change.file);
             }
         }
-        doc.sync_pins();
         accepted
     }
 
@@ -167,28 +166,74 @@ fn change(doc: &Doc, files: &mut Vec<FileChange>, file: &str, edit: &Edit) -> Re
 }
 
 /// `text` with `edit` made where its lines are, when they are there once.
+///
+/// Lines are compared without their `\r`; if that finds no place, again with
+/// all trailing whitespace ignored. Either way two places refuse the block,
+/// and leading whitespace counts. Lines written into a text with `\r\n` ends
+/// get the same.
 fn apply(text: &str, edit: &Edit) -> Result<String, Why> {
     let lines: Vec<&str> = text.split('\n').collect();
-    let wanted = edit.search.len();
+    let without_cr = |line| str::strip_suffix(line, '\r').unwrap_or(line);
+    let at = match place(&lines, &edit.search, without_cr) {
+        Err(Why::Missing) => place(&lines, &edit.search, str::trim_end),
+        found => found,
+    }?;
+    let end = at + edit.search.len();
+    let crlf = text.contains("\r\n");
+    // Whether the last line replaced had a line end of its own to keep: the
+    // file's last line may have none.
+    let ended = lines.get(end - 1).is_some_and(|line| line.ends_with('\r'));
+    let replace = edit.replace.iter().enumerate().map(|(index, line)| {
+        let last = index + 1 == edit.replace.len();
+        let cr = if last { ended } else { crlf };
+        if cr {
+            format!("{line}\r")
+        } else {
+            line.clone()
+        }
+    });
+    let mut new: Vec<String> = lines
+        .iter()
+        .take(at)
+        .map(|line| (*line).to_owned())
+        .collect();
+    new.extend(replace);
+    new.extend(lines.iter().skip(end).map(|line| (*line).to_owned()));
+    // Deleting an unterminated last line leaves the one before it last.
+    if edit.replace.is_empty()
+        && end == lines.len()
+        && !ended
+        && let Some(line) = new.last_mut()
+        && line.ends_with('\r')
+    {
+        line.pop();
+    }
+    Ok(new.join("\n"))
+}
+
+/// The one line of `lines` where `wanted` starts, both read through `read`.
+fn place<'a>(
+    lines: &[&'a str],
+    wanted: &'a [String],
+    read: impl Fn(&'a str) -> &'a str,
+) -> Result<usize, Why> {
     // Every place, overlapping ones included: two places are two readings.
     let mut places = lines
-        .windows(wanted.max(1))
+        .windows(wanted.len().max(1))
         .enumerate()
-        .filter(|(_, window)| window.iter().copied().eq(edit.search.iter()))
+        .filter(|(_, window)| {
+            window.len() == wanted.len()
+                && window
+                    .iter()
+                    .zip(wanted)
+                    .all(|(line, want)| read(line) == read(want))
+        })
         .map(|(at, _)| at);
     let at = places.next().ok_or(Why::Missing)?;
-    let others = places.count();
-    if others > 0 {
-        return Err(Why::Ambiguous(others + 1));
+    match places.count() {
+        0 => Ok(at),
+        others => Err(Why::Ambiguous(others + 1)),
     }
-    let before = lines.iter().take(at).copied();
-    let after = lines.iter().skip(at + wanted).copied();
-    let replace = edit.replace.iter().map(String::as_str);
-    Ok(before
-        .chain(replace)
-        .chain(after)
-        .collect::<Vec<_>>()
-        .join("\n"))
 }
 
 #[cfg(test)]
@@ -341,6 +386,125 @@ mod tests {
             (4, "float a2"),
             "moved down a line"
         );
+        Ok(())
+    }
+
+    /// What `reply` makes of `text`, or why not.
+    fn applied(text: &str, search: &str, replace: &str) -> Result<String, Why> {
+        let doc = Doc::in_memory("d", "d", &[]);
+        let parsed = parse(&block("x", search, replace));
+        let edit = parsed.blocks.first().and_then(|b| b.edit.as_ref().ok());
+        assert!(doc.tabs.is_empty() && edit.is_some(), "a good block");
+        edit.map_or(Err(Why::Missing), |edit| apply(text, edit))
+    }
+
+    #[test]
+    fn a_crlf_file_takes_an_lf_block_and_keeps_its_line_ends() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("strobe-assistant-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("main.glsl"), "a\r\nb\r\nc\r\n")?;
+        let mut doc = Doc::open(&dir, "crlf")?;
+        // The reply itself may come with either line end.
+        for reply in [
+            block("main.glsl", "b", "B\nB2"),
+            block("main.glsl", "c", "C").replace('\n', "\r\n"),
+        ] {
+            let proposal = Proposal::new(&doc, &parse(&reply));
+            assert_eq!(proposal.refused(), [], "{reply:?}");
+            proposal.accept(&mut doc);
+        }
+        doc.save(&dir.join("backups"))?;
+        let written = std::fs::read_to_string(dir.join("main.glsl"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            written?, "a\r\nB\r\nB2\r\nC\r\n",
+            "every line ends as the file's did"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn carriage_returns_in_a_tabs_text_are_kept_on_every_line_written() {
+        let crlf = "a\r\nb\r\nc";
+        for (search, replace, want) in [
+            ("a", "x\ny", "x\r\ny\r\nb\r\nc"),
+            ("a\nb", "x", "x\r\nc"),
+            // The last line has no end, and gets none.
+            ("c", "x\ny", "a\r\nb\r\nx\r\ny"),
+        ] {
+            assert_eq!(
+                applied(crlf, search, replace).as_deref(),
+                Ok(want),
+                "{search:?}"
+            );
+        }
+        let gone = parse("FILE: x\n<<<<<<< SEARCH\nc\n=======\n>>>>>>> REPLACE");
+        let edit = gone.blocks.first().and_then(|b| b.edit.as_ref().ok());
+        assert_eq!(
+            edit.map(|edit| apply(crlf, edit)),
+            Some(Ok("a\r\nb".to_owned())),
+            "no lone carriage return"
+        );
+    }
+
+    #[test]
+    fn trailing_whitespace_is_ignored_only_when_exact_finds_nothing() {
+        let text = "  a;  \n  b;\t\nc;\nc; \n";
+        assert_eq!(
+            applied(text, "  a;\n  b;", "  x;").as_deref(),
+            Ok("  x;\nc;\nc; \n"),
+            "dropped trailing spaces still match"
+        );
+        assert_eq!(
+            applied(text, "c;", "d;").as_deref(),
+            Ok("  a;  \n  b;\t\nd;\nc; \n"),
+            "the exact line wins over the one that only nearly matches"
+        );
+        assert_eq!(
+            applied("c; \nc;  \n", "c;", "d;"),
+            Err(Why::Ambiguous(2)),
+            "two near matches are refused"
+        );
+        assert_eq!(
+            applied(text, "a;", "x;"),
+            Err(Why::Missing),
+            "leading whitespace counts"
+        );
+    }
+
+    #[test]
+    fn pins_after_accept_are_as_after_a_paste() -> Result<()> {
+        let text = "one\ntwo\nthree\nfour\nfive\n";
+        // Pins: inside the lines replaced, across their end, and below.
+        let parts = ["two", "three\nfour", "five"];
+        for new_lines in ["TWO\n2b\nthree", "gone\nentirely", "x\ntwo\ny\nthree"] {
+            let pinned = || -> Result<Doc> {
+                let mut doc = Doc::in_memory("d", "d", &[("main.glsl", text)]);
+                for part in parts {
+                    let at = text.find(part).context("there")?;
+                    doc.pin("main.glsl", at..at + part.len()).context("a pin")?;
+                }
+                Ok(doc)
+            };
+            let mut accepted = pinned()?;
+            let reply = parse(&block("main.glsl", "two\nthree", new_lines));
+            Proposal::new(&accepted, &reply).accept(&mut accepted);
+            let mut pasted = pinned()?;
+            if let Some(tab) = pasted.tabs.first_mut() {
+                tab.text = text.replace("two\nthree", new_lines);
+            }
+            pasted.sync_pins();
+            assert_eq!(accepted.pins.list(), pasted.pins.list(), "{new_lines:?}");
+            let below = accepted.pins.list().last().context("the pin below")?;
+            let line = 1 + accepted.tabs.first().map_or(0, |tab| {
+                tab.text.lines().take_while(|line| *line != "five").count()
+            });
+            assert_eq!(
+                (below.text.as_str(), below.first_line),
+                ("five", line),
+                "moved with its text"
+            );
+        }
         Ok(())
     }
 }
