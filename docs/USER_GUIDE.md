@@ -55,7 +55,8 @@ kept in different places:
     whole folder beside the new `strobe.exe`.
   - `scenes\<scene>\presets\`: the presets you saved on the scenes that
     ship with Strobe. Copy each `presets` folder into the same scene's folder
-    in the new version.
+    in the new version, except `built-in.json`, which is the look that version
+    of Strobe ships.
   - A shipped scene you edited in the Editor. The new version brings its own
     copy of that scene; keep yours by copying its folder into `user-scenes`
     under another name.
@@ -295,11 +296,13 @@ remembers that a control follows the window, not where the window was. Its two
 edges can be mapped to faders, and the five picks to keys, buttons and pads.
 
 A preset saves what reacts as well as the values, so a playlist cue with a
-preset brings its reactions. A cue without one starts still.
+preset brings its reactions. A cue without one starts as the scene does.
 
 A playlist that resumes after a restart brings back its scene's values and
-reactions. A scene opened by itself starts as it was made, or as its preset
-called *default* says, so save one by that name for a look you want back.
+reactions. A scene opened by itself starts as its preset called *default* says,
+so save one by that name for a look you want back. Without one it starts as it
+was made: the scenes that come with Strobe have a preset called *built-in*,
+with a few reactions already on their controls. Your *default* wins over it.
 
 **Flashing.** An LFO turns at most three times a second, and a switch, list or
 button is moved by a reaction no more often than that. A slider that follows
@@ -1140,6 +1143,27 @@ that account. A ChatGPT or Claude subscription does not include an API key.
 Every scene is screened for flashing and rejected if it fails. That is a check
 and not a certificate, so take care if your audience may include people with
 photosensitive epilepsy.
+
+## Your own AI model
+
+*Settings > AI* connects Strobe to a model on your own account, for the scene
+editor's assistant, which is still being built. Nothing is sent until you press
+one of the page's buttons.
+
+1. Pick the **AI provider**: Anthropic, OpenAI, Google, OpenRouter, Ollama on
+   your computer, or a custom server that speaks OpenAI's Chat Completions.
+   Ollama and a custom server also take a **Server address**; with a key, a
+   server on another computer must be reached over `https`.
+2. Paste your **API key** and press **Save**. It goes to your computer's
+   credential store (Windows Credential Manager), not to any Strobe file, and is
+   not shown again. **Remove** deletes it. Ollama needs no key.
+3. Type a **Model** id, or press **List models** and click one.
+4. Press **Test connection**. It sends one very short message, so a paid
+   provider bills it as a very small request.
+
+A ChatGPT or Claude subscription does not include an API key.
+
+![Settings, the AI page](images/d1354-ai-settings.png)
 
 ## Graphics
 

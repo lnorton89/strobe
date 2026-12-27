@@ -1,0 +1,29 @@
+{
+  "name": "built-in",
+  "channels": {
+    "scene": true,
+    "meta": false,
+    "media": false
+  },
+  "scene": {
+    "spread": 0.5,
+    "haze": 1.0
+  },
+  "reactions": {
+    "spread": {
+      "on": "band",
+      "band": "mid",
+      "follow": "level",
+      "amount": 0.12,
+      "attack": 0.4,
+      "release": 1.5
+    },
+    "haze": {
+      "on": "event",
+      "event": "breakdown",
+      "amount": 0.15,
+      "attack": 1.0,
+      "release": 4
+    }
+  }
+}

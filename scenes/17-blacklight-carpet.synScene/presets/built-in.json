@@ -1,0 +1,29 @@
+{
+  "name": "built-in",
+  "channels": {
+    "scene": true,
+    "meta": false,
+    "media": false
+  },
+  "scene": {
+    "confetti": 0.7,
+    "spin": 1.0
+  },
+  "reactions": {
+    "confetti": {
+      "on": "band",
+      "band": "high",
+      "follow": "level",
+      "amount": 0.13,
+      "attack": 0.25,
+      "release": 1
+    },
+    "spin": {
+      "on": "event",
+      "event": "drop",
+      "amount": 0.12,
+      "attack": 0.5,
+      "release": 3
+    }
+  }
+}

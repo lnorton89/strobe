@@ -912,3 +912,123 @@ fn an_entry_that_does_not_read_costs_itself_and_no_more() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn library_startup_reactions_bind_to_every_bundled_scene() -> Result<()> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes");
+    let names = [
+        "01-aurora-gradient",
+        "02-plasma-pulse",
+        "03-kaleido-tunnel",
+        "04-voronoi-glass",
+        "05-domain-warp",
+        "06-feedback-trails",
+        "07-reaction-diffusion",
+        "08-bloom-orbs",
+        "09-sdf-cathedral",
+        "10-volume-clouds",
+        "11-script-orbits",
+        "12-silicon-atlas",
+        "13-chromatic-rise",
+        "14-electric-bloom",
+        "15-neon-ribbon-flow",
+        "16-acid-mirror",
+        "17-blacklight-carpet",
+        "18-vr-neon-horizon",
+        "19-vr-orbital-nebula",
+        "20-vr-gyroid-temple",
+        "21-vr-laser-hall",
+        "22-vr-aurora-fjord",
+        "23-liquid-chrome",
+        "24-midnight-rain",
+        "25-ink-bloom",
+        "26-event-horizon",
+        "27-leviathan",
+        "28-paper-theatre",
+        "29-cymatic-macro",
+    ];
+    for name in names {
+        let dir = root.join(format!("{name}.synScene"));
+        let folder = strobe_scene::load::SceneFolder::load(&dir)?;
+        let mut scene = ControlBank::new(folder.def.controls)?;
+        let mut meta = strobe_scene::meta::bank()?;
+        let preset =
+            Preset::from_text(&std::fs::read_to_string(dir.join("presets/built-in.json"))?)?;
+        let count = preset
+            .reactions
+            .as_ref()
+            .map_or(0, std::collections::BTreeMap::len);
+        let problems = preset.apply(&mut scene, &mut meta);
+        assert!(problems.is_empty(), "{name}: {problems:?}");
+        assert!(
+            count > 0 && scene.reactions().count() == count,
+            "{name}: every reaction must bind"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn cymatic_views_are_explicit_and_do_not_cycle() -> Result<()> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scenes/29-cymatic-macro.synScene");
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("scene.json"))?)?;
+    let controls = json["CONTROLS"]
+        .as_array()
+        .ok_or_else(|| anyhow!("no controls"))?;
+    let look = controls
+        .iter()
+        .find(|control| control["NAME"] == "look")
+        .ok_or_else(|| anyhow!("no look"))?;
+    assert_eq!(
+        look["LABELS"],
+        serde_json::json!(["ripples", "rings", "cells", "bands", "streaks"]),
+        "the five manual views"
+    );
+    assert_eq!(look["DEFAULT"], 0, "start on ripples");
+    assert!(
+        !controls.iter().any(|control| control["NAME"] == "cycle"),
+        "no automatic cycling control"
+    );
+    let shader = std::fs::read_to_string(dir.join("main.glsl"))?;
+    assert!(
+        !shader.contains("seqLook("),
+        "the shader must not switch views on a clock"
+    );
+    Ok(())
+}
+
+#[test]
+fn voronoi_default_pan_moves_slowly_without_moving_its_other_axis() -> Result<()> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scenes/04-voronoi-glass.synScene");
+    let folder = strobe_scene::load::SceneFolder::load(&dir)?;
+    let mut scene = ControlBank::new(folder.def.controls)?;
+    let mut meta = strobe_scene::meta::bank()?;
+    let preset = Preset::from_text(&std::fs::read_to_string(dir.join("presets/built-in.json"))?)?;
+    let problems = preset.apply(&mut scene, &mut meta);
+    assert!(problems.is_empty(), "preset applies: {problems:?}");
+    let pan = index(&scene, "pan")?;
+    let mut low = f32::INFINITY;
+    let mut high = f32::NEG_INFINITY;
+    for frame in 0..1100 {
+        scene.tick_with(1.0 / 60.0, 1.0, &music(f64::from(frame) / 60.0));
+        let value = scene.output(pan).copied().unwrap_or_default();
+        low = low.min(value[0]);
+        high = high.max(value[0]);
+        assert!(
+            value[1].abs() < 0.0001,
+            "vertical pan stays under operator control"
+        );
+    }
+    assert!(
+        low < -0.01 && high > 0.01,
+        "pan moves both ways: {low}..{high}"
+    );
+    assert!(
+        low >= -0.081 && high <= 0.081,
+        "pan remains subtle: {low}..{high}"
+    );
+    Ok(())
+}

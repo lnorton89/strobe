@@ -1,0 +1,72 @@
+{
+  "name": "built-in",
+  "channels": {
+    "scene": true,
+    "meta": false,
+    "media": false
+  },
+  "scene": {
+    "density": 7.0,
+    "edge": 0.06,
+    "drift": 0.6,
+    "sheen": 0.6,
+    "relief": 0.35,
+    "pan": [
+      0.0,
+      0.0
+    ]
+  },
+  "reactions": {
+    "density": {
+      "on": "event",
+      "event": "drop",
+      "amount": 0.15,
+      "attack": 0.5,
+      "release": 3.0
+    },
+    "edge": {
+      "on": "band",
+      "band": "high",
+      "follow": "level",
+      "amount": 0.15,
+      "attack": 0.15,
+      "release": 0.8
+    },
+    "drift": {
+      "on": "band",
+      "band": "mid",
+      "follow": "level",
+      "amount": 0.1,
+      "attack": 0.5,
+      "release": 1.5
+    },
+    "sheen": {
+      "on": "band",
+      "band": "window",
+      "follow": "level",
+      "amount": 0.12,
+      "attack": 0.35,
+      "release": 1.2
+    },
+    "relief": {
+      "on": "band",
+      "band": "bass",
+      "follow": "level",
+      "amount": 0.12,
+      "attack": 0.3,
+      "release": 1.1
+    },
+    "pan": {
+      "on": "lfo",
+      "shape": "sine",
+      "rate": {
+        "beats": 32.0
+      },
+      "both": true,
+      "axes": "x",
+      "amount": 0.04,
+      "attack": 0.4,
+      "release": 0.8
+    }
+  }
+}

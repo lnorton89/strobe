@@ -1,0 +1,28 @@
+{
+  "name": "built-in",
+  "channels": {
+    "scene": true,
+    "meta": false,
+    "media": false
+  },
+  "scene": {
+    "film": 0.0
+  },
+  "reactions": {
+    "film": {
+      "on": "band",
+      "band": "window",
+      "follow": "level",
+      "amount": 0.2,
+      "attack": 0.4,
+      "release": 1.5
+    },
+    "slam": {
+      "on": "event",
+      "event": "drop",
+      "amount": 0.5,
+      "attack": 0,
+      "release": 0.5
+    }
+  }
+}

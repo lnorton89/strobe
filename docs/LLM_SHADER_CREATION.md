@@ -30,7 +30,7 @@ The hard part is not getting an LLM to output GLSL. It is producing **valid, vis
 
 The Editor assistant's engine exists (D1355, `strobe_app::assistant`): a multi-turn conversation whose replies are search-and-replace edits, taken only when accepted. It has no panel yet (U-40).
 
-Still design only: the app panel, the preview slot and its accept and discard buttons, a conversation tied to one scene, revision history, cost estimates and a credential store. The website's From image page has its own path with a visitor's own LLM (D560).
+Still design only: the app panel, the preview slot and its accept and discard buttons, a conversation tied to one scene, revision history and cost estimates. The website's From image page has its own path with a visitor's own LLM (D560).
 
 ## Fit with the current codebase
 

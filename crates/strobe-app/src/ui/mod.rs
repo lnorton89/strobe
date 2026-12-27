@@ -59,6 +59,7 @@
 //! a font, no animation outside [`motion`], and no fixed panel that offers a
 //! resize handle that does nothing.
 
+pub mod ai;
 pub mod audio;
 pub mod band_window;
 pub mod browser;

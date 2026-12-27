@@ -1,0 +1,25 @@
+{
+  "name": "built-in",
+  "channels": {
+    "scene": true,
+    "meta": false,
+    "media": false
+  },
+  "scene": {
+    "ink": [
+      0.95,
+      0.45,
+      0.2
+    ]
+  },
+  "reactions": {
+    "ink": {
+      "on": "band",
+      "band": "mid_high",
+      "follow": "level",
+      "amount": -0.15,
+      "attack": 0.5,
+      "release": 1.5
+    }
+  }
+}

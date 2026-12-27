@@ -1,0 +1,29 @@
+{
+  "name": "built-in",
+  "channels": {
+    "scene": true,
+    "meta": false,
+    "media": false
+  },
+  "scene": {
+    "swirl": 1.0,
+    "ink_amount": 1.0
+  },
+  "reactions": {
+    "swirl": {
+      "on": "band",
+      "band": "mid",
+      "follow": "level",
+      "amount": 0.12,
+      "attack": 0.4,
+      "release": 1.5
+    },
+    "ink_amount": {
+      "on": "event",
+      "event": "drop",
+      "amount": 0.12,
+      "attack": 0.5,
+      "release": 3.0
+    }
+  }
+}

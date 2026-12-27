@@ -1,0 +1,29 @@
+{
+  "name": "built-in",
+  "channels": {
+    "scene": true,
+    "meta": false,
+    "media": false
+  },
+  "scene": {
+    "glow": 1.0,
+    "hue_shift": 0.0
+  },
+  "reactions": {
+    "glow": {
+      "on": "band",
+      "band": "bass",
+      "follow": "level",
+      "amount": 0.24,
+      "attack": 0.25,
+      "release": 1.2
+    },
+    "hue_shift": {
+      "on": "event",
+      "event": "drop",
+      "amount": 0.18,
+      "attack": 0.8,
+      "release": 4.0
+    }
+  }
+}

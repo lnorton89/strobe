@@ -1,9 +1,11 @@
 {
   "TITLE": "Silicon Atlas — GTX 5090 Ti",
   "IMAGE_PATH": "thumbnail.jpg",
-  "DESCRIPTION": "An animated, fictional flagship GPU PCB: processor die, VRAM, VRM power stages, passives, PCIe edge fingers, copper routing, vias, data lanes and moving signal packets. No buffers or textures required.",
+  "DESCRIPTION": "An animated, fictional flagship GPU PCB: processor die, VRAM, VRM power stages, passives, PCIe edge fingers, copper routing, vias, data lanes and moving signal packets. No buffers or textures required. Signal traces respond to the music.",
   "CREDIT": "Original Strobe scene",
   "LICENSE": "MIT",
-  "CONTROLS": [],
+  "CONTROLS": [
+    { "NAME": "signal_gain", "TYPE": "slider smooth", "MIN": 0.5, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.06, "DESCRIPTION": "Brightness of the animated circuit traces.", "UI_GROUP": "signal" }
+  ],
   "TAGS": ["2d", "tech", "geometric", "detailed"]
 }

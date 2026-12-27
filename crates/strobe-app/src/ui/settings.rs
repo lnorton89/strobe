@@ -2,7 +2,7 @@
 // Module:       strobe_app::ui::settings
 // Description:  The settings pane: a category list with search beside one
 //               page of settings at a time (Output, Audio, Appearance,
-//               Library, Remote, Projectors, Shortcuts, About).
+//               Library, Remote, Projectors, AI, Shortcuts, About).
 //
 // Dependencies: egui; super::{form, model, theme, widgets, audio, lan,
 //               projectors, keys, credits}, crate::{commands, session, icon}
@@ -39,6 +39,9 @@
 //!   finds it as "Control another Strobe", which opens this page.
 //! - **Projectors** (`super::projectors`): projector power over PJLink, the
 //!   web page a phone opens, and the projectors' connections (D502).
+//! - **AI** (`super::ai`): the provider the editor's assistant will ask, its
+//!   model and token budget, and the API key, which goes to the system's
+//!   credential store and not to `ui.toml` (D1354).
 //! - **Shortcuts**: the command table as data, so what is advertised is
 //!   what exists, and the shortcut editor (D208). Change waits for a key; a
 //!   key another command holds is named and moved only on a second click;
@@ -53,6 +56,7 @@
 //! The render-scale slider edits a working value and only commits when the
 //! drag ends, because every change reallocates every render target.
 
+use super::ai;
 use super::audio;
 use super::band_window;
 use super::form::{self, Row};
@@ -90,6 +94,8 @@ pub enum SettingsPage {
     Remote,
     /// Projector power (D502).
     Projectors,
+    /// The AI provider and its key (D1354).
+    Ai,
     /// The experimental VR output (M-08).
     Vr,
     /// Keyboard shortcuts.
@@ -100,13 +106,14 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// Every page, in the order the list shows them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Output,
         Self::Audio,
         Self::Appearance,
         Self::Library,
         Self::Remote,
         Self::Projectors,
+        Self::Ai,
         Self::Vr,
         Self::Shortcuts,
         Self::About,
@@ -135,6 +142,7 @@ impl SettingsPage {
             Self::Library => "Library",
             Self::Remote => "Remote",
             Self::Projectors => "Projectors",
+            Self::Ai => "AI",
             Self::Vr => "VR",
             Self::Shortcuts => "Shortcuts",
             Self::About => "About",
@@ -156,6 +164,7 @@ impl SettingsPage {
             Self::Library => Icon::Library,
             Self::Remote => Icon::Mapping,
             Self::Projectors => Icon::Blackout,
+            Self::Ai => Icon::Editor,
             Self::Vr => Icon::Fullscreen,
             Self::Shortcuts => Icon::Keyboard,
             Self::About => Icon::Info,
@@ -174,6 +183,10 @@ impl SettingsPage {
             }
             Self::Projectors => {
                 "Switch the venue's projectors on and off, from here or from a phone."
+            }
+            Self::Ai => {
+                "Connect your own AI provider. The scene editor's assistant, still being built, \
+                 will use it."
             }
             Self::Vr => {
                 "Show the output in a headset through OpenXR. Experimental: it needs a build with VR."
@@ -290,7 +303,7 @@ struct Entry {
 
 /// Every row search finds, in page order. The Shortcuts page's rows are
 /// the commands, matched from [`CommandId::ALL`] instead.
-const INDEX: [Entry; 63] = [
+const INDEX: [Entry; 68] = [
     Entry {
         page: SettingsPage::Output,
         title: OUTPUT_WINDOW,
@@ -532,6 +545,32 @@ const INDEX: [Entry; 63] = [
         page: SettingsPage::Remote,
         title: super::lan::PORT,
         words: "network tcp number 47812",
+    },
+    Entry {
+        page: SettingsPage::Ai,
+        title: ai::PROVIDER,
+        words: "ai llm assistant claude anthropic openai gpt gemini google openrouter ollama \
+                custom server address base url",
+    },
+    Entry {
+        page: SettingsPage::Ai,
+        title: ai::MODEL,
+        words: "ai llm list models",
+    },
+    Entry {
+        page: SettingsPage::Ai,
+        title: ai::BUDGET,
+        words: "ai llm max tokens limit cost answer length",
+    },
+    Entry {
+        page: SettingsPage::Ai,
+        title: ai::KEY,
+        words: "ai llm secret token credential password remove save",
+    },
+    Entry {
+        page: SettingsPage::Ai,
+        title: ai::TEST,
+        words: "ai llm check connect",
     },
     Entry {
         page: SettingsPage::Projectors,
@@ -901,6 +940,7 @@ fn page_scroll(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mu
                     SettingsPage::Projectors => {
                         super::projectors::show(ui, theme, &mut model.projectors, actions);
                     }
+                    SettingsPage::Ai => ai::show(ui, theme, &mut model.ui.llm),
                     SettingsPage::Vr => vr(ui, theme, &model.ui.vr, actions),
                     SettingsPage::Shortcuts => keyboard(
                         ui,

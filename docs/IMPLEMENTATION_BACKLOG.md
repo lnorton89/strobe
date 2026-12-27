@@ -504,7 +504,7 @@
 - **Priority:** P2.
 - **Work:** the Editor's side tab: connect an `Author` from the AI settings, send what is typed with `EditorPanel::excerpts` and the compile error, show the conversation and a proposal's diff with Accept and Discard and its refused blocks, poll once a frame; try the reply format against real providers and local models, and adjust the prompts to what they return.
 - **Acceptance:** a request about a pinned range gets a reply whose edits can be accepted, seen on the show after Save and reload, and undone, with a cloud provider and a local one.
-- **Dependencies:** the AI provider settings; I-17.
+- **Dependencies:** the AI provider settings (D1354, built); I-17.
 
 ## Epic C — SSF, scripting and shader compatibility
 

@@ -1,0 +1,21 @@
+{
+  "name": "built-in",
+  "channels": {
+    "scene": true,
+    "meta": false,
+    "media": false
+  },
+  "scene": {
+    "scale": 5.0
+  },
+  "reactions": {
+    "scale": {
+      "on": "band",
+      "band": "mid",
+      "follow": "level",
+      "amount": 0.16,
+      "attack": 0.15,
+      "release": 0.8
+    }
+  }
+}

@@ -21,6 +21,7 @@ import {
   makeLatest,
   MAX_ZIP_ENTRIES,
   readZip,
+  startupPreset,
   validFileName,
   validImageName,
   validPresetName,
@@ -306,5 +307,14 @@ describe("a share link is bounded like an upload (W-05)", () => {
     const big = bytesToBase64(new Uint8Array(SHARE_IMAGE_BYTES + 1024));
     const own = parseScene({ files: { "main.glsl": MAIN }, images: { "a.png": big } }, LOCAL_BUDGET);
     expect(own?.images?.["a.png"], "kept").toBe(big);
+  });
+});
+
+describe("the preset a scene starts from", () => {
+  it("is the one saved as default, else the look a library scene comes with", () => {
+    expect(startupPreset({ "main.glsl": "", "presets/slow.json": "{}" })).toBeUndefined();
+    const shipped = { "main.glsl": "", "presets/built-in.json": "{}" };
+    expect(startupPreset(shipped)).toBe("built-in");
+    expect(startupPreset({ ...shipped, "presets/default.json": "{}" })).toBe("default");
   });
 });

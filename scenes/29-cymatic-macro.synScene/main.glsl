@@ -8,8 +8,7 @@
 // order (red outside, then orange, yellow, green, cyan, blue inside) and
 // melting into soft blobs and round bokeh where the lens is out of focus. Crisp
 // small white glints sit on the black and on droplets. The footage shows five
-// looks, all of which are here, and `look` picks one or cycles them every few
-// bars with a slow crossfade:
+// looks, all of which are here, and `look` picks one:
 //   ripples  a field of horizontal ridges, thin sharp band, bokeh either side;
 //   rings    concentric rainbow rings round a dark well, seen from above;
 //   cells    a honeycomb of rainbow-filled cells with dark seams;
@@ -37,7 +36,7 @@
 //
 // MOTION. The standing wave breathes and drifts like slow motion. Kicks push the
 // wave phase clock, bass raises the crests, mids turn the pattern, highs
-// sparkle the glints. The look clock counts beats.
+// sparkle the glints.
 
 const float TAU = 6.2831853;
 const vec2 LIGHT = vec2(-0.447, 0.894);
@@ -58,7 +57,7 @@ float kickLevel() {
 
 // Texel 0 - x: scene time, y: flow time, z: wave phase, w: pattern turn.
 // Texel 1 - x: crown spring position, y: velocity, z: last bang pulse.
-// Texel 2 - x: the look clock, in looks (one per `cycle` bars).
+// Texel 2 is reserved.
 // Texels 3 to 6 - the ripples' four wave trains, the same for every pixel of a
 // frame (D1151): xy: direction, z: pitch over k0, w: how high it stands now.
 vec4 trainTexel(float fi, float ph, float turn) {
@@ -74,7 +73,6 @@ vec4 trainTexel(float fi, float ph, float turn) {
 vec4 clockPass() {
     vec4 prev0 = texelFetch(clock, ivec2(0, 0), 0);
     vec4 prev1 = texelFetch(clock, ivec2(1, 0), 0);
-    vec4 prev2 = texelFetch(clock, ivec2(2, 0), 0);
     float kick = kickLevel();
     float mid = clamp(syn_MidLevel, 0.0, 1.0) * reactivity;
     bool fresh = prev0.x <= 0.0;
@@ -95,9 +93,7 @@ vec4 clockPass() {
         float pos = clamp(prev1.x + vel * dt, -0.2, 1.25);
         return vec4(pos, vel, bp, 0.0);
     }
-    if (fresh) { return vec4(0.0); }
-    float bpm = clamp(syn_BPM, 70.0, 180.0);
-    return vec4(prev2.x + dt * bpm / 60.0 / (4.0 * max(cycle, 1.0)), 0.0, 0.0, 0.0);
+    return vec4(0.0);
 }
 
 mat2 rot(float a) {
@@ -564,10 +560,6 @@ void crown(inout vec3 col, vec2 p, float pos, float bid, float high, float T) {
 
 // ------------------------------------------------------------- panel
 
-int seqLook(int i) {
-    return i - (i / 5) * 5;
-}
-
 vec3 lookColor(int L, vec2 p, float T, float ph, float turn, float bass, float coc) {
     if (L == 1) { return ringsLook(p, T, ph, turn, bass, coc); }
     if (L == 2) { return cellsLook(p, T, ph, turn, bass, coc); }
@@ -579,7 +571,6 @@ vec3 lookColor(int L, vec2 p, float T, float ph, float turn, float bass, float c
 vec4 panel() {
     vec4 c0 = texelFetch(clock, ivec2(0, 0), 0);
     vec4 c1 = texelFetch(clock, ivec2(1, 0), 0);
-    vec4 c2 = texelFetch(clock, ivec2(2, 0), 0);
     float T = c0.y;
     float ph = c0.z;
     float turn = c0.w;
@@ -589,24 +580,9 @@ vec4 panel() {
     float bid = floor(splash + 0.05);
 
     vec2 p0 = _uvc;
-    int pick = int(floor(look + 0.5));
-    int la = pick - 1;
-    int lb = la;
-    float lw = 0.0;
-    if (pick == 0) {
-        float c = c2.x;
-        float fi = floor(c);
-        float ff = min(0.25, 2.0 / max(cycle, 1.0));
-        la = seqLook(int(fi));
-        lb = seqLook(int(fi) + 1);
-        lw = smoothstep(0.0, 1.0, clamp((fract(c) - (1.0 - ff)) / ff, 0.0, 1.0));
-    }
-
+    int pick = int(floor(look + 0.5)) - 1;
     float coc = cocAt(p0);
-    vec3 col = lookColor(la, p0, T, ph, turn, bass, coc);
-    if (lw > 0.002) {
-        col = mix(col, lookColor(lb, p0, T, ph, turn, bass, coc), lw);
-    }
+    vec3 col = lookColor(pick, p0, T, ph, turn, bass, coc);
     col += vec3(0.004, 0.005, 0.009) + dome_color * 0.004;
     // Glints and bokeh over everything.
     vec3 gl = discLayer(p0, 0.13, 0.006, coc, 1.3, 0.5 * (0.3 + droplets), high, T);

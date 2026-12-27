@@ -45,6 +45,22 @@ which backend proved a claim.
 
 ### In flight
 
+- **Voronoi Glass controls and faux depth (D1353, 2026-12-27).** Pane colours
+  no longer jump each beat or flash the lead white; the owner preferred the
+  calmer first revision with live music. Scale, tilt, pan, raised/recessed shading,
+  palette, lighting and motion controls plus editable band reactions and a
+  slow beat-synced pan are built. Next:
+  the owner can try the final depth and response live.
+
+- **Library audio reactions (D1351, D1352, 2026-12-27).** All 29 bundled scenes
+  have editable startup reactions to bands, the frequency window or musical
+  events, shipped as a `built-in` preset that the operator's own `default` wins
+  over. Blacklight Carpet and Electric Bloom integrate the controls that react,
+  so a nudge late in a set no longer whirls the picture. Silicon Atlas gains a
+  signal control; Cymatic Macro holds the view chosen in its Look control. The
+  Aurora reference frames were refreshed from CI and the sandbox generation test
+  bakes out Silicon Atlas controls. Next: tune by eye and ear with real music.
+
 - **Pause and step (D1342, D1343, 2026-12-24).** P stops a scene that runs by
   itself on its frame (time, script, audio uniforms and feedback), O draws the
   next one, and an Editor reload while paused comes back at the same instant.
@@ -122,6 +138,12 @@ which backend proved a claim.
   replayed value, and a crash resumes in the middle of a sweep. By tests, on
   headless GL too, and over OSC in the real window on the RX 580 desktop. Left:
   a run with a real controller and music, and a timeline editor (P-32).
+- **AI provider settings (D1354).** *Settings > AI* takes a provider, model,
+  address, token budget and the person's own API key, kept in the system's
+  credential store, with List models and Test connection. Tested against
+  loopback servers, and the Windows 10 Credential Manager round trip with a
+  throwaway value; no real provider or key has been used, and the Keychain and
+  Secret Service are untried. The assistant that uses it is not built yet.
 - **Pinned code in the Editor (D1328, D1329, U-39).** Several parts of a
   scene's code can be pinned, by button or Ctrl+Shift+P, and the code has line
   numbers. This is what the planned assistant will refer to. Verified headless

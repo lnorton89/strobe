@@ -2424,3 +2424,54 @@ aa62ddf, 989..998 with it), so its ceiling (D800) went from 990 to 1005. The
 Editor state, added since, pays the same (1159..1168 without the button,
 1174..1183 with it): 1170 to 1190.
 Not measured: any real GPU.
+
+## Scene audio and fixed Cymatic views (2026-12-27)
+
+Windows, GTX 1080 Ti, native GL 3.3, 1280x720, 90 warmup and 60 timed
+frames, synthetic audio, per-pass programs. Measured separately before and
+after the shader edits; one run each, so the small differences are noisy.
+The benchmark does not apply startup reaction presets and therefore does not
+measure their runtime cost.
+
+| Scene | Before mean | After mean | Change |
+|---|---:|---:|---:|
+| 12-silicon-atlas | 1.14 ms | 1.04 ms | -0.10 ms |
+| 29-cymatic-macro (ripples) | 0.73 ms | 0.64 ms | -0.09 ms |
+
+All five Cymatic views also compiled and rendered at 320x180, each producing
+a different image. These timings do not measure the other views or real audio.
+
+## Voronoi Glass: calm response and faux depth (2026-12-27)
+
+GTX 1080 Ti, Windows native GL 3.3, 1280x720, 90 warmup and 60 timed
+frames, while Strobe was open. Single runs: the original shader was 0.32 ms
+mean (p95 0.57 ms); the calmer intermediate was 0.45 ms (p95 1.27 ms);
+the controls and faux depth were 0.42 ms (p95 1.08 ms), a -0.03 ms mean
+change against that intermediate, or +0.10 ms against the original. The
+small timing differences are noisy with the live app sharing the GPU. The
+bench does not apply startup control reactions. A 120-frame synthetic
+sequence contained no pixels with all RGB channels over 0.9, but is not a
+flash-safety certification or a test against the owner's music.
+
+Scale control follow-up, same GPU and settings with Strobe open: 0.39 ms
+mean before and 0.36 ms after (-0.03 ms); these single runs are noisy. The
+0.5 and 2.0 scale extremes both rendered at 320x180.
+
+Lighting, colour and automated-pan follow-up, same GPU and settings: mean
+0.36 ms before and 0.36 ms after, p95 0.76 and 0.81 ms respectively. The
+bench does not apply the new pan reaction. A combined rotation, softness,
+colour-range and light-angle extreme also rendered at 640x360.
+
+Review follow-up: the border search reaches as far as the glint and bevel read,
+and the spin of 17-blacklight-carpet and the stems of 14-electric-bloom are
+integrated in their clocks. Same GPU and size, 600 timed frames, median of three
+interleaved runs, with Strobe open and a build running, so differences this
+small are noise:
+
+| Scene | Before mean | After mean |
+|---|---|---|
+| 04-voronoi-glass | 0.47 ms | 0.50 ms |
+| 14-electric-bloom | 0.74 ms | 0.82 ms |
+| 17-blacklight-carpet | 0.71 ms | 0.72 ms |
+
+Not measured: any low-end GPU.

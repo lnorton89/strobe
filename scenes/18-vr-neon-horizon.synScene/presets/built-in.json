@@ -1,0 +1,30 @@
+{
+  "name": "built-in",
+  "channels": {
+    "scene": true,
+    "meta": false,
+    "media": false
+  },
+  "scene": {
+    "bar_height": 1.0,
+    "reflections": 0.5
+  },
+  "reactions": {
+    "bar_height": {
+      "on": "band",
+      "band": "bass",
+      "follow": "level",
+      "amount": 0.18,
+      "attack": 0.25,
+      "release": 1
+    },
+    "reflections": {
+      "on": "band",
+      "band": "window",
+      "follow": "level",
+      "amount": 0.12,
+      "attack": 0.5,
+      "release": 1.5
+    }
+  }
+}

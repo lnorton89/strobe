@@ -1,0 +1,30 @@
+{
+  "name": "built-in",
+  "channels": {
+    "scene": true,
+    "meta": false,
+    "media": false
+  },
+  "scene": {
+    "aurora_width": 1.0,
+    "ripples": 0.6
+  },
+  "reactions": {
+    "aurora_width": {
+      "on": "band",
+      "band": "mid",
+      "follow": "level",
+      "amount": 0.12,
+      "attack": 0.8,
+      "release": 2
+    },
+    "ripples": {
+      "on": "band",
+      "band": "high",
+      "follow": "level",
+      "amount": 0.12,
+      "attack": 0.5,
+      "release": 1.5
+    }
+  }
+}

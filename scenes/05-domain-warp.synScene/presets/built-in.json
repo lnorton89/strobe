@@ -1,0 +1,29 @@
+{
+  "name": "built-in",
+  "channels": {
+    "scene": true,
+    "meta": false,
+    "media": false
+  },
+  "scene": {
+    "warp": 4.0,
+    "zoom": 2.5
+  },
+  "reactions": {
+    "warp": {
+      "on": "band",
+      "band": "mid",
+      "follow": "level",
+      "amount": 0.2,
+      "attack": 0.6,
+      "release": 2.0
+    },
+    "zoom": {
+      "on": "event",
+      "event": "breakdown",
+      "amount": -0.12,
+      "attack": 1.0,
+      "release": 4.0
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "name": "built-in",
+  "channels": {
+    "scene": true,
+    "meta": false,
+    "media": false
+  },
+  "scene": {
+    "center": [
+      0.0,
+      0.0
+    ]
+  },
+  "reactions": {
+    "center": {
+      "on": "band",
+      "band": "window",
+      "follow": "level",
+      "amount": 0.12,
+      "attack": 0.3,
+      "release": 1.0,
+      "axes": "x"
+    },
+    "palette_step": {
+      "on": "event",
+      "event": "downbeat",
+      "amount": 0.5,
+      "attack": 0.0,
+      "release": 0.5
+    }
+  }
+}

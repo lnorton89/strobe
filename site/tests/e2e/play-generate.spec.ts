@@ -109,11 +109,34 @@ const framesSeen = (page: Page) =>
     return { frames: seen.frames, worst: seen.worst };
   });
 
-test("the library's scene with no controls is measured while it plays, and can be cancelled", async ({
+test("a library scene with its controls baked in can be measured and cancelled while it plays", async ({
   page,
 }) => {
+  // First verify the real library scene opens, then bake its control into
+  // the shader to exercise generation on the same heavy scene without controls.
   await page.goto("/play/?scene=12-silicon-atlas");
   await expect(compiled(page)).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator("#play-title")).toHaveValue(/silicon/i);
+  const response = await page.request.get("/generated/play/12-silicon-atlas.json");
+  const library = (await response.json()) as StoredScene;
+  const metadata = JSON.parse(library.files["scene.json"] ?? "{}") as {
+    CONTROLS?: { NAME: string; DEFAULT?: number }[];
+    [key: string]: unknown;
+  };
+  const defines = (metadata.CONTROLS ?? [])
+    .map((control) => `#define ${control.NAME} ${(control.DEFAULT ?? 0).toFixed(5)}\n`)
+    .join("");
+  delete metadata.CONTROLS;
+  const files = { ...library.files };
+  delete files["presets/built-in.json"];
+  await openStored(page, {
+    title: library.title,
+    files: {
+      ...files,
+      "main.glsl": `${defines}${files["main.glsl"] ?? ""}`,
+      "scene.json": `${JSON.stringify(metadata, null, 2)}\n`,
+    },
+  });
   await expect(page.locator("#play-title")).toHaveValue(/silicon/i);
   await expect(page.getByText(/^No controls\./)).toBeVisible();
   await expect(generateButton(page)).toHaveText("Generate controls");

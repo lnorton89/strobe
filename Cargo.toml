@@ -70,6 +70,12 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 # native leaf file. The version egui-winit and rfd already bring.
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 clap = { version = "4", features = ["derive"] }
+# The OS credential store, for AI provider keys (D1354): Credential Manager,
+# the Keychain, or the desktop's Secret Service over zbus.
+keyring = "4.2"
+# The layer under it, for the one option its own `Entry` lacks: a Windows
+# credential that stays on the machine.
+keyring-core = "1"
 # Audio: cpal captures, realfft transforms, rtrb carries samples from the
 # audio callback to the analysis thread, arc-swap publishes the result to
 # the render thread, hound reads WAVs for the offline tuning harness.

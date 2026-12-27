@@ -1,0 +1,33 @@
+{
+  "name": "built-in",
+  "channels": {
+    "scene": true,
+    "meta": false,
+    "media": false
+  },
+  "scene": {
+    "coverage": 0.55,
+    "sun": [
+      0.2,
+      0.12
+    ]
+  },
+  "reactions": {
+    "coverage": {
+      "on": "event",
+      "event": "breakdown",
+      "amount": -0.15,
+      "attack": 1.5,
+      "release": 5.0
+    },
+    "sun": {
+      "on": "band",
+      "band": "high",
+      "follow": "level",
+      "amount": 0.12,
+      "attack": 0.6,
+      "release": 2.0,
+      "axes": "y"
+    }
+  }
+}

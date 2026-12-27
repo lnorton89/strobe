@@ -1,0 +1,30 @@
+{
+  "name": "built-in",
+  "channels": {
+    "scene": true,
+    "meta": false,
+    "media": false
+  },
+  "scene": {
+    "sway_amt": 1.0,
+    "pollen": 1.0
+  },
+  "reactions": {
+    "sway_amt": {
+      "on": "band",
+      "band": "mid",
+      "follow": "level",
+      "amount": 0.16,
+      "attack": 0.4,
+      "release": 1.4
+    },
+    "pollen": {
+      "on": "band",
+      "band": "high",
+      "follow": "level",
+      "amount": 0.15,
+      "attack": 0.2,
+      "release": 1
+    }
+  }
+}

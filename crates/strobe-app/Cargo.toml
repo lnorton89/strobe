@@ -31,9 +31,12 @@ strobe-playlist.workspace = true
 strobe-io.workspace = true
 strobe-autocontrol.workspace = true
 strobe-shadertoy = { workspace = true, features = ["net"] }
+# The AI providers behind Settings > AI (D1354).
+strobe-llm = { workspace = true, features = ["net"] }
+# Their keys, in the OS credential store.
+keyring.workspace = true
+keyring-core.workspace = true
 strobe-remote.workspace = true
-# The model's side of the Editor assistant (D1355).
-strobe-llm.workspace = true
 strobe-net.workspace = true
 # Projector power from Settings > Projectors, and its web page (D502).
 strobe-projector.workspace = true

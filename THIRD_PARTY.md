@@ -30,7 +30,7 @@ Compiled into `strobe.exe`, beside those the crates below carry. The licence is 
 
 ## Crates
 
-Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc`), 282 in all, with the licence its authors published it under. The release zip's `THIRD-PARTY-NOTICES.txt` has each one's version and full licence text.
+Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc`), 289 in all, with the licence its authors published it under. The release zip's `THIRD-PARTY-NOTICES.txt` has each one's version and full licence text.
 
 | Crate | Licence | Source |
 |---|---|---|
@@ -40,6 +40,7 @@ Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc
 | accesskit_winit | Apache-2.0 | https://github.com/AccessKit/accesskit |
 | adler2 | 0BSD OR MIT OR Apache-2.0 | https://github.com/oyvindln/adler2 |
 | ahash | MIT OR Apache-2.0 | https://github.com/tkaitchuck/ahash |
+| aho-corasick | Unlicense OR MIT | https://github.com/BurntSushi/aho-corasick |
 | allocator-api2 | MIT OR Apache-2.0 | https://github.com/zakarumych/allocator-api2 |
 | anstream | MIT OR Apache-2.0 | https://github.com/rust-cli/anstyle |
 | anstyle | MIT OR Apache-2.0 | https://github.com/rust-cli/anstyle |
@@ -157,6 +158,8 @@ Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc
 | jiff-core | Unlicense OR MIT | https://github.com/BurntSushi/jiff |
 | jiff-tzdb | Unlicense OR MIT | https://github.com/BurntSushi/jiff |
 | jiff-tzdb-platform | Unlicense OR MIT | https://github.com/BurntSushi/jiff |
+| keyring | MIT OR Apache-2.0 | https://github.com/open-source-cooperative/keyring-rs |
+| keyring-core | MIT OR Apache-2.0 | https://github.com/open-source-cooperative/keyring-core |
 | kurbo | Apache-2.0 OR MIT | https://github.com/linebender/kurbo |
 | lazy_static | MIT OR Apache-2.0 | https://github.com/rust-lang-nursery/lazy-static.rs |
 | libc | MIT OR Apache-2.0 | https://github.com/rust-lang/libc |
@@ -212,6 +215,9 @@ Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc
 | raw-window-handle | MIT OR Apache-2.0 OR Zlib | https://github.com/rust-windowing/raw-window-handle |
 | read-fonts | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations |
 | realfft | MIT | https://github.com/HEnquist/realfft |
+| regex | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
+| regex-automata | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
+| regex-syntax | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
 | relative-path | MIT OR Apache-2.0 | https://github.com/udoprog/relative-path |
 | rfd | MIT | https://github.com/PolyMeilex/rfd |
 | ring | Apache-2.0 AND ISC | https://github.com/briansmith/ring |
@@ -292,6 +298,7 @@ Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc
 | windows-implement | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | windows-interface | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | windows-link | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| windows-native-keyring-store | MIT OR Apache-2.0 | https://github.com/open-source-cooperative/windows-native-keyring-store |
 | windows-numerics | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | windows-result | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | windows-strings | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |

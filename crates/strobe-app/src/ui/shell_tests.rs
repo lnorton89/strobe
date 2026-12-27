@@ -1479,6 +1479,8 @@ struct Drawn {
     staged_modified: usize,
     /// What the live scene's controls react to, by name (D1224).
     reactions: Vec<(String, strobe_scene::control::Reaction)>,
+    /// Whether nothing was ever asked of the AI page's store or provider.
+    llm_untouched: bool,
 }
 
 /// A widget that held keyboard focus at the end of a frame (U-10).
@@ -2244,6 +2246,7 @@ fn draw_core(
     let live_modified = crate::ui::control_undo::modified(&bank);
     let staged_modified = crate::ui::control_undo::modified(&staged_bank);
     Ok(Drawn {
+        llm_untouched: ui_state.llm.untouched(),
         early,
         live_modified,
         staged_modified,
@@ -3061,6 +3064,7 @@ fn draw_viewer(how: crate::desktop::Staged, size: (f32, f32), frames: usize) -> 
         shapes = pass.shapes;
     }
     Ok(Drawn {
+        llm_untouched: true,
         early: None,
         live_modified: 0,
         reactions: Vec::new(),
@@ -3326,6 +3330,67 @@ fn the_gamepads_picture_when_asked() -> Result<()> {
     };
     let mut drawn = draw(scenario, size, 20)?;
     shoot(&mut drawn, size, &PathBuf::from(dir).join("gamepads.png"))?;
+    Ok(())
+}
+
+#[test]
+fn the_ai_settings_page_draws_its_rows_and_an_address_only_where_one_is_given() -> Result<()> {
+    use crate::ui::settings::SettingsPage;
+    crate::ui::form::ROWS.with_borrow_mut(Vec::clear);
+    let scenario = Scenario {
+        settings_page: Some(SettingsPage::Ai),
+        panes: &[Pane::Settings],
+        ..BASE
+    };
+    let drawn = draw(scenario, (1600.0, 2400.0), 4)?;
+    let lines: Vec<String> = texts(&drawn)
+        .into_iter()
+        .map(|(_, line, _)| line.trim().to_string())
+        .collect();
+    for wanted in [
+        "AI provider",
+        "API key",
+        "Model",
+        "List models",
+        "Test connection",
+    ] {
+        assert!(
+            lines.iter().any(|line| line == wanted),
+            "{wanted:?} is drawn: {lines:?}"
+        );
+    }
+    let rows = crate::ui::form::ROWS.with_borrow_mut(std::mem::take);
+    assert!(
+        !rows.iter().any(|row| row == "Server address"),
+        "Anthropic has one address: {rows:?}"
+    );
+    Ok(())
+}
+
+/// The AI page is the only thing that reads the key store, starts a thread or
+/// looks for an answer: a frame without it on screen does none of that.
+#[test]
+fn the_ai_settings_do_no_work_while_their_page_is_not_shown() -> Result<()> {
+    use crate::ui::settings::SettingsPage;
+    for (page, panes) in [
+        (None, &[] as &[Pane]),
+        (Some(SettingsPage::Output), &[Pane::Settings]),
+    ] {
+        let scenario = Scenario {
+            settings_page: page,
+            panes,
+            ..BASE
+        };
+        let drawn = draw(scenario, (1600.0, 900.0), 8)?;
+        assert!(drawn.llm_untouched, "{page:?} left the AI settings alone");
+    }
+    let scenario = Scenario {
+        settings_page: Some(SettingsPage::Ai),
+        panes: &[Pane::Settings],
+        ..BASE
+    };
+    let drawn = draw(scenario, (1600.0, 900.0), 4)?;
+    assert!(!drawn.llm_untouched, "the page itself asks the store");
     Ok(())
 }
 

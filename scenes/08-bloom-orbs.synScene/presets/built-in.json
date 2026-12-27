@@ -1,0 +1,29 @@
+{
+  "name": "built-in",
+  "channels": {
+    "scene": true,
+    "meta": false,
+    "media": false
+  },
+  "scene": {
+    "bloom": 1.4,
+    "orbit": 0.25
+  },
+  "reactions": {
+    "bloom": {
+      "on": "band",
+      "band": "high",
+      "follow": "level",
+      "amount": 0.2,
+      "attack": 0.2,
+      "release": 0.8
+    },
+    "orbit": {
+      "on": "event",
+      "event": "drop",
+      "amount": 0.15,
+      "attack": 0.4,
+      "release": 3.0
+    }
+  }
+}

@@ -606,6 +606,8 @@ pub struct UiState {
     pub lan: crate::prefs::LanPref,
     /// Sharing the output through Spout and NDI (D570).
     pub sharing: SharingUi,
+    /// The AI provider's settings, and what is being asked of it (D1354).
+    pub llm: super::ai::LlmUi,
     /// The VR output's choices and state (M-08).
     pub vr: crate::vr_settings::VrUi,
     /// What the "Control another Strobe" form remembers (D294). Saved.
@@ -680,7 +682,13 @@ impl UiState {
     /// The state saved in the preferences file, with the writer running.
     /// Reads the file (blocking), so it belongs at start-up only.
     pub fn load() -> Self {
-        Self::load_from(crate::prefs::path())
+        let mut state = Self::load_from(crate::prefs::path());
+        // Only the app reaches the real credential store: every other way of
+        // making this state keeps keys in memory.
+        state.llm.use_store(std::sync::Arc::new(
+            crate::llm_settings::SystemKeys::default(),
+        ));
+        state
     }
 
     /// [`Self::load`] from the file at `path`.
@@ -778,6 +786,7 @@ impl UiState {
         let mut state = Self {
             panes: prefs.to_panes(),
             sharing: SharingUi::from_saved(prefs.sharing.clone()),
+            llm: super::ai::LlmUi::new(prefs.llm.clone()),
             vr: crate::vr_settings::VrUi::from_saved(prefs.vr.clone(), crate::vr_settings::BUILT),
             browser: BrowserState {
                 query: prefs.browser.query.clone(),
@@ -938,6 +947,7 @@ impl UiState {
         };
         prefs.output.clone_from(&self.output);
         prefs.lan.clone_from(&self.lan);
+        prefs.llm.clone_from(&self.llm.pref);
         prefs.prerender = crate::prefs::PrerenderPref {
             enabled: self.prerender.enabled,
         };
@@ -1207,6 +1217,7 @@ impl UiState {
         self.output.adaptive.hash(&mut hasher);
         self.output.monitor.hash(&mut hasher);
         self.lan.hash(&mut hasher);
+        self.llm.pref.hash(&mut hasher);
         self.sharing.saved.hash(&mut hasher);
         self.vr.saved.hash_into(&mut hasher);
         hash_shown(&self.audio, &mut hasher);
@@ -1416,6 +1427,12 @@ pub(in crate::ui) mod tests {
             sharing: prefs::SharingPref {
                 senders: vec![sender],
                 size: Some([1280, 720]),
+            },
+            llm: prefs::LlmPref {
+                provider: "custom".to_string(),
+                model: "a-model".to_string(),
+                base_url: "https://llm.example/v1".to_string(),
+                max_tokens: Some(4096),
             },
             vr: prefs::VrPref {
                 mode: prefs::VrChoice::Dome,

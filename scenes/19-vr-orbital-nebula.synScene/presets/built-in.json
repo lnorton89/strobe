@@ -1,0 +1,30 @@
+{
+  "name": "built-in",
+  "channels": {
+    "scene": true,
+    "meta": false,
+    "media": false
+  },
+  "scene": {
+    "nebula": 1.0,
+    "motes": 0.55
+  },
+  "reactions": {
+    "nebula": {
+      "on": "band",
+      "band": "mid",
+      "follow": "level",
+      "amount": 0.12,
+      "attack": 0.8,
+      "release": 2
+    },
+    "motes": {
+      "on": "band",
+      "band": "high",
+      "follow": "level",
+      "amount": 0.15,
+      "attack": 0.4,
+      "release": 1.5
+    }
+  }
+}
