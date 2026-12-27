@@ -244,8 +244,10 @@ pub(super) struct PulseThread {
 impl Drop for PulseThread {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        if let Some(t) = self.thread.take()
+            && t.join().is_err()
+        {
+            log::warn!("sound server capture thread stopped unexpectedly");
         }
     }
 }
@@ -313,7 +315,9 @@ pub(super) fn open(
                         }
                     }
                 }
-                let _ = tx.send(Ok(()));
+                if tx.send(Ok(())).is_err() {
+                    return Ok(());
+                }
                 while !worker_stop.load(Ordering::Acquire) {
                     mainloop.iterate(false);
                     if stream.get_state() != StreamState::Ready
@@ -340,6 +344,7 @@ pub(super) fn open(
                                     let choice =
                                         ChannelPick::from_bits(worker_pick.load(Ordering::Relaxed));
                                     for frame in samples.as_chunks::<2>().0.iter() {
+                                        // A full ring drops samples rather than blocking capture.
                                         let _ = producer.push(mix_frame(frame, choice, |s| s));
                                     }
                                 }
@@ -347,11 +352,12 @@ pub(super) fn open(
                         }
                         stream.discard().map_err(error)?;
                     }
-                    thread::sleep(Duration::from_millis(2));
+                    thread::sleep(Duration::from_millis(5));
                 }
                 Ok(())
             };
             if let Err(e) = run() {
+                // After opening, the receiver is gone; the worker sees `failed`.
                 let _ = tx.send(Err(e));
                 worker_failed.store(true, Ordering::Release);
             }
