@@ -12,11 +12,6 @@ summary line: every branch edited it, so every merge conflicted there
 
 ## Now
 
-- Linux audio routing: the build guide now explains how to select an output
-  monitor through the sound server and the external routing needed for one
-  application. Next: implement sound-server monitor and application selection
-  in Strobe and verify capture on Linux; those features are not implemented yet.
-
 **Owner goal:** a working, testable, benchmarkable VJ engine, down to an
 OpenGL 3.3 floor. Prefer measured improvements and explicit acceptance tests over
 speculative tuning. "Compiled" is not "verified": say which machine and
@@ -60,7 +55,9 @@ which backend proved a claim.
 - **Library audio reactions (D1351, D1352, 2026-12-27).** All 29 bundled scenes
   have editable startup reactions to bands, the frequency window or musical
   events. Silicon Atlas gains a signal control; Cymatic Macro holds the view
-  chosen in its Look control. Next: tune by eye and ear with real music.
+  chosen in its Look control. The Aurora reference frames were refreshed from
+  CI and the sandbox generation test bakes out Silicon Atlas controls. Next:
+  tune by eye and ear with real music.
 
 - **Pause and step (D1342, D1343, 2026-12-24).** P stops a scene that runs by
   itself on its frame (time, script, audio uniforms and feedback), O draws the
