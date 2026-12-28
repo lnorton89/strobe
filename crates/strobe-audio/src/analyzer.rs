@@ -647,8 +647,22 @@ impl Analyzer {
         self.clock_grid.set_outside(true);
     }
 
+    /// Holds the tempo at the `bpm` the operator set, until
+    /// [`Analyzer::clear_manual_tempo`]. Unlike [`Analyzer::set_bpm`] there
+    /// is no clock behind it, so the beat and the bar are still heard in the
+    /// music (D1364).
+    pub fn hold_bpm(&mut self, bpm: f32) {
+        self.tempo.set_manual(bpm);
+    }
+
+    /// Whether a tapped tempo is rounded to a whole BPM (D1364).
+    pub fn set_round_taps(&mut self, round: bool) {
+        self.tempo.set_round_taps(round);
+    }
+
     /// Puts the beat grid at `beat_in_bar` (0 to 4) of the nearest bar: an
-    /// outside clock's Start or Song Position (P-20).
+    /// outside clock's Start or Song Position (P-20), or the operator saying
+    /// "this is beat one" (D1364).
     pub fn sync_beat_in_bar(&mut self, beat_in_bar: f64) {
         self.grid.set_phase(beat_in_bar);
         self.clock_grid.set_phase(beat_in_bar);

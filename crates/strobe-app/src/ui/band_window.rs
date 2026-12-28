@@ -23,6 +23,7 @@ use super::form::{self, Row};
 use super::model::{Action, AudioPanel};
 use super::theme::{self, SPACE_XS};
 use super::widgets;
+use crate::icon::Icon;
 use crate::palette::Palette;
 use egui::{CornerRadius, Rect, Sense, Stroke, Ui};
 use strobe_audio::window::{Edge, Pick, Window};
@@ -60,10 +61,9 @@ fn hertz(hz: f32) -> String {
 pub fn show(ui: &mut Ui, theme: &Palette, audio: &AudioPanel<'_>, actions: &mut Vec<Action>) {
     form::group(ui, theme, WINDOW, |group| {
         group.row(
-            Row::new(WINDOW).description(
-                "A band of your own beside the five. A control follows it when its Band is \
-                 set to Window (right-click a control, React to the music). It changes \
-                 nothing else a scene hears.",
+            Row::new(WINDOW).icon(Icon::Audio).description(
+                "Your own band. Right-click a control, choose React to the music, then set Band \
+                 to Window.",
             ),
             |ui| {
                 let (low, high) = audio.window.heard(audio.sample_rate);
@@ -258,7 +258,7 @@ fn paint(ui: &Ui, theme: &Palette, audio: &AudioPanel<'_>, rect: Rect) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(
         rect,
-        CornerRadius::same(theme::RADIUS),
+        CornerRadius::same(theme::radius()),
         theme::rgb(theme.app),
     );
     let x_of = |hz: f32| rect.left() + Window::place(hz) * rect.width();
@@ -326,7 +326,7 @@ fn paint(ui: &Ui, theme: &Palette, audio: &AudioPanel<'_>, rect: Rect) {
     painter.hline(low..=high, y, Stroke::new(2.0, theme::rgb(theme.text)));
     painter.rect_stroke(
         rect,
-        CornerRadius::same(theme::RADIUS),
+        CornerRadius::same(theme::radius()),
         Stroke::new(1.0, theme::rgb(theme.border)),
         egui::StrokeKind::Inside,
     );

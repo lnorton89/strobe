@@ -356,7 +356,7 @@ fn result(ui: &mut Ui, theme: &Palette, thumbs: &mut super::thumbs::Thumbs, item
 fn picture(ui: &mut Ui, theme: &Palette, thumbs: &mut super::thumbs::Thumbs, item: &ResultItem) {
     let size = egui::vec2(RESULT_PICTURE, RESULT_PICTURE * 9.0 / 16.0);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let radius = egui::CornerRadius::same(theme::RADIUS);
+    let radius = egui::CornerRadius::same(theme::radius());
     let painter = ui.painter_at(rect);
     match item.thumbnail.as_deref().and_then(|path| thumbs.get(path)) {
         Some((texture, image)) => {

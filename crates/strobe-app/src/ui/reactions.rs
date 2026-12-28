@@ -260,7 +260,7 @@ pub fn editor(
     let frame = egui::Frame::new()
         .fill(theme::rgb(theme.panel))
         .stroke(egui::Stroke::new(1.0, theme::rgb(theme.accent)))
-        .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+        .corner_radius(egui::CornerRadius::same(theme::radius()))
         .inner_margin(theme::margin_xy(SPACE_SM, SPACE_SM));
     let drawn = frame.show(ui, |ui| {
         ui.push_id(("reaction", index), |ui| {
@@ -731,13 +731,13 @@ fn drawing(
             egui::Role::Button,
             "Shape of the movement",
             None,
-            egui::CornerRadius::same(theme::RADIUS),
+            egui::CornerRadius::same(theme::radius()),
         );
     }
     let painter = ui.painter_at(rect);
     painter.rect_filled(
         rect,
-        egui::CornerRadius::same(theme::RADIUS),
+        egui::CornerRadius::same(theme::radius()),
         theme::rgb(theme.app),
     );
     let inside = rect.shrink2(egui::vec2(SPACE_SM, SPACE_SM));
@@ -793,7 +793,7 @@ fn drawing(
     painter.circle_filled(dot, 3.5, theme::rgb(theme.accent));
     if response.has_focus() {
         // Again, over the drawing's own ground.
-        widgets::focus_ring(ui, &response, egui::CornerRadius::same(theme::RADIUS));
+        widgets::focus_ring(ui, &response, egui::CornerRadius::same(theme::radius()));
     }
     if !offered.is_empty() {
         // Hung on the drawing for its tooltip; the menu above is the answer.

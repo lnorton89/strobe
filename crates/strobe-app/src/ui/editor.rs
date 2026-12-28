@@ -603,7 +603,7 @@ fn pin_chip(ui: &mut Ui, theme: &Palette, pin: &Pin) -> (bool, bool) {
         id.with("remove"),
         egui::Sense::click(),
     );
-    let radius = egui::CornerRadius::same(theme::RADIUS);
+    let radius = egui::CornerRadius::same(theme::radius());
     let painter = ui.painter();
     painter.rect_filled(rect, radius, theme::rgb(theme.raised));
     for part in [&go, &cross] {

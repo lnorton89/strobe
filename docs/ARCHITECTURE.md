@@ -43,7 +43,7 @@ A Cargo workspace of twenty crates. The rules that matter:
 | [`strobe-web`](../crates/strobe-web/README.md) | The website's `/play` sandbox engine: the scene player on a browser's WebGL2 canvas and the audio DSP, compiled to wasm. |
 | [`strobe-bench`](../crates/strobe-bench/README.md) | Renders every scene in `scenes/`, times it, and writes frames, a contact sheet and `results.md`. |
 | [`strobe-conventions`](../crates/strobe-conventions/README.md) | The house rules as tests: file headers, the `unsafe` boundary, the crate layers, the toolchain pin, the docs' links and decision numbers. |
-| [`xtask`](../crates/xtask/README.md) | `cargo xtask ci`, `changelog`, `bench`, `corpus`, `symbolicate`, `brand`, `credits`, `decisions`, and the release package's `package`, `package-check`, `rc` and `sbom-native`. |
+| [`xtask`](../crates/xtask/README.md) | `cargo xtask ci`, `changelog`, `bench`, `corpus`, `symbolicate`, `brand`, `credits`, `decisions`, `nightly-notes`, and the release package's `package`, `package-check`, `rc` and `sbom-native`. |
 
 ### Graphics: native OpenGL, ANGLE as the fallback
 
@@ -124,7 +124,7 @@ crates/
 ├── strobe-capture      Webcams for syn_Media: listing, a capture thread with a watchdog and reconnect by name, RGBA conversion (no GL)
 ├── strobe-output       Sharing the finished picture (NDI, Spout): the output frame, BGRA and UYVY packing, the sender seam and its failure policy (no GL)
 ├── strobe-web          The website's /play sandbox: the scene player on a WebGL2 canvas and the audio DSP, as wasm
-└── xtask               `cargo xtask`: CI lanes, changelog, release-notes, bench, corpus, symbolicate, brand, credits, decisions, rc (a dev tool, not shipped)
+└── xtask               `cargo xtask`: CI lanes, changelog, release-notes, nightly-notes, bench, corpus, symbolicate, brand, credits, decisions, rc (a dev tool, not shipped)
 ```
 
 (`vendor/` holds third-party crates carried with a fix of ours, wired in by

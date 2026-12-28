@@ -38,6 +38,18 @@ you build Strobe from source ([BUILDING.md](BUILDING.md), "Linux"; settings and 
 Direct3D 11. Strobe picks one by itself; see
 *Graphics* below.
 
+### Nightly builds
+
+A nightly is Strobe as it is on `master`, for trying a fix before its release.
+They are on the [releases page](https://github.com/lnorton89/strobe/releases),
+marked *Pre-release* and named `nightly-<date>-<commit>`. Each lists what changed
+since the nightly before, and since the last release, with links to the pull
+requests and commits.
+
+Nobody tries a nightly on a real machine first, so do not take one to a show. It
+uses the same settings as the release you have. Only the newest fourteen are kept.
+*Settings > About* says which build you are running.
+
 ### Updating to a new version
 
 A release unzips into a folder named for its version, so a new one lands
@@ -95,7 +107,8 @@ screen until you ask.
 
 - Nothing plays on the very first start: the preview says *No scene
   playing* until you click a scene's card. The scene you last played is
-  reopened on later launches. Strobe always opens on the **Library** view.
+  reopened on later launches. Strobe opens on the **Library** view, unless
+  *Settings > Appearance > Open on* says another.
 - **Scenes are prerendered.** For the first several seconds after launch
   (and after the library is refreshed) Strobe compiles every scene in the
   background, one at a time, so playing a scene for the first time does
@@ -114,15 +127,18 @@ screen until you ask.
   last command) or another computer. An output that is minimised wakes no
   display by itself. Otherwise Windows' own power settings
   apply.
-- **Right-click the live preview** to keep the output window above every other
-  window, for a show run from one screen. It lasts until Strobe closes, and rests
-  while the output is fullscreen, so Alt+Tab still brings the controls up.
+- **With one screen**, use *Settings > Output > Arrange windows*, or right-click
+  the live preview. *Side by side* puts the controls on the left and the output on
+  the right; *Corner* maximises the controls with a small output on top. *Keep on
+  top* holds the output or the controls above other windows, except while the
+  output is fullscreen. On a Wayland desktop, use the desktop's own tiling.
 - The window is Synesthesia's three columns. The **rail** on the left
   switches the main view: **Library** (the scene library, the default),
   **Controls** (the playing scene's controls at full size), **Import** (a
   Shadertoy shader), **Playlist**,
   **Editor** (the scene's code), **Mappings** (MIDI, game controllers, OSC, macros),
-  **Diagnostics** and **Settings**. In a narrow window the rail shows its
+  **Diagnostics** and **Settings**. The button at its top collapses it to
+  icons, which open again under the pointer; a narrow window always has the
   icons only. The **panel**
   on the right stays whatever the view is: the live preview, a status strip
   (output, fullscreen, frame rate, audio level and tempo, and a snapshot
@@ -381,7 +397,12 @@ recording device.
   breakdowns are called, and new songs. Raise it if they are missed; lower
   it if they come when nothing happened. A mix that holds one tempo with no
   gap between songs is not heard as a new song: use the New song command.
-- **Settings > Audio > Tempo reading** says which octave of the tempo to
+- **The tempo** follows the music (*Auto*) until you tap it (*Tap*) or set a
+  BPM (*Manual*); choose *Auto* to follow the music again. *MIDI* follows a
+  clock from a mixer or sequencer. Click the BPM beside BLACKOUT for these, for
+  one BPM up or down, half and double, and *Beat one*, which lines the bars up.
+  *Settings > Audio > Tempo* has the same, and can round taps to a whole BPM.
+- **Settings > Audio > Half or double time** says which octave of the tempo to
   prefer when music can be felt at two speeds, such as drum and bass at 87
   or 174 BPM. *Automatic* picks the one a person would tap; *Prefer the
   faster reading* or *Prefer the slower reading* leans the other way when
@@ -396,6 +417,18 @@ recording device.
   smoothly, so scenes keep moving without flashing on a beat the room
   cannot hear. Use it for a show with
   no microphone.
+
+## How the window looks
+
+**Settings > Appearance** has seventeen themes, dark and light. Rest the pointer
+on one to see the window in it, and click to keep it. *Customise* changes the
+chosen theme's accent, background tint, brightness, text contrast and corners.
+Each theme keeps its own changes, and *Reset this theme* takes them off. To write
+a theme of your own, put a `.toml` file in `themes\` in Strobe's data folder; the
+shipped ones in `crates/strobe-app/assets/themes.toml` show the format.
+
+The same page has the interface size, density, the sidebar, a clock, the help bar,
+tooltips, and what Strobe opens on.
 
 ## The output
 

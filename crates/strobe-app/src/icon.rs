@@ -146,6 +146,38 @@ pub enum Icon {
     Hold,
     /// The Editor assistant: a speech bubble with two lines of text.
     Chat,
+    /// Tap: a finger on a point.
+    Tap,
+    /// The sidebar: a window with its left column marked off.
+    Sidebar,
+    /// Kept in place, or on top: a drawing pin.
+    Pin,
+    /// A dark theme: a crescent.
+    Moon,
+    /// A light theme: a sun with its rays.
+    Sun,
+    /// Edit: a pencil.
+    Edit,
+    /// Delete: a bin.
+    Delete,
+    /// Save: a disk.
+    Save,
+    /// A layout: a window split in panes.
+    Layout,
+    /// Motion: three trails behind a dot.
+    Motion,
+    /// The size of things: a large and a small T.
+    TextSize,
+    /// How tightly rows are packed: three lines.
+    Density,
+    /// Less: a minus.
+    Minus,
+    /// Tempo: a dial with its needle.
+    Tempo,
+    /// Beat one: a 1 in a box.
+    BeatOne,
+    /// Contrast: a disc, half filled.
+    Contrast,
 }
 
 /// One stroked part of an icon, in grid space.
@@ -398,6 +430,105 @@ impl Icon {
                 Seg::Open(&[(5.0, 6.0), (11.0, 6.0)]),
                 Seg::Open(&[(5.0, 8.5), (9.0, 8.5)]),
             ],
+            Self::Tap => &[
+                Seg::Circle(8.0, 5.0, 2.8),
+                Seg::Open(&[(8.0, 5.0), (8.0, 13.5)]),
+                Seg::Open(&[(4.0, 10.5), (8.0, 13.5), (12.0, 10.5)]),
+            ],
+            Self::Sidebar => &[
+                Seg::Closed(&[(2.5, 3.0), (13.5, 3.0), (13.5, 13.0), (2.5, 13.0)]),
+                Seg::Open(&[(6.0, 3.0), (6.0, 13.0)]),
+            ],
+            Self::Pin => &[
+                Seg::Closed(&[
+                    (5.5, 2.5),
+                    (10.5, 2.5),
+                    (10.5, 6.5),
+                    (12.0, 9.0),
+                    (4.0, 9.0),
+                    (5.5, 6.5),
+                ]),
+                Seg::Open(&[(8.0, 9.0), (8.0, 13.5)]),
+            ],
+            Self::Moon => &[
+                Seg::Arc(8.0, 8.0, 5.5, 0.4, 4.7),
+                Seg::Open(&[(8.0, 2.5), (7.5, 6.5), (10.0, 9.5), (13.0, 10.1)]),
+            ],
+            Self::Sun => &[
+                Seg::Circle(8.0, 8.0, 2.6),
+                Seg::Open(&[(8.0, 1.8), (8.0, 3.4)]),
+                Seg::Open(&[(8.0, 12.6), (8.0, 14.2)]),
+                Seg::Open(&[(1.8, 8.0), (3.4, 8.0)]),
+                Seg::Open(&[(12.6, 8.0), (14.2, 8.0)]),
+            ],
+            Self::Edit => &[
+                Seg::Closed(&[
+                    (3.0, 13.0),
+                    (3.5, 10.0),
+                    (10.5, 3.0),
+                    (13.0, 5.5),
+                    (6.0, 12.5),
+                ]),
+                Seg::Open(&[(8.8, 4.7), (11.3, 7.2)]),
+            ],
+            Self::Delete => &[
+                Seg::Open(&[(2.8, 4.5), (13.2, 4.5)]),
+                Seg::Open(&[(6.0, 4.5), (6.0, 2.5), (10.0, 2.5), (10.0, 4.5)]),
+                Seg::Open(&[(4.2, 4.5), (4.8, 13.5), (11.2, 13.5), (11.8, 4.5)]),
+            ],
+            Self::Save => &[
+                Seg::Closed(&[
+                    (2.8, 2.8),
+                    (10.8, 2.8),
+                    (13.2, 5.2),
+                    (13.2, 13.2),
+                    (2.8, 13.2),
+                ]),
+                Seg::Circle(8.0, 9.8, 1.6),
+                Seg::Open(&[(5.0, 2.8), (5.0, 5.8), (9.5, 5.8), (9.5, 2.8)]),
+            ],
+            Self::Layout => &[
+                Seg::Closed(&[(2.5, 3.0), (13.5, 3.0), (13.5, 13.0), (2.5, 13.0)]),
+                Seg::Open(&[(8.0, 3.0), (8.0, 13.0)]),
+                Seg::Open(&[(8.0, 8.0), (13.5, 8.0)]),
+            ],
+            Self::Motion => &[
+                Seg::Circle(10.8, 8.0, 2.7),
+                Seg::Open(&[(2.5, 5.0), (7.0, 5.0)]),
+                Seg::Open(&[(2.5, 8.0), (5.8, 8.0)]),
+                Seg::Open(&[(2.5, 11.0), (7.0, 11.0)]),
+            ],
+            Self::TextSize => &[
+                Seg::Open(&[(5.5, 3.5), (13.5, 3.5)]),
+                Seg::Open(&[(9.5, 3.5), (9.5, 12.5)]),
+                Seg::Open(&[(2.5, 7.5), (6.5, 7.5)]),
+                Seg::Open(&[(4.5, 7.5), (4.5, 12.5)]),
+            ],
+            Self::Density => &[
+                Seg::Open(&[(2.5, 3.5), (13.5, 3.5)]),
+                Seg::Open(&[(2.5, 8.0), (13.5, 8.0)]),
+                Seg::Open(&[(2.5, 12.5), (13.5, 12.5)]),
+            ],
+            Self::Minus => &[Seg::Open(&[(3.0, 8.0), (13.0, 8.0)])],
+            Self::Tempo => &[
+                Seg::Arc(8.0, 9.5, 5.5, 2.8, 6.62),
+                Seg::Open(&[(8.0, 10.0), (11.0, 5.8)]),
+                Seg::Dot(8.0, 10.0),
+            ],
+            Self::BeatOne => &[
+                Seg::Closed(&[(2.8, 2.8), (13.2, 2.8), (13.2, 13.2), (2.8, 13.2)]),
+                Seg::Open(&[(6.5, 6.0), (8.3, 5.0), (8.3, 11.0)]),
+            ],
+            Self::Contrast => &[
+                Seg::Circle(8.0, 8.0, 5.6),
+                Seg::Solid(&[
+                    (8.0, 2.4),
+                    (11.9, 4.1),
+                    (13.6, 8.0),
+                    (11.9, 11.9),
+                    (8.0, 13.6),
+                ]),
+            ],
         }
     }
 }
@@ -447,7 +578,7 @@ mod tests {
     /// Every icon the enum names, so a new variant is drawn by the tests
     /// below without anyone remembering to add it. Kept in declaration
     /// order: the check below reads each entry's discriminant.
-    const ALL: [Icon; 43] = [
+    const ALL: [Icon; 59] = [
         Icon::Perform,
         Icon::Library,
         Icon::Playlist,
@@ -491,6 +622,22 @@ mod tests {
         Icon::Keyboard,
         Icon::Hold,
         Icon::Chat,
+        Icon::Tap,
+        Icon::Sidebar,
+        Icon::Pin,
+        Icon::Moon,
+        Icon::Sun,
+        Icon::Edit,
+        Icon::Delete,
+        Icon::Save,
+        Icon::Layout,
+        Icon::Motion,
+        Icon::TextSize,
+        Icon::Density,
+        Icon::Minus,
+        Icon::Tempo,
+        Icon::BeatOne,
+        Icon::Contrast,
     ];
 
     // `ALL` names each icon exactly once, checked when the tests are

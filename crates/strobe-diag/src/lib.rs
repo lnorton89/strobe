@@ -84,6 +84,7 @@ pub mod stall;
 pub mod system;
 pub mod threads;
 mod unexplained;
+pub mod work_area;
 
 pub use panic_hook::install_panic_hook;
 

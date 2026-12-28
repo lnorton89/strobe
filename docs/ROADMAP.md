@@ -45,6 +45,21 @@ which backend proved a claim.
 
 ### In flight
 
+- **Tempo, themes, Settings and one screen (D1364 to D1369, 2026-12-27).** From
+  the owner's list and a user's report. The tempo has Auto, Tap, Manual and MIDI,
+  with steps, in the transport strip and in Settings; a tap no longer holds until
+  a restart. The sidebar collapses to icons and opens under the pointer. Ten more
+  themes, cards that show the window in a theme under the pointer, and controls to
+  change each. Settings has two columns, icons and shorter words. The controls and
+  the output can be put side by side, or the output in a corner, and either kept on
+  top. By tests, screenshots, and measured windows on Windows 11. Next: the tempo
+  with live music; the windows on other desktops (U-43).
+- **Nightly builds (D1370, 2026-12-27).** A pre-release of `master`'s newest
+  commit that CI passed on, each night something that ships changed, with a list of
+  what changed since the last nightly and the last release, linked to pull requests
+  and commits. The changelog and release notes link theirs too. Built and tested
+  here with a stand-in for GitHub; the workflow has not run yet (R-26).
+
 - **A show run from one screen (D1356, D1357, 2026-12-27).** A right click on the
   live preview keeps the output above every other window, and the controls beside
   it redraw at 30 Hz where they fell to 2. Fullscreen it is an ordinary window, so

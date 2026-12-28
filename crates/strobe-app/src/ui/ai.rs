@@ -392,9 +392,9 @@ const fn choice_label(provider: Provider) -> &'static str {
 }
 
 fn provider_row(group: &mut form::Group<'_>, state: &mut LlmUi, provider: Provider) {
-    let row = Row::new(PROVIDER).description(
-        "Who answers. Custom server is any server that speaks OpenAI's Chat Completions.",
-    );
+    let row = Row::new(PROVIDER)
+        .icon(Icon::Chat)
+        .description("Custom server works with any OpenAI-compatible API.");
     group.row(row, |ui| {
         let options =
             Provider::ALL.map(|provider| (provider_key(provider), choice_label(provider)));
@@ -422,12 +422,15 @@ fn address_row(
             "https://host/v1",
         ),
     };
-    group.row(Row::new(ADDRESS).description(words), |ui| {
-        let width = ui.available_width().min(FIELD);
-        if form::field(ui, theme, ADDRESS, &mut state.pref.base_url, hint, width).changed() {
-            state.forget_answers();
-        }
-    });
+    group.row(
+        Row::new(ADDRESS).icon(Icon::Mapping).description(words),
+        |ui| {
+            let width = ui.available_width().min(FIELD);
+            if form::field(ui, theme, ADDRESS, &mut state.pref.base_url, hint, width).changed() {
+                state.forget_answers();
+            }
+        },
+    );
 }
 
 fn key_row(group: &mut form::Group<'_>, theme: &Palette, state: &mut LlmUi, provider: Provider) {
@@ -436,7 +439,7 @@ fn key_row(group: &mut form::Group<'_>, theme: &Palette, state: &mut LlmUi, prov
     } else {
         "Only if your server asks for one. Kept in this computer's credential store."
     };
-    let mut row = Row::new(KEY).description(words);
+    let mut row = Row::new(KEY).icon(Icon::Keyboard).description(words);
     let why;
     match &state.key {
         KeyState::Saved => row = row.status(Icon::Check, "Saved", theme.success),
@@ -486,8 +489,7 @@ fn key_row(group: &mut form::Group<'_>, theme: &Palette, state: &mut LlmUi, prov
 }
 
 fn model_row(group: &mut form::Group<'_>, theme: &Palette, state: &mut LlmUi) {
-    let row = Row::new(MODEL)
-        .description("The model's id, as the provider names it. List models to pick one.");
+    let row = Row::new(MODEL).description("Type a model's id, or list them to pick one.");
     let busy = state.request.is_some();
     group.wide_row(row, |ui| {
         if ui
@@ -533,10 +535,9 @@ fn model_list(group: &mut form::Group<'_>, state: &mut LlmUi) {
 }
 
 fn budget_row(group: &mut form::Group<'_>, theme: &Palette, state: &mut LlmUi) {
-    let row = Row::new(BUDGET).description(
-        "The most tokens one answer may take, thinking included where it counts. Empty leaves \
-         it to the provider's client.",
-    );
+    let row = Row::new(BUDGET)
+        .icon(Icon::Contrast)
+        .description("Leave empty for the default.");
     group.row(row, |ui| {
         let width = ui.available_width().min(NUMBER);
         let draft = &mut state.budget_draft;
@@ -553,9 +554,9 @@ fn budget_row(group: &mut form::Group<'_>, theme: &Palette, state: &mut LlmUi) {
 
 fn test_row(group: &mut form::Group<'_>, theme: &Palette, state: &mut LlmUi) {
     let busy = state.request.is_some();
-    let mut row = Row::new(TEST).description(
-        "Sends one short message to the model. A paid provider bills it as a very small request.",
-    );
+    let mut row = Row::new(TEST)
+        .icon(Icon::Play)
+        .description("Sends one short message. Paid providers may charge for it.");
     if busy {
         row = row.status(Icon::Refresh, "Asking", theme.text_muted);
     }

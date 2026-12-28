@@ -655,7 +655,7 @@ fn card(ui: &mut Ui, theme: &Palette, title: &str, count: usize, body: impl FnOn
     egui::Frame::new()
         .fill(theme::rgb(theme.raised))
         .stroke(egui::Stroke::new(1.0, theme::rgb(theme.border)))
-        .corner_radius(egui::CornerRadius::same(theme::RADIUS_LG))
+        .corner_radius(egui::CornerRadius::same(theme::radius_lg()))
         .inner_margin(theme::margin(SPACE_SM))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -698,7 +698,7 @@ fn preset_entry(
     let id = egui::Id::unique(("preset-row", name));
     let fill = widgets::selection_fill(ui, theme, id, is_active, response.hovered(), theme.raised);
     ui.painter()
-        .rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), fill);
+        .rect_filled(rect, egui::CornerRadius::same(theme::radius()), fill);
     if is_active {
         widgets::accent_bar(
             ui,
@@ -745,7 +745,7 @@ fn preset_entry(
         egui::Role::ListBoxOption,
         name,
         Some(is_active),
-        egui::CornerRadius::same(theme::RADIUS),
+        egui::CornerRadius::same(theme::radius()),
     );
     let mut armed = false;
     if is_active {

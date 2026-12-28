@@ -138,7 +138,8 @@ fn idle(main: Option<Pane>) -> &'static str {
 
 /// Draws the bar for a main view of `main`, and starts the next frame's
 /// hover. Draws nothing in a window shorter than [`MIN_WINDOW_HEIGHT`].
-pub fn show(ui: &mut Ui, theme: &Palette, main: Option<Pane>) {
+/// `shown` is the operator's switch (D1367).
+pub fn show(ui: &mut Ui, theme: &Palette, main: Option<Pane>, shown: bool) {
     // The hover the controls set last frame becomes what is drawn, and the
     // buffer for this frame's is emptied, keeping its capacity.
     HINTS.with(|hints| {
@@ -147,7 +148,7 @@ pub fn show(ui: &mut Ui, theme: &Palette, main: Option<Pane>) {
         std::mem::swap(&mut hints.shown, &mut hints.next);
         hints.next.clear();
     });
-    if ui.ctx().content_rect().height() < MIN_WINDOW_HEIGHT {
+    if !shown || ui.ctx().content_rect().height() < MIN_WINDOW_HEIGHT {
         return;
     }
     egui::Panel::bottom("help-bar")

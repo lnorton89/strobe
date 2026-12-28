@@ -2158,7 +2158,6 @@ fn draw_core(
             output_visible: scenario.output_visible && !scenario.output_minimised,
             output_minimised: scenario.output_minimised,
             fullscreen: scenario.output_fullscreen,
-            output_on_top: false,
             maximized: false,
             gl_summary: "native | llvmpipe | 4.5 Mesa",
             audio: AudioPanel {
@@ -2185,7 +2184,9 @@ fn draw_core(
                 input_rms: 0.05,
                 channels: strobe_audio::capture::ChannelPick::All,
                 delay: &mut delay,
-                tempo_source: crate::audio::TempoSource::Audio,
+                tempo_source: crate::audio::TempoSource::Auto,
+                manual_bpm: 120.0,
+                round_taps: false,
                 tempo_reading: strobe_audio::TempoReading::Auto,
                 midi_bpm: None,
             },
@@ -4375,7 +4376,10 @@ fn each_browse_button_asks_for_its_own_dialog() -> Result<()> {
         // Tall, so a row far down the Remote page is drawn.
         let size = (1440.0, 2400.0);
         let at = text_at(scenario, size, "Browse...")?;
-        let drawn = draw_events(scenario, size, click_at(at))?;
+        // Once the rows have their widths.
+        let mut frames = vec![Vec::new(); 3];
+        frames.extend(click_at(at));
+        let drawn = draw_events(scenario, size, frames)?;
         assert!(
             drawn.all_actions.contains(&Action::Browse(purpose)),
             "{}: Browse asks for {purpose:?}: {:?}",
@@ -5359,7 +5363,12 @@ fn opening_the_audio_page_refreshes_the_device_list_once() -> Result<()> {
         "the page asks for the list when it opens, and not again while it stays open"
     );
     let lines: Vec<String> = texts(&drawn).into_iter().map(|(_, l, _)| l).collect();
-    for wanted in ["Channels", "Audio sync", "Tempo source", "Tempo reading"] {
+    for wanted in [
+        "Channels",
+        "Audio sync",
+        "Tempo source",
+        "Half or double time",
+    ] {
         assert!(
             lines.iter().any(|line| line == wanted),
             "{wanted:?} is drawn: {lines:?}"
@@ -8189,7 +8198,13 @@ impl Drive {
 fn a_right_click_on_the_preview_offers_to_keep_the_output_on_top() -> Result<()> {
     let mut window = Drive::new();
     window.right_click("LIVE")?;
-    for line in ["Keep output on top", "Fullscreen output", "Hide output"] {
+    for line in [
+        "Keep output on top",
+        "Fullscreen output",
+        "Side by side with the controls",
+        "Small, in the corner",
+        "Hide output",
+    ] {
         assert!(window.has(line)?, "the menu offers {line:?}");
     }
     window.click("Keep output on top")?;
@@ -8198,7 +8213,7 @@ fn a_right_click_on_the_preview_offers_to_keep_the_output_on_top() -> Result<()>
         window
             .drawn()?
             .all_actions
-            .contains(&Action::SetOutputOnTop(true)),
+            .contains(&Action::KeepOnTop(crate::prefs::OnTop::Output)),
         "and asks for it"
     );
     Ok(())
@@ -8216,7 +8231,7 @@ fn a_fullscreen_output_is_not_offered_to_be_kept_on_top() -> Result<()> {
     assert!(
         !asked
             .iter()
-            .any(|action| matches!(action, Action::SetOutputOnTop(_))),
+            .any(|action| matches!(action, Action::KeepOnTop(_))),
         "it would hide the controls on one screen (D1356): {asked:?}"
     );
     Ok(())
@@ -9412,5 +9427,160 @@ fn pause_and_step_have_keys_and_the_chords_work_from_a_text_field() -> Result<()
         vec![Action::TogglePause, Action::StepFrame],
         "a plain P is typing; the chords act"
     );
+    Ok(())
+}
+
+/// Enough frames for a rest on a widget and the animation after it.
+fn rest_at(at: egui::Pos2) -> Vec<Vec<egui::Event>> {
+    let mut frames = vec![vec![egui::Event::PointerMoved(at)]];
+    frames.extend(vec![Vec::new(); 60]);
+    frames
+}
+
+#[test]
+fn a_collapsed_sidebar_shows_its_words_while_the_pointer_is_on_it() -> Result<()> {
+    let mut window = Drive::new();
+    assert!(window.has("Diagnostics")?, "the words are there at first");
+    window.click_named("Collapse")?;
+    window.then(rest_at(egui::pos2(700.0, 400.0)));
+    assert!(!window.has("Diagnostics")?, "only icons are left");
+
+    let icon = window
+        .named("Diagnostics")?
+        .ok_or_else(|| anyhow::anyhow!("the icon has a name"))?;
+    window.then(rest_at(icon));
+    assert!(
+        window.has("Diagnostics")?,
+        "the words open under the pointer"
+    );
+    window.click("Diagnostics")?;
+    assert_eq!(
+        window.drawn()?.main,
+        Some(Pane::Diagnostics),
+        "a word opens its view"
+    );
+    window.then(rest_at(egui::pos2(700.0, 400.0)));
+    let rail = |(_, text, rect): (usize, String, Rect)| text == "Diagnostics" && rect.left() < 60.0;
+    assert!(
+        !window.texts()?.into_iter().any(rail),
+        "and they go when the pointer does"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_theme_under_the_pointer_is_tried_on_and_a_click_keeps_it() -> Result<()> {
+    let scenario = Scenario {
+        settings_page: Some(crate::ui::settings::SettingsPage::Appearance),
+        panes: &[Pane::Settings],
+        ..BASE
+    };
+    let size = (1440.0, 1000.0);
+    let paper = text_at(scenario, size, "Paper")?;
+    let away = egui::pos2(500.0, 20.0);
+    let at = |pos| move |pressed| vec![button(pos, pressed)];
+    let settle = vec![Vec::new(); 4];
+    let mut steps: std::collections::VecDeque<(Vec<Vec<egui::Event>>, &str, bool)> = [
+        (settle, "", false),
+        (rest_at(paper), "Paper", true),
+        (rest_at(away), "", false),
+        (
+            vec![vec![egui::Event::PointerMoved(paper)], Vec::new()],
+            "",
+            false,
+        ),
+        (vec![at(paper)(true), at(paper)(false)], "Paper", false),
+        (rest_at(away), "Paper", false),
+    ]
+    .into();
+    let mut chosen = String::new();
+    let mut frame = 0;
+    let mut script = |state: &mut UiState,
+                      _doc: Option<&mut crate::editor::Doc>,
+                      _seen: &Seen<'_>|
+     -> Result<Option<Vec<egui::Event>>> {
+        if chosen.is_empty() {
+            chosen.clone_from(&state.palette().name);
+        }
+        loop {
+            let Some((events, shown, trying)) = steps.front() else {
+                return Ok(None);
+            };
+            if let Some(events) = events.get(frame) {
+                frame += 1;
+                return Ok(Some(events.clone()));
+            }
+            let wanted = if shown.is_empty() {
+                chosen.as_str()
+            } else {
+                shown
+            };
+            assert_eq!(state.palette().name, wanted, "{} steps left", steps.len());
+            assert_eq!(state.previewing_theme(), *trying, "{wanted} is on trial");
+            steps.pop_front();
+            frame = 0;
+        }
+    };
+    draw_core(scenario, size, Vec::new(), false, None, Some(&mut script))?;
+    assert!(steps.is_empty(), "every step ran");
+    Ok(())
+}
+
+#[test]
+fn the_window_arrangements_are_on_the_output_page() -> Result<()> {
+    use crate::placement::Arrange;
+    let mut window = Drive::new();
+    window.scenario.settings_page = Some(crate::ui::settings::SettingsPage::Output);
+    window.scenario.panes = &[Pane::Settings];
+    for (button, arrange) in [
+        ("Side by side", Arrange::SideBySide),
+        ("Corner", Arrange::Corner),
+    ] {
+        window.click(button)?;
+        assert!(
+            window
+                .drawn()?
+                .all_actions
+                .contains(&Action::ArrangeWindows(arrange)),
+            "{button} asks for {arrange:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A page with room for two columns uses both, and nothing in one lies over
+/// the other (D1369).
+#[test]
+fn a_wide_settings_page_has_two_columns() -> Result<()> {
+    use crate::ui::settings::SettingsPage;
+    let pages: [(SettingsPage, &[&str]); 2] = [
+        (SettingsPage::Output, &["Display", "Changes", "Rendering"]),
+        (
+            SettingsPage::Audio,
+            &["Input", "Response", "Tempo", "Levels and hits"],
+        ),
+    ];
+    for (page, headings) in pages {
+        let scenario = Scenario {
+            settings_page: Some(page),
+            panes: &[Pane::Settings],
+            ..BASE
+        };
+        let lefts = |size: (f32, f32)| -> Result<Vec<i32>> {
+            let drawn = draw(scenario, size, 6)?;
+            let lines = texts(&drawn);
+            let mut lefts: Vec<i32> = headings
+                .iter()
+                .filter_map(|heading| lines.iter().rfind(|(_, text, _)| text == heading))
+                .map(|(_, _, rect)| rect.left().round() as i32)
+                .collect();
+            assert_eq!(lefts.len(), headings.len(), "{page:?}: all are drawn");
+            lefts.sort_unstable();
+            lefts.dedup();
+            Ok(lefts)
+        };
+        assert_eq!(lefts((2560.0, 2400.0))?.len(), 2, "{page:?}, wide");
+        assert_eq!(lefts((1280.0, 5200.0))?.len(), 1, "{page:?}, narrow");
+    }
     Ok(())
 }

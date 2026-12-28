@@ -34,6 +34,8 @@
 //! [`dispatch`] is that rule, and it is a pure function of the key and the
 //! focus, so every row of the table above is a unit test.
 
+use crate::audio::TempoStep;
+use crate::placement::Arrange;
 use strobe_audio::window::Pick;
 
 /// A key a command can be bound to.
@@ -260,12 +262,18 @@ pub enum CommandId {
     BlackoutFadeOff,
     /// Fullscreen the output on its monitor.
     ToggleFullscreen,
+    /// Put the controls and the output on one screen together (D1368).
+    Arrange(Arrange),
+    /// Show the sidebar's words, or its icons alone (D1367).
+    ToggleSidebar,
     /// Open the scene browser and focus its search field.
     FocusBrowserSearch,
     /// Close the topmost contextual pane.
     CloseTopmostPane,
     /// Tap the tempo.
     TapTempo,
+    /// Take one step with the tempo (D1364).
+    Tempo(TempoStep),
     /// Put the frequency window on one of its quick picks (D1331).
     PickWindow(Pick),
     /// Tell Strobe a new song has started, as if it heard one (D489): the
@@ -300,7 +308,7 @@ pub enum CommandId {
 
 impl CommandId {
     /// Every command, in the order the help text lists them.
-    pub const ALL: [CommandId; 37] = [
+    pub const ALL: [CommandId; 46] = [
         Self::PrevScene,
         Self::NextScene,
         Self::BackToScene,
@@ -320,10 +328,19 @@ impl CommandId {
         Self::BlackoutFadeOn,
         Self::BlackoutFadeOff,
         Self::ToggleFullscreen,
+        Self::Arrange(Arrange::SideBySide),
+        Self::Arrange(Arrange::Corner),
+        Self::ToggleSidebar,
         Self::FocusBrowserSearch,
         Self::ToggleControlsView,
         Self::CloseTopmostPane,
         Self::TapTempo,
+        Self::Tempo(TempoStep::Auto),
+        Self::Tempo(TempoStep::Slower),
+        Self::Tempo(TempoStep::Faster),
+        Self::Tempo(TempoStep::Halve),
+        Self::Tempo(TempoStep::Double),
+        Self::Tempo(TempoStep::BeatOne),
         Self::PickWindow(Pick::Sub),
         Self::PickWindow(Pick::Kick),
         Self::PickWindow(Pick::Snare),
@@ -363,9 +380,20 @@ impl CommandId {
             Self::BlackoutFadeOn => "blackout_fade_on",
             Self::BlackoutFadeOff => "blackout_fade_off",
             Self::ToggleFullscreen => "toggle_fullscreen",
+            Self::Arrange(Arrange::SideBySide) => "windows_side_by_side",
+            Self::Arrange(Arrange::Corner) => "output_in_corner",
+            Self::ToggleSidebar => "toggle_sidebar",
             Self::FocusBrowserSearch => "focus_browser_search",
             Self::CloseTopmostPane => "close_topmost_pane",
             Self::TapTempo => "tap_tempo",
+            Self::Tempo(step) => match step {
+                TempoStep::Auto => "tempo_auto",
+                TempoStep::Slower => "tempo_down",
+                TempoStep::Faster => "tempo_up",
+                TempoStep::Halve => "tempo_half",
+                TempoStep::Double => "tempo_double",
+                TempoStep::BeatOne => "beat_one",
+            },
             Self::PickWindow(pick) => match pick {
                 Pick::Sub => "window_sub",
                 Pick::Kick => "window_kick",
@@ -426,10 +454,13 @@ impl CommandId {
             | Self::BlackoutFadeOn
             | Self::BlackoutFadeOff
             | Self::ToggleFullscreen
+            | Self::Arrange(_)
             | Self::TapTempo
+            | Self::Tempo(_)
             | Self::PickWindow(_)
             | Self::NewSong
             | Self::ToggleTestCard
+            | Self::ToggleSidebar
             | Self::TakeStaged
             | Self::EjectStaged
             | Self::StageNext
@@ -458,9 +489,20 @@ impl CommandId {
             Self::BlackoutFadeOn => "Blackout fade on",
             Self::BlackoutFadeOff => "Blackout fade off",
             Self::ToggleFullscreen => "Fullscreen output",
+            Self::Arrange(Arrange::SideBySide) => "Controls and output side by side",
+            Self::Arrange(Arrange::Corner) => "Output in the corner",
+            Self::ToggleSidebar => "Collapse the sidebar",
             Self::FocusBrowserSearch => "Search scenes",
             Self::CloseTopmostPane => "Close pane",
             Self::TapTempo => "Tap tempo",
+            Self::Tempo(step) => match step {
+                TempoStep::Auto => "Tempo: follow the music",
+                TempoStep::Slower => "Tempo: 1 BPM slower",
+                TempoStep::Faster => "Tempo: 1 BPM faster",
+                TempoStep::Halve => "Tempo: half",
+                TempoStep::Double => "Tempo: double",
+                TempoStep::BeatOne => "Beat one is now",
+            },
             Self::PickWindow(pick) => match pick {
                 Pick::Sub => "Frequency window: sub",
                 Pick::Kick => "Frequency window: kick",
@@ -504,6 +546,7 @@ impl CommandId {
             | Self::BlackoutFadeOn
             | Self::BlackoutFadeOff
             | Self::TapTempo
+            | Self::Tempo(_)
             | Self::PickWindow(_)
             | Self::NewSong => Category::Playback,
             Self::ToggleTestCard => Category::Window,
@@ -511,8 +554,9 @@ impl CommandId {
             Self::FocusBrowserSearch
             | Self::CloseTopmostPane
             | Self::OpenPalette
-            | Self::ToggleControlsView => Category::Navigation,
-            Self::ToggleFullscreen => Category::Window,
+            | Self::ToggleControlsView
+            | Self::ToggleSidebar => Category::Navigation,
+            Self::ToggleFullscreen | Self::Arrange(_) => Category::Window,
             Self::GenerateControls | Self::UndoControls | Self::NextPalette => Category::Scene,
         }
     }
@@ -549,6 +593,9 @@ impl CommandId {
             | Self::BlackoutFadeOn
             | Self::BlackoutFadeOff
             | Self::NewSong
+            | Self::Arrange(_)
+            | Self::ToggleSidebar
+            | Self::Tempo(_)
             | Self::PickWindow(_)
             | Self::BackToScene
             | Self::RecordMoves
@@ -597,15 +644,18 @@ impl CommandId {
             | Self::BlackoutFadeOn
             | Self::BlackoutFadeOff
             | Self::ToggleFullscreen
+            | Self::Arrange(_)
             | Self::FocusBrowserSearch
             | Self::CloseTopmostPane
             | Self::TapTempo
+            | Self::Tempo(_)
             | Self::PickWindow(_)
             | Self::NewSong
             | Self::OpenPalette
             | Self::GenerateControls
             | Self::UndoControls
             | Self::ToggleControlsView
+            | Self::ToggleSidebar
             | Self::ToggleTestCard
             | Self::TakeStaged
             | Self::EjectStaged
@@ -634,15 +684,18 @@ impl CommandId {
             | Self::BlackoutFadeOn
             | Self::BlackoutFadeOff
             | Self::ToggleFullscreen
+            | Self::Arrange(_)
             | Self::FocusBrowserSearch
             | Self::CloseTopmostPane
             | Self::TapTempo
+            | Self::Tempo(_)
             | Self::PickWindow(_)
             | Self::NewSong
             | Self::OpenPalette
             | Self::GenerateControls
             | Self::UndoControls
             | Self::ToggleControlsView
+            | Self::ToggleSidebar
             | Self::ToggleTestCard
             | Self::TakeStaged
             | Self::EjectStaged
@@ -1032,6 +1085,15 @@ mod tests {
                 "blackout_off",
                 "blackout_fade_on",
                 "blackout_fade_off",
+                "windows_side_by_side",
+                "output_in_corner",
+                "toggle_sidebar",
+                "tempo_auto",
+                "tempo_down",
+                "tempo_up",
+                "tempo_half",
+                "tempo_double",
+                "beat_one",
                 "window_sub",
                 "window_kick",
                 "window_snare",

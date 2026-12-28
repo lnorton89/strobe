@@ -1485,7 +1485,7 @@ fn asked_for(state: &super::state::UiState, pins: &controls::Extras<'_>) -> bool
 fn card(ui: &mut Ui, theme: &Palette, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(theme::rgb(theme.panel.lerp(theme.raised, 0.5)))
-        .corner_radius(egui::CornerRadius::same(theme::RADIUS_LG))
+        .corner_radius(egui::CornerRadius::same(theme::radius_lg()))
         .inner_margin(theme::margin_xy(CARD_PAD, CARD_PAD))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1639,7 +1639,7 @@ fn header_action(ui: &mut Ui, theme: &Palette, icon: Icon, tooltip: &str) -> egu
     if lift > 0.0 {
         ui.painter().rect_filled(
             rect,
-            egui::CornerRadius::same(theme::RADIUS),
+            egui::CornerRadius::same(theme::radius()),
             theme::rgb(theme.hover).gamma_multiply(lift),
         );
     }
@@ -1657,7 +1657,7 @@ fn header_action(ui: &mut Ui, theme: &Palette, icon: Icon, tooltip: &str) -> egu
         egui::Role::Button,
         name,
         None,
-        egui::CornerRadius::same(theme::RADIUS),
+        egui::CornerRadius::same(theme::radius()),
     );
     super::help::hovered(response, tooltip)
 }
@@ -1823,7 +1823,7 @@ fn group_header(
         egui::Role::Button,
         &format!("{name}, {}", if collapsed { "collapsed" } else { "open" }),
         None,
-        egui::CornerRadius::same(theme::RADIUS),
+        egui::CornerRadius::same(theme::radius()),
     );
     if response.clicked() {
         action = HeaderAction::Toggle;

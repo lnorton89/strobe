@@ -121,6 +121,158 @@ impl Place {
     }
 }
 
+/// How the controls and the output share one screen (D1368).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arrange {
+    /// The controls on the left, the output at its right.
+    SideBySide,
+    /// The controls maximised, the output small over their preview.
+    Corner,
+}
+
+/// Where each window goes, frame and all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slots {
+    /// The controls; `None` for maximised.
+    pub controls: Option<Screen>,
+    /// The output.
+    pub output: Screen,
+}
+
+/// The part of `screen` windows can use: `work` (left, top, right, bottom)
+/// where the system says, else the screen without a bar's height at its top
+/// and bottom.
+#[must_use]
+pub fn free_area(screen: Screen, work: Option<[i32; 4]>) -> Screen {
+    /// Room for a menu bar or a dock, as a share of the screen's height.
+    const BAR: u32 = 20;
+    if let Some([left, top, right, bottom]) = work
+        && let (Ok(width), Ok(height)) = (
+            u32::try_from(right.saturating_sub(left)),
+            u32::try_from(bottom.saturating_sub(top)),
+        )
+        && width > 0
+        && height > 0
+    {
+        return Screen {
+            position: [left, top],
+            size: [width, height],
+        };
+    }
+    let bar = screen.size[1] / BAR;
+    Screen {
+        position: [screen.position[0], offset(screen.position[1], bar)],
+        size: [screen.size[0], screen.size[1] - bar * 2],
+    }
+}
+
+/// `at` moved `by` pixels right or down.
+fn offset(at: i32, by: u32) -> i32 {
+    at.saturating_add_unsigned(by)
+}
+
+/// The two windows' places in `area`, on a monitor of `scale`. The output
+/// keeps a 16:9 picture, as a projector shows it.
+#[must_use]
+pub fn arrange(area: Screen, scale: f64, arrange: Arrange) -> Slots {
+    /// The narrowest the controls get, in points: their window's least width
+    /// (`Layout::initial`).
+    const LEAST: f64 = 640.0;
+    /// The title bar over the output's picture, in points.
+    const TITLE: f64 = 32.0;
+    /// The output's distance from the corner, in points; its top is under
+    /// the controls' own title bar, whose buttons stay in reach.
+    const EDGE: f64 = 12.0;
+    /// As above, for its top.
+    const TOP: f64 = 52.0;
+    let scale = if winit::dpi::validate_scale_factor(scale) {
+        scale
+    } else {
+        1.0
+    };
+    let points = |points: f64| (points * scale).round() as u32;
+    let [width, height] = area.size;
+    let [left, top] = area.position;
+    // The picture's height, and the title bar's.
+    let tall = |wide: u32| (wide * 9 / 16 + points(TITLE)).min(height);
+    match arrange {
+        Arrange::Corner => {
+            let wide = width * 3 / 10;
+            let edge = points(EDGE);
+            Slots {
+                controls: None,
+                output: Screen {
+                    position: [
+                        offset(left, width.saturating_sub(wide + edge)),
+                        offset(top, points(TOP).min(height / 4)),
+                    ],
+                    size: [wide, tall(wide)],
+                },
+            }
+        }
+        // A screen on its side has the room above and below.
+        Arrange::SideBySide if height > width => {
+            let high = tall(width).min(height / 2);
+            Slots {
+                output: Screen {
+                    position: [left, top],
+                    size: [width, high],
+                },
+                controls: Some(Screen {
+                    position: [left, offset(top, high)],
+                    size: [width, height - high],
+                }),
+            }
+        }
+        Arrange::SideBySide => {
+            let controls = (width * 3 / 5).max(points(LEAST)).min(width * 3 / 4);
+            let wide = width - controls;
+            Slots {
+                controls: Some(Screen {
+                    position: [left, top],
+                    size: [controls, height],
+                }),
+                output: Screen {
+                    position: [offset(left, controls), top],
+                    size: [wide, tall(wide)],
+                },
+            }
+        }
+    }
+}
+
+/// The corner and the client size that make a window fill `slot`, from its
+/// `outer` and `inner` sizes now. `hidden` says the frame's sides and bottom
+/// are there and not seen, as on Windows: they go outside the slot, or two
+/// windows side by side would show a gap.
+#[must_use]
+pub fn fit(slot: Screen, outer: [u32; 2], inner: [u32; 2], hidden: bool) -> Screen {
+    let sides = outer[0].saturating_sub(inner[0]);
+    let tops = outer[1].saturating_sub(inner[1]);
+    let side = sides / 2;
+    let least = |size: u32| size.max(1);
+    if hidden {
+        Screen {
+            position: [
+                slot.position[0].saturating_sub_unsigned(side),
+                slot.position[1],
+            ],
+            size: [
+                least(slot.size[0]),
+                least(slot.size[1].saturating_sub(tops.saturating_sub(side))),
+            ],
+        }
+    } else {
+        Screen {
+            position: slot.position,
+            size: [
+                least(slot.size[0].saturating_sub(sides)),
+                least(slot.size[1].saturating_sub(tops)),
+            ],
+        }
+    }
+}
+
 /// Whether enough of the top of a window `width` wide at `corner` is on
 /// `screen` to see it and take hold of it.
 fn in_reach(corner: [i32; 2], width: u32, screen: Screen) -> bool {
@@ -286,6 +438,120 @@ mod tests {
                 "{corner:?}: {why}"
             );
         }
+    }
+
+    /// Monitors people have, less a taskbar, and their scales.
+    const AREAS: [(Screen, f64); 5] = [
+        (screen([0, 0], [1366, 728]), 1.0),
+        (screen([0, 0], [1920, 1040]), 1.0),
+        (screen([0, 0], [1920, 1020]), 1.5),
+        (screen([-2560, -200], [2560, 1400]), 1.25),
+        (screen([0, 0], [1080, 1880]), 1.0),
+    ];
+
+    const fn screen(position: [i32; 2], size: [u32; 2]) -> Screen {
+        Screen { position, size }
+    }
+
+    /// Left, top, right and bottom.
+    fn edges(s: Screen) -> [i32; 4] {
+        [
+            s.position[0],
+            s.position[1],
+            offset(s.position[0], s.size[0]),
+            offset(s.position[1], s.size[1]),
+        ]
+    }
+
+    #[test]
+    fn side_by_side_neither_window_covers_the_other_or_leaves_the_screen() {
+        for (area, scale) in AREAS {
+            let slots = arrange(area, scale, Arrange::SideBySide);
+            let Some(controls) = slots.controls else {
+                assert!(
+                    slots.controls.is_some(),
+                    "{area:?}: the controls have a place"
+                );
+                continue;
+            };
+            let whole = edges(area);
+            for (name, slot) in [("controls", controls), ("output", slots.output)] {
+                let e = edges(slot);
+                assert!(
+                    e[0] >= whole[0] && e[1] >= whole[1] && e[2] <= whole[2] && e[3] <= whole[3],
+                    "{area:?}: {name} at {slot:?} is on the screen"
+                );
+            }
+            let (c, o) = (edges(controls), edges(slots.output));
+            assert!(
+                c[2] <= o[0] || o[2] <= c[0] || c[3] <= o[1] || o[3] <= c[1],
+                "{area:?}: {controls:?} and {:?} do not overlap",
+                slots.output
+            );
+            assert!(
+                f64::from(controls.size[0]) >= 640.0 * scale,
+                "{area:?}: the controls fit their least width: {controls:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn in_the_corner_the_output_is_on_the_screen_and_leaves_the_title_bar() {
+        for (area, scale) in AREAS {
+            let slots = arrange(area, scale, Arrange::Corner);
+            assert_eq!(slots.controls, None, "the controls are maximised");
+            let (whole, o) = (edges(area), edges(slots.output));
+            assert!(
+                o[0] >= whole[0] && o[2] <= whole[2] && o[3] <= whole[3],
+                "{area:?}: {:?} is on the screen",
+                slots.output
+            );
+            assert!(
+                f64::from(o[1] - whole[1]) >= 40.0 * scale,
+                "{area:?}: the controls' title bar is clear"
+            );
+        }
+    }
+
+    #[test]
+    fn a_taskbar_is_left_free_and_a_system_that_says_nothing_gets_a_margin() {
+        let whole = screen([1920, 0], [1920, 1080]);
+        assert_eq!(
+            free_area(whole, Some([1920, 0, 3840, 1032])),
+            screen([1920, 0], [1920, 1032]),
+            "what the system says"
+        );
+        assert_eq!(
+            free_area(whole, None),
+            screen([1920, 54], [1920, 972]),
+            "a margin"
+        );
+        assert_eq!(
+            free_area(whole, Some([10, 10, 10, 5])),
+            free_area(whole, None),
+            "an empty answer is none"
+        );
+    }
+
+    #[test]
+    fn a_window_fills_its_slot_with_its_frame() {
+        let slot = screen([100, 0], [800, 600]);
+        // Windows 11: 8 unseen pixels at each side and the bottom.
+        assert_eq!(
+            fit(slot, [976, 579], [960, 540], true),
+            screen([92, 0], [800, 569]),
+            "the unseen frame is outside"
+        );
+        assert_eq!(
+            fit(slot, [960, 568], [960, 540], false),
+            screen([100, 0], [800, 572]),
+            "a title bar is inside"
+        );
+        assert_eq!(
+            fit(slot, [900, 700], [900, 700], true),
+            slot,
+            "no frame at all"
+        );
     }
 
     #[test]

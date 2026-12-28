@@ -165,35 +165,30 @@ fn open_row(
     actions: &mut Vec<Action>,
 ) {
     let picking = model.picking;
-    group.wide_row(
-        Row::new("Playlist file").description(
-            "A .toml playlist. One with an error is refused, and says where the error is.",
-        ),
-        |ui| {
-            let ready = !model.playlist.ui.path.trim().is_empty();
-            let go = ui
-                .add_enabled_ui(ready, |ui| widgets::primary_button(ui, theme, "Open"))
-                .inner
-                .clicked();
-            if widgets::browse_button(ui, theme, picking) {
-                actions.push(Action::Browse(crate::picker::Purpose::Playlist));
-            }
-            let width = ui.available_size_before_wrap().x;
-            let edit = form::field(
-                ui,
-                theme,
-                "Playlist file",
-                &mut model.playlist.ui.path,
-                "Path to a .toml playlist",
-                width,
-            );
-            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let path = model.playlist.ui.path.trim().to_string();
-            if (go || enter) && !path.is_empty() {
-                super::guard::load_playlist(model, actions, path);
-            }
-        },
-    );
+    group.wide_row(Row::new("Playlist file").icon(Icon::Folder), |ui| {
+        let ready = !model.playlist.ui.path.trim().is_empty();
+        let go = ui
+            .add_enabled_ui(ready, |ui| widgets::primary_button(ui, theme, "Open"))
+            .inner
+            .clicked();
+        if widgets::browse_button(ui, theme, picking) {
+            actions.push(Action::Browse(crate::picker::Purpose::Playlist));
+        }
+        let width = ui.available_size_before_wrap().x;
+        let edit = form::field(
+            ui,
+            theme,
+            "Playlist file",
+            &mut model.playlist.ui.path,
+            "Path to a .toml playlist",
+            width,
+        );
+        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let path = model.playlist.ui.path.trim().to_string();
+        if (go || enter) && !path.is_empty() {
+            super::guard::load_playlist(model, actions, path);
+        }
+    });
 }
 
 /// The last load's outcome.
@@ -518,7 +513,8 @@ fn cue_card(
     let reset_tip = if single {
         "Remove the value set on this cue, so the section's or the playlist's applies again"
     } else {
-        "Remove the value set on each selected cue, so the section's or the playlist's applies again"
+        "Remove the value set on each selected cue, so the section's or the playlist's applies \
+         again"
     };
     let hint = |field: Field, normal: &'static str| {
         if selection.is_mixed(field) {
@@ -880,10 +876,7 @@ fn empty(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<
                 ui,
                 theme,
                 "",
-                Some(
-                    "A show plan: scenes in sections, each cue with its length and transition. \
-                     With none loaded, Previous and Next step through the library.",
-                ),
+                Some("Open a playlist, or build one from your scenes."),
                 |ui| {
                     status(ui, model, theme);
                     form::group(ui, theme, "Open a playlist", |group| {
@@ -891,9 +884,8 @@ fn empty(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<
                     });
                     recent(ui, model, theme, actions);
                     form::group(ui, theme, "Build one from the library", |group| {
-                        let row = Row::new("Pick the scenes yourself").description(
-                            "Ctrl-click them in order, then New playlist from these. Or start \
-                             with one from its ... menu, and add the rest the same way.",
+                        let row = Row::new("Choose scenes").icon(Icon::Library).description(
+                            "Ctrl-click scenes in the Library, then New playlist from these.",
                         );
                         group.row(row, |ui| {
                             if widgets::button(ui, theme, Some(Icon::Library), "Open library")
@@ -905,8 +897,9 @@ fn empty(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<
 
                         let open = model.playlist.ui.generate_open;
                         group.row(
-                            Row::new("Let Strobe pick")
-                                .description("By tags, for a length, with a transition."),
+                            Row::new("Generate from tags")
+                                .icon(Icon::Dice)
+                                .description("Set the tags, length and transition."),
                             |ui| {
                                 if widgets::tool_button(
                                     ui,
@@ -1535,7 +1528,8 @@ pub(super) fn timeline(
             theme,
             Icon::Playlist,
             "No cues",
-            "Every cue in this playlist is disabled, or there are none. Add scenes from the library, or use Generate.",
+            "Every cue in this playlist is disabled, or there are none. Add scenes from the \
+             library, or use Generate.",
         );
         return;
     }
@@ -1905,8 +1899,10 @@ mod tests {
 
     #[test]
     fn a_skipped_row_says_why_without_calling_a_set_aside_scene_a_compile_failure() {
-        let aside = "03-kaleido-tunnel was set aside after the graphics context was lost while it was being prepared; the show goes on with the next cue";
-        let hung = "04-x hung the GPU in an earlier run and was skipped; the show goes on with the next cue";
+        let aside = "03-kaleido-tunnel was set aside after the graphics context was lost while it \
+                     was being prepared; the show goes on with the next cue";
+        let hung = "04-x hung the GPU in an earlier run and was skipped; the show goes on with \
+                    the next cue";
         assert!(
             skip_detail(aside).contains("lost graphics context")
                 && !skip_detail(aside).contains("compile"),

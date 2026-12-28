@@ -281,7 +281,7 @@ fn slot_tile(
     let number: std::borrow::Cow<'static, str> = DIGITS
         .get(slot)
         .map_or_else(|| (slot + 1).to_string().into(), |digit| (*digit).into());
-    let radius = CornerRadius::same(theme::RADIUS);
+    let radius = CornerRadius::same(theme::radius());
     // Said as what it is, not as a bare digit (U-10).
     let filled = band.is_some();
     widgets::describe_with(
@@ -333,8 +333,8 @@ fn slot_tile(
             CornerRadius {
                 nw: 0,
                 ne: 0,
-                sw: theme::RADIUS,
-                se: theme::RADIUS,
+                sw: theme::radius(),
+                se: theme::radius(),
             },
             theme::rgb(band),
         );

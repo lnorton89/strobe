@@ -549,6 +549,8 @@ pub struct UiState {
     pub recent_playlists: Vec<String>,
     /// What the audio page remembers per device (P-20, P-22).
     pub audio: crate::prefs::AudioPref,
+    /// The sidebar, the help and how Strobe starts (D1367). Saved.
+    pub interface: crate::prefs::InterfacePref,
     /// The command palette. Not saved: it always starts closed.
     pub command_palette: super::command_palette::PaletteUi,
     /// The question waiting for an answer before a click discards a show
@@ -646,6 +648,11 @@ pub struct UiState {
     /// What the system asks for (D715), read once at start-up.
     system_reduced: bool,
     catalog: Catalog,
+    /// What the operator changed about each theme, by its id (D1366). Saved.
+    theme_tweaks: std::collections::BTreeMap<String, crate::theme_tweak::ThemeTweak>,
+    /// The theme the pointer is on in the picker, shown until it leaves
+    /// (D1366). Not saved.
+    theme_preview: Option<String>,
     theme_changed: bool,
     density: super::theme::Density,
     /// The interface size in percent (U-25), mirrored to egui's zoom factor
@@ -777,9 +784,12 @@ impl UiState {
     /// [`Self::from_prefs`], with `STROBE_REDUCED_MOTION`'s answer and the
     /// system's passed in.
     fn from_prefs_forcing(prefs: &Prefs, env_reduced: bool, system_reduced: bool) -> Self {
-        let catalog = Catalog::load();
+        let mut catalog = Catalog::load();
         for (source, reason) in catalog.problems() {
             log::warn!("theme {source} not used: {reason}");
+        }
+        for (id, tweak) in &prefs.theme_tweaks {
+            catalog.customise(id, tweak);
         }
         // The environment can force reduced motion on (an accessibility
         // switch that does not need the settings pane to reach), for this
@@ -875,6 +885,9 @@ impl UiState {
             asking: None,
             recent_playlists: prefs.recent_playlists.clone(),
             audio: prefs.audio.clone(),
+            interface: prefs.interface.clone(),
+            theme_tweaks: prefs.theme_tweaks.clone(),
+            theme_preview: None,
             theme_id: prefs.theme.clone(),
             reduced_motion: prefs.reduced_motion,
             system_reduced,
@@ -957,6 +970,8 @@ impl UiState {
         prefs.sharing.clone_from(&self.sharing.saved);
         prefs.vr.clone_from(&self.vr.saved);
         prefs.audio.clone_from(&self.audio);
+        prefs.interface.clone_from(&self.interface);
+        prefs.theme_tweaks.clone_from(&self.theme_tweaks);
         prefs.remote.clone_from(&self.remote);
         prefs.unknown.clone_from(&self.unknown_prefs);
         for (key, pane) in &self.unknown_panes {
@@ -1009,13 +1024,66 @@ impl UiState {
         &self.theme_id
     }
 
-    /// The active palette.
+    /// The palette the window is drawn in: the active theme's, or that of
+    /// the one the pointer is on in the picker (D1366).
     pub fn palette(&self) -> &Palette {
-        self.catalog.get(Some(&self.theme_id))
+        self.catalog
+            .get(Some(self.theme_preview.as_ref().unwrap_or(&self.theme_id)))
+    }
+
+    /// Shows the theme `id` without choosing it; `None` shows the chosen
+    /// one again (D1366).
+    pub fn preview_theme(&mut self, id: Option<&str>) {
+        let id = id.filter(|id| *id != self.theme_id);
+        if self.theme_preview.as_deref() != id {
+            self.theme_preview = id.map(str::to_owned);
+            self.theme_changed = true;
+        }
+    }
+
+    /// Whether a theme is shown that is not the chosen one.
+    pub fn previewing_theme(&self) -> bool {
+        self.theme_preview.is_some()
+    }
+
+    /// What the operator changed about the active theme (D1366).
+    pub fn theme_tweak(&self) -> crate::theme_tweak::ThemeTweak {
+        self.theme_tweaks
+            .get(&self.theme_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Changes the active theme, or with the default puts it back as it
+    /// ships (D1366).
+    pub fn set_theme_tweak(&mut self, tweak: crate::theme_tweak::ThemeTweak) {
+        if tweak == self.theme_tweak() {
+            return;
+        }
+        // A saved theme that is gone falls back to the default one, which
+        // is then the one on screen.
+        let id = self.catalog.get(Some(&self.theme_id)).id.clone();
+        self.catalog.customise(&id, &tweak);
+        if tweak.is_default() {
+            self.theme_tweaks.remove(&id);
+        } else {
+            self.theme_tweaks.insert(id.clone(), tweak);
+        }
+        self.theme_id = id;
+        self.theme_changed = true;
+    }
+
+    /// Chooses how soon tooltips show; the style follows with the theme's.
+    pub fn set_tooltips(&mut self, tooltips: crate::prefs::Tooltips) {
+        if self.interface.tooltips != tooltips {
+            self.interface.tooltips = tooltips;
+            self.theme_changed = true;
+        }
     }
 
     /// Chooses a theme by id.
     pub fn set_theme(&mut self, id: &str) {
+        self.theme_preview = None;
         if self.theme_id != id {
             self.theme_id = id.to_string();
             self.theme_changed = true;
@@ -1219,11 +1287,14 @@ impl UiState {
         self.output.render_scale.to_bits().hash(&mut hasher);
         self.output.adaptive.hash(&mut hasher);
         self.output.monitor.hash(&mut hasher);
+        hash_shown(&self.output.on_top, &mut hasher);
         self.lan.hash(&mut hasher);
         self.llm.pref.hash(&mut hasher);
         self.sharing.saved.hash(&mut hasher);
         self.vr.saved.hash_into(&mut hasher);
         hash_shown(&self.audio, &mut hasher);
+        hash_shown(&self.interface, &mut hasher);
+        hash_shown(&self.theme_tweaks, &mut hasher);
         self.remote.trust_file.hash(&mut hasher);
         self.remote.use_trust.hash(&mut hasher);
         self.remote.host.hash(&mut hasher);
@@ -1426,6 +1497,7 @@ pub(in crate::ui) mod tests {
                     position: [1920, 10],
                     size: [1280, 720],
                 }),
+                on_top: prefs::OnTop::Controls,
             },
             sharing: prefs::SharingPref {
                 senders: vec![sender],
@@ -1451,8 +1523,30 @@ pub(in crate::ui) mod tests {
                 blackout_seconds: 1.5,
                 staged: "multiply".to_string(),
             },
+            interface: prefs::InterfacePref {
+                sidebar_labels: false,
+                sidebar_reveal: false,
+                help_bar: false,
+                tooltips: prefs::Tooltips::Slow,
+                clock: prefs::Clock::Hours12,
+                start_view: prefs::StartView::Last,
+                start_maximised: false,
+            },
+            theme_tweaks: std::iter::once((
+                "graphite".to_string(),
+                crate::theme_tweak::ThemeTweak {
+                    accent: Some("#ff6ec7".to_string()),
+                    tint: 0.5,
+                    brightness: -0.25,
+                    contrast: 0.75,
+                    corners: Some(crate::palette::Corners::Round),
+                },
+            ))
+            .collect(),
             audio: prefs::AudioPref {
                 tempo_source: "midi-clock".to_string(),
+                manual_bpm: 128.0,
+                round_taps: true,
                 tempo_reading: "slower".to_string(),
                 device: "mic".to_string(),
                 reactivity: 1.5,

@@ -138,7 +138,8 @@ use crate::onair::{OnAir, Told, recovered_text};
 use crate::outwindow::{Change, OutWindow};
 use crate::pause::{self, Pause};
 use crate::perf::{self, Performance};
-use crate::placement::{self, MONITOR_INSET, Place, Screen, Seen};
+use crate::placement::{self, Arrange, MONITOR_INSET, Place, Screen, Seen};
+use crate::prefs::OnTop;
 use crate::prerender::FirstTime;
 use crate::prerender::{self, Prerender, Stamp};
 use crate::recovery::{
@@ -183,7 +184,7 @@ use strobe_scene::meta::MetaValues;
 use strobe_scene::palette::{self, Crossing};
 use strobe_shadertoy::listener::{Listener, ListenerConfig, Token};
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -360,6 +361,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.proxy.clone(),
         ) {
             Ok(mut running) => {
+                running.apply_levels();
                 running.place_output(event_loop, &self.cli);
                 self.running = Some(running);
                 self.started = true;
@@ -447,25 +449,34 @@ impl Layout {
     /// UI draws its own title bar (D132). `window_size` (`--window-size`)
     /// opens it at exactly that size and *not* maximized, which is what makes
     /// a screenshot reproducible.
-    fn initial(show_output: bool, custom_title_bar: bool, window_size: Option<(u32, u32)>) -> Self {
+    fn initial(
+        show_output: bool,
+        custom_title_bar: bool,
+        window_size: Option<(u32, u32)>,
+        maximised: bool,
+    ) -> Self {
         let control = crate::brand::with_icons(Window::default_attributes())
             .with_title("Strobe")
             // Hidden until the egui host has made its AccessKit adapter,
             // which must see the window before it is first shown (U-10).
             .with_visible(false)
             .with_decorations(!custom_title_bar)
-            .with_min_inner_size(LogicalSize::new(720.0, 480.0));
+            // Half of a 1366-point screen, or of a 1920-pixel one at 150%,
+            // is narrower than the 720 this was: a window snapped to one
+            // half lay over the other (D1368).
+            .with_min_inner_size(LogicalSize::new(640.0, 480.0));
         let control = match window_size {
             Some((width, height)) => {
                 control.with_inner_size(LogicalSize::new(f64::from(width), f64::from(height)))
             }
-            // Always maximized, on every launch (D65): the control surface
-            // is the operator's workspace. The size is what an un-maximized
+            // Maximized on every launch (D65), unless the operator turned
+            // that off (D1367): the control surface is the operator's
+            // workspace. The size is what an un-maximized
             // window (or a window system with no concept of maximizing, such
             // as bare Xvfb) falls back to.
             None => control
                 .with_inner_size(LogicalSize::new(1360.0, 820.0))
-                .with_maximized(true),
+                .with_maximized(maximised),
         };
         Self {
             output: crate::brand::with_icons(Window::default_attributes())
@@ -490,7 +501,7 @@ impl Layout {
         [output, control]: [Place; 2],
         screens: &[Screen],
     ) -> Self {
-        let mut layout = Self::initial(output_visible, custom_title_bar, None);
+        let mut layout = Self::initial(output_visible, custom_title_bar, None, true);
         if let Some(opening) = output.opening(screens) {
             layout.output = open_at(layout.output, opening);
         }
@@ -526,6 +537,18 @@ fn seen(window: &Window) -> Seen {
         maximized: window.is_maximized(),
         minimised: window.is_minimized() == Some(true),
     }
+}
+
+/// Puts `window` in `slot`, its frame and all (D1368).
+fn put(window: &Window, slot: Screen) {
+    let fit = placement::fit(
+        slot,
+        window.outer_size().into(),
+        window.inner_size().into(),
+        cfg!(windows),
+    );
+    let _applied = window.request_inner_size(PhysicalSize::new(fit.size[0], fit.size[1]));
+    window.set_outer_position(PhysicalPosition::new(fit.position[0], fit.position[1]));
 }
 
 /// Makes `window` fullscreen on `monitor`, or where it is when that is `None`
@@ -1206,9 +1229,6 @@ struct Running {
     /// Whether the output window is shown. Tracked here because winit cannot
     /// report visibility on X11 or Wayland.
     output_visible: bool,
-    /// The output is kept above every other window while it is shown as one,
-    /// for this run (D1356).
-    output_on_top: bool,
     /// The output window's size and whether it is minimised (D1176).
     out_window: OutWindow,
     /// Where the two windows were when last up, for a rebuild (D1295).
@@ -1742,9 +1762,12 @@ impl Running {
         ui_state.vr.set_loader(crate::vr::loader());
         #[cfg(feature = "vr")]
         let vr = crate::vr::Vr::from_live(&ui_state.vr.live);
-        // Launch opens on the library, whatever view the last session
-        // ended on (D543). The command line's panes come after, so they win.
-        ui_state.panes.open(Pane::Browser);
+        // Launch opens on the view chosen in Settings: the library unless
+        // changed, whatever view the last session ended on (D543, D1367).
+        // The command line's panes come after, so they win.
+        if let Some(pane) = ui_state.interface.start_view.pane() {
+            ui_state.panes.open(pane);
+        }
         // Everything else the command line sets is for this run too (D1260).
         ui_state.for_this_run(|ui_state| apply_ui_flags(cli, ui_state));
         let render_scale = ui_state.output.render_scale;
@@ -1790,7 +1813,12 @@ impl Running {
         let stack = Stack::open(
             event_loop,
             cli.gl.choice(),
-            &Layout::initial(cli.show_output, ui_state.custom_title_bar, cli.window_size),
+            &Layout::initial(
+                cli.show_output,
+                ui_state.custom_title_bar,
+                cli.window_size,
+                ui_state.interface.start_maximised,
+            ),
             PerfStart {
                 max: render_scale,
                 adaptive: ui_state.output.adaptive,
@@ -2047,7 +2075,6 @@ impl Running {
             control_focused: false,
             foreground: crate::foreground::Watch::default(),
             output_visible: cli.show_output,
-            output_on_top: false,
             out_window: OutWindow::new(opened_size),
             output_place,
             control_place,
@@ -3546,7 +3573,7 @@ impl Running {
             ..self
         };
         // The new output window opened at the ordinary level.
-        running.apply_output_level();
+        running.apply_levels();
         if running.output_visible && running.out_window.minimised() {
             // It goes back to where the operator had it, down in the taskbar.
             running.stack.output.window().set_minimized(true);
@@ -4620,9 +4647,9 @@ impl Running {
                     // Going fullscreen puts the output on top.
                     self.control_on_top = false;
                 }
-                if self.output_on_top {
+                if self.ui_state.output.on_top != OnTop::Nothing {
                     // Into or out of fullscreen, by whichever way (D1356).
-                    self.apply_output_level();
+                    self.apply_levels();
                 }
                 self.update_covered();
             }
@@ -4752,9 +4779,9 @@ impl Running {
 
     /// The size the show is drawn at: the output window's, or the last real
     /// one while it is minimised (D1176).
-    fn output_size(&self) -> winit::dpi::PhysicalSize<u32> {
+    fn output_size(&self) -> PhysicalSize<u32> {
         let [width, height] = self.out_window.size();
-        winit::dpi::PhysicalSize::new(width, height)
+        PhysicalSize::new(width, height)
     }
 
     /// Looks at whether the output window is minimised, and says so when that
@@ -4800,13 +4827,92 @@ impl Running {
         log::info!("output window {}", if visible { "shown" } else { "hidden" });
     }
 
-    /// Puts the output window at the level the operator chose (D1356).
-    fn apply_output_level(&self) {
-        let window = self.stack.output.window();
-        window.set_window_level(output_level(
-            self.output_on_top,
-            window.fullscreen().is_some(),
-        ));
+    /// Puts both windows at the level the operator chose (D1356, D1368).
+    fn apply_levels(&self) {
+        let on_top = self.ui_state.output.on_top;
+        let output = self.stack.output.window();
+        let fullscreen = output.fullscreen().is_some();
+        output.set_window_level(level(on_top == OnTop::Output, fullscreen));
+        self.stack
+            .control
+            .window()
+            .set_window_level(level(on_top == OnTop::Controls, fullscreen));
+    }
+
+    /// Keeps `on_top` above every other window, and saves the choice.
+    fn keep_on_top(&mut self, on_top: OnTop) {
+        self.ui_state.output.on_top = on_top;
+        self.apply_levels();
+        log::info!("kept on top: {} (D1368)", on_top.label());
+        match on_top {
+            OnTop::Output => self.set_output_visible(true),
+            OnTop::Nothing | OnTop::Controls => {}
+        }
+        if on_top != OnTop::Nothing && !self.may_place_windows() {
+            self.say(
+                Tone::Info,
+                "This desktop does not let an app keep its windows on top. Try the window's own \
+                 menu.",
+            );
+        }
+    }
+
+    /// Whether the window system lets an app say where its windows go.
+    /// Wayland does not, and does not tell it either.
+    fn may_place_windows(&self) -> bool {
+        self.stack.control.window().outer_position().is_ok()
+    }
+
+    /// Puts the controls and the output on one screen, in view together
+    /// (D1368): the screen the controls are on.
+    fn arrange_windows(&mut self, arrange: Arrange) {
+        let control = self.stack.control.window();
+        let Some(monitor) = control
+            .current_monitor()
+            .filter(|_| self.may_place_windows())
+        else {
+            self.set_output_visible(true);
+            self.say(
+                Tone::Info,
+                "This desktop places windows itself. Use its own tiling shortcuts.",
+            );
+            return;
+        };
+        let corner: [i32; 2] = monitor.position().into();
+        let area = placement::free_area(
+            Screen {
+                position: corner,
+                size: monitor.size().into(),
+            },
+            strobe_diag::work_area::near([
+                corner[0].saturating_add(1),
+                corner[1].saturating_add(1),
+            ]),
+        );
+        let slots = placement::arrange(area, monitor.scale_factor(), arrange);
+        // A late projector no longer takes the output (D451).
+        self.awaited_monitor.cancel();
+        self.fullscreen_on.forget();
+        let output = self.stack.output.window();
+        output.set_fullscreen(None);
+        output.set_minimized(false);
+        output.set_maximized(false);
+        self.set_output_visible(true);
+        put(self.stack.output.window(), slots.output);
+        let control = self.stack.control.window();
+        match slots.controls {
+            Some(slot) => {
+                control.set_maximized(false);
+                put(control, slot);
+            }
+            None => control.set_maximized(true),
+        }
+        if arrange == Arrange::Corner {
+            // Over the maximised controls it would go under them at a click.
+            self.keep_on_top(OnTop::Output);
+        }
+        self.stack.control.window().focus_window();
+        log::info!("windows arranged: {arrange:?} (D1368)");
     }
 
     /// Toggles fullscreen on the output. Asking for fullscreen means "put it
@@ -7110,6 +7216,21 @@ impl Running {
             context::set(context::SCENE, &session.name);
         }
         self.scene_loaded_for_perf(now);
+    }
+
+    /// Saves where the tempo comes from and the number held (D1364). A tapped
+    /// tempo belongs to the song playing, so Tap is saved as Auto: the next
+    /// start hears the music.
+    fn keep_tempo(&mut self) {
+        use crate::audio::TempoSource;
+        let saved = match self.audio.tempo_source() {
+            TempoSource::Tap => TempoSource::Auto,
+            source @ (TempoSource::Auto | TempoSource::Manual | TempoSource::MidiClock) => source,
+        };
+        if self.ui_state.audio.tempo_source != saved.key() {
+            self.ui_state.audio.tempo_source = saved.key().to_string();
+        }
+        self.ui_state.audio.manual_bpm = self.audio.manual_bpm();
     }
 
     /// The saved channels and delay of the chosen audio device, made if it
@@ -10093,21 +10214,8 @@ impl Running {
                     self.fullscreen_on.forget();
                     self.set_output_visible(visible);
                 }
-                Action::SetOutputOnTop(on_top) => {
-                    self.output_on_top = on_top;
-                    self.apply_output_level();
-                    if on_top {
-                        self.set_output_visible(true);
-                    }
-                    log::info!(
-                        "output window {}",
-                        if on_top {
-                            "kept on top (D1356)"
-                        } else {
-                            "no longer kept on top"
-                        }
-                    );
-                }
+                Action::KeepOnTop(on_top) => self.keep_on_top(on_top),
+                Action::ArrangeWindows(arrange) => self.arrange_windows(arrange),
                 Action::ToggleFullscreen => {
                     // The operator placed the output; a late projector
                     // no longer takes it (D451).
@@ -10144,8 +10252,20 @@ impl Running {
                     self.device_pref().delay_ms = millis;
                 }
                 Action::SetTempoSource(source) => {
-                    self.audio.set_tempo_source(source);
-                    self.ui_state.audio.tempo_source = source.key().to_string();
+                    self.audio.choose_tempo_source(source);
+                    self.keep_tempo();
+                }
+                Action::SetManualTempo(bpm) => {
+                    self.audio.set_manual_bpm(bpm);
+                    self.keep_tempo();
+                }
+                Action::StepTempo(step) => {
+                    self.audio.step_tempo(step);
+                    self.keep_tempo();
+                }
+                Action::SetRoundTaps(round) => {
+                    self.audio.set_round_taps(round);
+                    self.ui_state.audio.round_taps = round;
                 }
                 Action::SetTempoReading(reading) => {
                     self.audio.set_tempo_reading(reading);
@@ -10176,7 +10296,10 @@ impl Running {
                     self.audio.set_song_sensitivity(level);
                     self.ui_state.audio.songs = level.key().to_string();
                 }
-                Action::TapTempo => self.audio.tap(),
+                Action::TapTempo => {
+                    self.audio.tap();
+                    self.keep_tempo();
+                }
                 Action::NewSong => self.song.ask(),
                 Action::Palette(act) => {
                     let chosen = self.stack.session.as_mut().map(|s| &mut s.palette);
@@ -10525,7 +10648,10 @@ impl Running {
             (None, Some(action)) => {
                 // A tap the phone timed is placed where it happened (L-18).
                 match (command, at) {
-                    (RemoteCommand::TapTempo, Some(at)) => self.audio.tap_at(at),
+                    (RemoteCommand::TapTempo, Some(at)) => {
+                        self.audio.tap_at(at);
+                        self.keep_tempo();
+                    }
                     (_, _) => {
                         let mut actions = vec![action];
                         self.apply(&mut actions);
@@ -12211,6 +12337,9 @@ impl Running {
             self.stack
                 .ui
                 .apply_theme(self.ui_state.palette(), self.ui_state.density());
+            self.stack
+                .ui
+                .set_tooltip_delay(self.ui_state.interface.tooltips.delay());
         }
         // A controller drawing the controls itself is told where this pass
         // put their rows, to draw its own copies over them (D515).
@@ -12277,7 +12406,6 @@ impl Running {
             output_visible: self.output_visible && !self.out_window.minimised(),
             output_minimised: self.output_visible && self.out_window.minimised(),
             fullscreen: self.stack.output.window().fullscreen().is_some(),
-            output_on_top: self.output_on_top,
             maximized: self.stack.control.window().is_maximized(),
             gl_summary: &self.gl_summary,
             audio: self.audio.panel(),
@@ -13022,11 +13150,11 @@ fn launch_scene<'a>(
     }
 }
 
-/// The level of an output window the operator keeps on top, or does not. A
-/// fullscreen one is an ordinary window whatever they chose: above
-/// everything on the only monitor, it would leave no way to bring the
-/// controls up (D1356).
-fn output_level(on_top: bool, fullscreen: bool) -> WindowLevel {
+/// The level of a window the operator keeps on top, or does not. While the
+/// output is fullscreen both are ordinary windows whatever they chose: on the
+/// only monitor, the output above everything would leave no way to bring the
+/// controls up, and the controls above it would hide it (D1356).
+fn level(on_top: bool, fullscreen: bool) -> WindowLevel {
     if on_top && !fullscreen {
         WindowLevel::AlwaysOnTop
     } else {
@@ -13152,7 +13280,9 @@ fn command_action(command: CommandId, blackout: bool) -> Option<Action> {
         CommandId::BlackoutFadeOn => Some(Action::SetBlackoutFade(true)),
         CommandId::BlackoutFadeOff => Some(Action::SetBlackoutFade(false)),
         CommandId::ToggleFullscreen => Some(Action::ToggleFullscreen),
+        CommandId::Arrange(arrange) => Some(Action::ArrangeWindows(arrange)),
         CommandId::TapTempo => Some(Action::TapTempo),
+        CommandId::Tempo(step) => Some(Action::StepTempo(step)),
         CommandId::PickWindow(pick) => Some(Action::SetAudioWindow(pick.window())),
         CommandId::NewSong => Some(Action::NewSong),
         CommandId::NextPalette => Some(Action::Palette(Act::Next)),
@@ -13166,7 +13296,8 @@ fn command_action(command: CommandId, blackout: bool) -> Option<Action> {
         | CommandId::CloseTopmostPane
         | CommandId::OpenPalette
         | CommandId::GenerateControls
-        | CommandId::ToggleControlsView => None,
+        | CommandId::ToggleControlsView
+        | CommandId::ToggleSidebar => None,
     }
 }
 
@@ -14738,10 +14869,10 @@ mod tests {
 
     #[test]
     fn an_output_kept_on_top_lets_the_controls_over_it_when_fullscreen() {
-        assert_eq!(output_level(true, false), WindowLevel::AlwaysOnTop);
-        assert_eq!(output_level(true, true), WindowLevel::Normal, "fullscreen");
-        assert_eq!(output_level(false, false), WindowLevel::Normal, "not asked");
-        assert_eq!(output_level(false, true), WindowLevel::Normal, "neither");
+        assert_eq!(level(true, false), WindowLevel::AlwaysOnTop);
+        assert_eq!(level(true, true), WindowLevel::Normal, "fullscreen");
+        assert_eq!(level(false, false), WindowLevel::Normal, "not asked");
+        assert_eq!(level(false, true), WindowLevel::Normal, "neither");
     }
 
     #[test]
@@ -14773,6 +14904,7 @@ mod tests {
                     | CommandId::OpenPalette
                     | CommandId::GenerateControls
                     | CommandId::ToggleControlsView
+                    | CommandId::ToggleSidebar
             );
             assert_eq!(
                 action.is_none(),

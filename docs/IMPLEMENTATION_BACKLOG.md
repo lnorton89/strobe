@@ -232,6 +232,14 @@
 - **Work:** none left.
 - **Acceptance:** `restart::tests` with a preview open and a scene in preparation: the words name both, and "is skipped" is said only of a scene that is.
 
+### R-26 The first nightly, and what a nightly leaves out
+- **Status:** Built (D1370), never run on GitHub.
+- **Priority and effort:** P2, S.
+- **Evidence:** the pick, publish and prune scripts ran here against a stand-in for `gh`. actionlint and shellcheck have not read them. `carryover.rs` looks for `strobe-v*` folders, so scenes saved in a nightly's folder are not offered to a later version; `diag.rs`'s version row leaves the channel out; `strobe_conventions`' workflow checks do not read `.github/actions`.
+- **Work:** import `.github/rulesets/nightly-tags.json`, run **Nightly** by hand from `master`, and check the pre-release, its tag's commit and that "Latest" did not move; then the three gaps above.
+- **Acceptance:** two nightlies published by the schedule, the second listing only what changed since the first, and the next release built through the shared action.
+- **Dependencies:** the owner, for the ruleset and the first run.
+
 ## Epic U — Performer UI and app workflows
 
 ### U-01 Command palette and command discovery
@@ -517,6 +525,13 @@
 - **Priority:** P3.
 - **Work:** save conversations per scene, and hand the history to a new `Author`.
 - **Acceptance:** a scene reopened after a restart shows what was said, and the next reply takes account of it.
+
+### U-43 One screen on other desktops
+- **Status:** Open. Arranging the windows and keeping one on top (D1368) are measured on Windows 11 at 2560x1440, 100 %, with one monitor.
+- **Priority:** P2.
+- **Work:** try both arrangements and *Keep on top* on Windows at 125 % and 150 % and with two monitors, on X11, on GNOME and KDE under Wayland, and on macOS, and correct the frame and the margins.
+- **Acceptance:** on each, neither window covers the other side by side, both are inside the screen, and where the desktop refuses, Strobe says so.
+- **Dependencies:** those machines; the reporter of lnorton89/strobe#471 has one monitor.
 
 ## Epic C — SSF, scripting and shader compatibility
 
