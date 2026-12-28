@@ -221,7 +221,7 @@ fn react(model: &mut Model<'_>, bank: BankId, ask: Ask, actions: &mut Vec<Action
 
 fn transport_row(
     ui: &mut Ui,
-    model: &Model<'_>,
+    model: &mut Model<'_>,
     theme: &Palette,
     narrow: bool,
     actions: &mut Vec<Action>,
@@ -359,13 +359,11 @@ fn transport_row(
             let caption_font = theme::caption_font();
             let caption_width = CAPTION_WIDTH;
             let time_width = width(ui, &time, clock_font(narrow)).max(caption_width);
-            let show_bpm = ui.available_width() >= width(ui, &bpm, reading_font()) + time_width + CUE_ROOM;
+            let bpm_width = super::tempo::readout_width(ui, theme, &bpm, &reading_font());
+            let show_bpm =
+                ui.available_width() >= bpm_width + SPACE_SM + time_width + CUE_ROOM;
             if show_bpm {
-                ui.label(
-                    egui::RichText::new(bpm)
-                        .font(reading_font())
-                        .color(theme::rgb(theme.text)),
-                );
+                super::tempo::readout(ui, theme, model, &bpm, reading_font(), bpm_width, actions);
                 ui.add_space(SPACE_SM);
             }
             if ui.available_width() >= time_width + CUE_ROOM {

@@ -659,6 +659,10 @@ pub struct ImportPref {
 pub struct AudioPref {
     /// [`crate::audio::TempoSource::key`]; empty is the audio.
     pub tempo_source: String,
+    /// The tempo held while the source is Manual (D1364).
+    pub manual_bpm: f32,
+    /// Whether a tapped tempo is rounded to a whole BPM (D1364).
+    pub round_taps: bool,
     /// [`strobe_audio::TempoReading::key`]; empty is automatic (P-25).
     pub tempo_reading: String,
     /// The input chosen in Settings, by [`crate::audio::choice_key`]; empty
@@ -699,6 +703,8 @@ impl Default for AudioPref {
         Self {
             window: [window.low(), window.high()],
             tempo_source: String::new(),
+            manual_bpm: strobe_audio::BPM_DEFAULT,
+            round_taps: false,
             tempo_reading: String::new(),
             device: String::new(),
             reactivity: 1.0,

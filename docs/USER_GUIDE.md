@@ -397,7 +397,12 @@ recording device.
   breakdowns are called, and new songs. Raise it if they are missed; lower
   it if they come when nothing happened. A mix that holds one tempo with no
   gap between songs is not heard as a new song: use the New song command.
-- **Settings > Audio > Tempo reading** says which octave of the tempo to
+- **The tempo** follows the music (*Auto*) until you tap it (*Tap*) or set a
+  BPM (*Manual*); choose *Auto* to follow the music again. *MIDI* follows a
+  clock from a mixer or sequencer. Click the BPM beside BLACKOUT for these, for
+  one BPM up or down, half and double, and *Beat one*, which lines the bars up.
+  *Settings > Audio > Tempo* has the same, and can round taps to a whole BPM.
+- **Settings > Audio > Half or double time** says which octave of the tempo to
   prefer when music can be felt at two speeds, such as drum and bass at 87
   or 174 BPM. *Automatic* picks the one a person would tap; *Prefer the
   faster reading* or *Prefer the slower reading* leans the other way when

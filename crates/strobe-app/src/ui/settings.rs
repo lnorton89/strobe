@@ -29,7 +29,7 @@
 //!   both windows on one screen, and which is kept on top (D1368); adaptive
 //!   resolution and the render scale (D64).
 //! - **Audio** (`super::audio`): the input device, reactivity, speed and
-//!   tap tempo.
+//!   the tempo (`super::tempo`, D1364).
 //! - **Appearance** (`super::appearance`): the theme and what is changed
 //!   about it (D1366), the window, the sidebar, what Strobe opens on
 //!   (D1367), and named layouts (D215).
@@ -67,6 +67,7 @@ use super::icon as icons;
 use super::keys::{self, HotkeyEditor};
 use super::model::{Action, Model};
 use super::state::SharingEdit;
+use super::tempo;
 use super::theme::{self, SPACE_LG, SPACE_SM, SPACE_XS};
 use super::widgets;
 use crate::commands::{Bindings, Chord, CommandId};
@@ -297,7 +298,7 @@ struct Entry {
 
 /// Every row search finds, in page order. The Shortcuts page's rows are
 /// the commands, matched from [`CommandId::ALL`] instead.
-const INDEX: [Entry; 83] = [
+const INDEX: [Entry; 86] = [
     Entry {
         page: SettingsPage::Output,
         title: ARRANGE,
@@ -307,6 +308,11 @@ const INDEX: [Entry; 83] = [
         page: SettingsPage::Output,
         title: ON_TOP,
         words: "always above pin float window",
+    },
+    Entry {
+        page: SettingsPage::Audio,
+        title: tempo::ADJUST,
+        words: "tempo nudge half double faster slower",
     },
     Entry {
         page: SettingsPage::Appearance,
@@ -372,6 +378,16 @@ const INDEX: [Entry; 83] = [
         page: SettingsPage::Appearance,
         title: appearance::START_MAXIMISED,
         words: "startup launch window fullscreen",
+    },
+    Entry {
+        page: SettingsPage::Audio,
+        title: tempo::BPM,
+        words: "tempo hold fixed set",
+    },
+    Entry {
+        page: SettingsPage::Audio,
+        title: tempo::ROUND,
+        words: "tap tempo integer",
     },
     Entry {
         page: SettingsPage::Output,
@@ -452,8 +468,8 @@ const INDEX: [Entry; 83] = [
     },
     Entry {
         page: SettingsPage::Audio,
-        title: audio::TEMPO,
-        words: "bpm tap beat",
+        title: tempo::TAP,
+        words: "bpm beat one downbeat bar",
     },
     Entry {
         page: SettingsPage::Audio,
@@ -467,13 +483,13 @@ const INDEX: [Entry; 83] = [
     },
     Entry {
         page: SettingsPage::Audio,
-        title: audio::TEMPO_SOURCE,
-        words: "midi clock bpm sequencer mixer",
+        title: tempo::SOURCE,
+        words: "bpm auto manual midi clock sequencer mixer beat",
     },
     Entry {
         page: SettingsPage::Audio,
-        title: audio::TEMPO_READING,
-        words: "octave double half time faster slower 87 174 drum bass",
+        title: tempo::READING,
+        words: "tempo reading octave double half time faster slower 87 174 drum bass",
     },
     Entry {
         page: SettingsPage::Audio,

@@ -355,6 +355,8 @@ pub(crate) struct Tempo {
     taps: TapTempo,
     /// The octave preferred when a pulse train reads as two (P-25).
     reading: TempoReading,
+    /// Whether a tapped tempo is rounded to a whole BPM (D1364).
+    round_taps: bool,
 }
 
 impl Tempo {
@@ -372,7 +374,14 @@ impl Tempo {
             manual: None,
             taps: TapTempo::default(),
             reading: TempoReading::Auto,
+            round_taps: false,
         }
+    }
+
+    /// Whether a tapped tempo is rounded to a whole BPM (D1364). The next
+    /// tap uses it; a tempo already tapped stays.
+    pub(crate) fn set_round_taps(&mut self, round: bool) {
+        self.round_taps = round;
     }
 
     /// Chooses the octave to prefer. A change starts the tracking over (the
@@ -471,7 +480,7 @@ impl Tempo {
     /// Registers a tap; two or more in a row set the tempo.
     pub(crate) fn tap(&mut self, now: f64) {
         if let Some(bpm) = self.taps.tap(now) {
-            self.manual = Some(bpm);
+            self.manual = Some(if self.round_taps { bpm.round() } else { bpm });
         }
     }
 
@@ -482,7 +491,8 @@ impl Tempo {
         }
     }
 
-    /// Holds the tempo at `bpm`, as an outside clock gives it (P-20).
+    /// Holds the tempo at `bpm`: an outside clock's (P-20), or the one the
+    /// operator typed (D1364).
     pub(crate) fn set_manual(&mut self, bpm: f32) {
         if bpm.is_finite() {
             self.manual = Some(bpm.clamp(BPM_MIN, BPM_MAX));
@@ -657,6 +667,21 @@ mod tests {
         assert!((tempo.bpm() - 128.0).abs() < 1e-4, "nonsense is ignored");
         tempo.set_manual(5000.0);
         assert_eq!(tempo.bpm(), BPM_MAX, "clamped to the reported range");
+    }
+
+    #[test]
+    fn a_tapped_tempo_is_rounded_only_when_asked() {
+        for (round, expected) in [(false, 60.0 / 0.47), (true, 128.0)] {
+            let mut tempo = Tempo::new(100.0);
+            tempo.set_round_taps(round);
+            tempo.tap(1.0);
+            tempo.tap(1.47);
+            assert!(
+                (tempo.bpm() - expected).abs() < 0.01,
+                "round {round}: {} is {expected}",
+                tempo.bpm()
+            );
+        }
     }
 
     #[test]

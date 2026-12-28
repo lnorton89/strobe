@@ -2184,7 +2184,9 @@ fn draw_core(
                 input_rms: 0.05,
                 channels: strobe_audio::capture::ChannelPick::All,
                 delay: &mut delay,
-                tempo_source: crate::audio::TempoSource::Audio,
+                tempo_source: crate::audio::TempoSource::Auto,
+                manual_bpm: 120.0,
+                round_taps: false,
                 tempo_reading: strobe_audio::TempoReading::Auto,
                 midi_bpm: None,
             },
@@ -5361,7 +5363,12 @@ fn opening_the_audio_page_refreshes_the_device_list_once() -> Result<()> {
         "the page asks for the list when it opens, and not again while it stays open"
     );
     let lines: Vec<String> = texts(&drawn).into_iter().map(|(_, l, _)| l).collect();
-    for wanted in ["Channels", "Audio sync", "Tempo source", "Tempo reading"] {
+    for wanted in [
+        "Channels",
+        "Audio sync",
+        "Tempo source",
+        "Half or double time",
+    ] {
         assert!(
             lines.iter().any(|line| line == wanted),
             "{wanted:?} is drawn: {lines:?}"
@@ -9551,7 +9558,7 @@ fn a_wide_settings_page_has_two_columns() -> Result<()> {
         (SettingsPage::Output, &["Display", "Changes", "Rendering"]),
         (
             SettingsPage::Audio,
-            &["Input", "Response", "Levels and hits"],
+            &["Input", "Response", "Tempo", "Levels and hits"],
         ),
     ];
     for (page, headings) in pages {

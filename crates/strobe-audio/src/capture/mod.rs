@@ -188,6 +188,10 @@ pub(crate) struct Controls {
     tempo_reading: AtomicU8,
     /// A tempo from an outside clock in hundredths of a BPM, 0 for none.
     external_centi: AtomicU32,
+    /// The tempo the operator set in hundredths of a BPM, 0 for none (D1364).
+    held_centi: AtomicU32,
+    /// Whether a tapped tempo is rounded to a whole BPM (D1364).
+    round_taps: AtomicBool,
     /// A beat in the bar (thousandths) to put the grid at, or `NO_SYNC`.
     sync_milli: AtomicU32,
     /// Where in the bar an outside clock is now (thousandths), or `NO_SYNC`.
@@ -210,6 +214,8 @@ impl Controls {
             clear_manual: AtomicBool::new(false),
             tempo_reading: AtomicU8::new(TempoReading::Auto.to_bits()),
             external_centi: AtomicU32::new(0),
+            held_centi: AtomicU32::new(0),
+            round_taps: AtomicBool::new(false),
             sync_milli: AtomicU32::new(NO_SYNC),
             follow_milli: AtomicU32::new(NO_SYNC),
             epoch: Instant::now(),
@@ -229,9 +235,13 @@ impl Controls {
             analyzer.clear_manual_tempo();
         }
         let external = self.external_centi.load(Ordering::Relaxed);
+        let held = self.held_centi.load(Ordering::Relaxed);
         if external != 0 {
             analyzer.set_bpm(external as f32 / 100.0);
+        } else if held != 0 {
+            analyzer.hold_bpm(held as f32 / 100.0);
         }
+        analyzer.set_round_taps(self.round_taps.load(Ordering::Relaxed));
         let sync = self.sync_milli.swap(NO_SYNC, Ordering::AcqRel);
         if sync != NO_SYNC {
             analyzer.sync_beat_in_bar(f64::from(sync) / 1000.0);
@@ -471,8 +481,36 @@ impl Capture {
         }
     }
 
+    /// Holds the tempo at the one the operator set, or with `None` stops
+    /// holding it (D1364). The last tempo then stays until a tap or
+    /// [`Self::clear_manual_tempo`], so a tap can take over from it.
+    pub fn set_held_bpm(&self, bpm: Option<f32>) {
+        let centi = bpm
+            .filter(|bpm| bpm.is_finite() && *bpm > 0.0)
+            .map_or(0, |bpm| (bpm * 100.0).round() as u32);
+        self.shared
+            .controls
+            .held_centi
+            .store(centi, Ordering::Release);
+    }
+
+    /// The tempo held for the operator, if one is.
+    pub fn held_bpm(&self) -> Option<f32> {
+        let centi = self.shared.controls.held_centi.load(Ordering::Acquire);
+        (centi != 0).then_some(centi as f32 / 100.0)
+    }
+
+    /// Whether a tapped tempo is rounded to a whole BPM (D1364).
+    pub fn set_round_taps(&self, round: bool) {
+        self.shared
+            .controls
+            .round_taps
+            .store(round, Ordering::Relaxed);
+    }
+
     /// Puts the beat grid at `beat_in_bar` (0 to 4) of the nearest bar, for
-    /// an outside clock's Start or Song Position (P-20).
+    /// an outside clock's Start or Song Position (P-20), or the operator's
+    /// beat one (D1364).
     pub fn sync_beat_in_bar(&self, beat_in_bar: f32) {
         if beat_in_bar.is_finite() {
             let milli = (beat_in_bar.rem_euclid(4.0) * 1000.0).round() as u32;
@@ -655,6 +693,27 @@ mod tests {
             "snapshot_into fills a frame"
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_held_tempo_holds_until_it_is_let_go_and_a_clock_outranks_it() {
+        let controls = Controls::new();
+        let mut analyzer = Analyzer::new(48_000);
+        controls.held_centi.store(17_400, Ordering::Release);
+        controls.apply(&mut analyzer);
+        assert!(analyzer.manual_tempo(), "the operator's tempo is in force");
+        // Let go for a tap: the tempo stays until the tap says otherwise.
+        controls.held_centi.store(0, Ordering::Release);
+        controls.apply(&mut analyzer);
+        assert!(analyzer.manual_tempo(), "letting go alone changes nothing");
+        controls.clear_manual.store(true, Ordering::Release);
+        controls.apply(&mut analyzer);
+        assert!(!analyzer.manual_tempo(), "Auto hears the music again");
+        // Cleared and held in one pass: the hold is the later wish.
+        controls.held_centi.store(12_800, Ordering::Release);
+        controls.clear_manual.store(true, Ordering::Release);
+        controls.apply(&mut analyzer);
+        assert!(analyzer.manual_tempo(), "held after the clear");
     }
 
     #[test]

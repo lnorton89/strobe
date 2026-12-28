@@ -455,6 +455,7 @@ fn unavailable(command: CommandId, availability: Availability) -> Option<&'stati
         | CommandId::FocusBrowserSearch
         | CommandId::CloseTopmostPane
         | CommandId::TapTempo
+        | CommandId::Tempo(_)
         | CommandId::PickWindow(_)
         | CommandId::NewSong
         | CommandId::OpenPalette

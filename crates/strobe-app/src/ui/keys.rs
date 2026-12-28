@@ -353,6 +353,7 @@ pub fn run(command: CommandId, model: &mut Model<'_>, actions: &mut Vec<Action>)
             *labels = !*labels;
         }
         CommandId::TapTempo => actions.push(Action::TapTempo),
+        CommandId::Tempo(step) => actions.push(Action::StepTempo(step)),
         CommandId::PickWindow(pick) => actions.push(Action::SetAudioWindow(pick.window())),
         CommandId::NewSong => actions.push(Action::NewSong),
         CommandId::NextPalette => actions.push(Action::Palette(Act::Next)),

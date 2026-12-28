@@ -275,6 +275,12 @@ pub enum Action {
     SetAudioDelay(f32),
     /// Take the tempo from here (P-20).
     SetTempoSource(crate::audio::TempoSource),
+    /// Hold the tempo at this many BPM (D1364).
+    SetManualTempo(f32),
+    /// Take one step with the tempo (D1364).
+    StepTempo(crate::audio::TempoStep),
+    /// Round a tapped tempo to a whole BPM, or keep it as tapped (D1364).
+    SetRoundTaps(bool),
     /// Prefer this octave of the tempo (P-25).
     SetTempoReading(strobe_audio::TempoReading),
     /// Answer levels and hits like this (D1230).
@@ -507,6 +513,10 @@ pub struct AudioPanel<'a> {
     pub delay: &'a mut f32,
     /// Where the tempo comes from (P-20).
     pub tempo_source: crate::audio::TempoSource,
+    /// The tempo held while the source is Manual (D1364).
+    pub manual_bpm: f32,
+    /// Whether a tapped tempo is rounded to a whole BPM (D1364).
+    pub round_taps: bool,
     /// Which octave of the tempo is preferred (P-25).
     pub tempo_reading: strobe_audio::TempoReading,
     /// The tempo a MIDI clock is sending, if one is (P-20).
@@ -1309,6 +1319,9 @@ mod kept_tests {
             | Action::SetAudioChannels(_)
             | Action::SetAudioDelay(_)
             | Action::SetTempoSource(_)
+            | Action::SetManualTempo(_)
+            | Action::StepTempo(_)
+            | Action::SetRoundTaps(_)
             | Action::SetTempoReading(_) => Audio,
             Action::SetHotkey { .. }
             | Action::ResetHotkey(_)

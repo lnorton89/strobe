@@ -106,6 +106,7 @@ mod shell_tests;
 pub mod side;
 pub mod state;
 pub mod tags;
+pub mod tempo;
 #[cfg(test)]
 mod testing;
 pub mod theme;
@@ -129,10 +130,11 @@ mod tests {
     /// is where colours are made. `motion` is not here either: it is the
     /// one module allowed to animate. `icon` holds the painting of the
     /// geometry and `state` has no drawing at all.
-    const DRAWING_MODULES: [(&str, &str); 28] = [
+    const DRAWING_MODULES: [(&str, &str); 29] = [
         ("appearance", include_str!("appearance.rs")),
         ("deck", include_str!("deck.rs")),
         ("tags", include_str!("tags.rs")),
+        ("tempo", include_str!("tempo.rs")),
         ("audio", include_str!("audio.rs")),
         ("browser", include_str!("browser.rs")),
         ("chrome", include_str!("chrome.rs")),

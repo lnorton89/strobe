@@ -24,10 +24,9 @@ use super::form::{self, Row};
 use super::model::{Action, AudioPanel};
 use super::widgets;
 use crate::audio::GAIN;
-use crate::audio::{MAX_DELAY, TempoSource};
+use crate::audio::MAX_DELAY;
 use crate::icon::Icon;
 use crate::palette::Palette;
-use strobe_audio::TempoReading;
 use strobe_audio::capture::{ChannelPick, DeviceChoice, DeviceInfo, DeviceKind};
 use strobe_audio::response::{Response, RoomNoise, Sensitivity};
 
@@ -40,16 +39,10 @@ pub const INPUT: &str = "Audio input";
 pub const REACTIVITY: &str = "Reactivity";
 /// The audio-speed row's title.
 pub const SPEED: &str = "Audio speed";
-/// The tempo row's title.
-pub const TEMPO: &str = "Tempo";
 /// The channel row's title.
 pub const CHANNELS: &str = "Channels";
 /// The audio delay row's title.
 pub const SYNC: &str = "Audio sync";
-/// The tempo source row's title.
-pub const TEMPO_SOURCE: &str = "Tempo source";
-/// The tempo reading row's title (P-25).
-pub const TEMPO_READING: &str = "Tempo reading";
 /// The room-noise row's title (D1227).
 pub const ROOM: &str = "Room noise";
 /// The band rows: title and what each band holds, bass first.
@@ -225,84 +218,8 @@ pub fn show(
                 }
             },
         );
-        let clock = match (audio.tempo_source, audio.midi_bpm) {
-            (TempoSource::MidiClock, Some(bpm)) => {
-                format!("Following a MIDI clock at {bpm:.1} BPM.")
-            }
-            (TempoSource::MidiClock, None) => {
-                "No MIDI clock is arriving; the tempo is heard in the audio meanwhile.".to_string()
-            }
-            (TempoSource::Audio, Some(bpm)) => {
-                format!("A MIDI clock at {bpm:.1} BPM is arriving; choose it to follow it.")
-            }
-            (TempoSource::Audio, None) => "Heard in the music, or tapped.".to_string(),
-        };
-        group.row(
-            Row::new(TEMPO_SOURCE).icon(Icon::Audio).description(&clock),
-            |ui| {
-                let options = TempoSource::ALL.map(|source| (source, source.label()));
-                let mut chosen = audio.tempo_source;
-                let width = ui.available_width().min(PICKER_WIDTH);
-                if widgets::select(
-                    ui,
-                    "tempo-source",
-                    TEMPO_SOURCE,
-                    &mut chosen,
-                    &options,
-                    width,
-                )
-                .changed()
-                {
-                    actions.push(Action::SetTempoSource(chosen));
-                }
-            },
-        );
-        group.row(
-            Row::new(TEMPO_READING)
-                .icon(Icon::Tempo)
-                .description("For music that could be 87 or 174 BPM."),
-            |ui| {
-                let options = TempoReading::ALL.map(|reading| (reading, reading.label()));
-                let mut chosen = audio.tempo_reading;
-                let width = ui.available_width().min(PICKER_WIDTH);
-                if widgets::select(
-                    ui,
-                    "tempo-reading",
-                    TEMPO_READING,
-                    &mut chosen,
-                    &options,
-                    width,
-                )
-                .changed()
-                {
-                    actions.push(Action::SetTempoReading(chosen));
-                }
-            },
-        );
-        let tempo = if audio.bpm > 0.0 {
-            format!("{:.1} BPM", audio.bpm)
-        } else {
-            "No tempo yet".to_string()
-        };
-        group.row(
-            Row::new(TEMPO)
-                .icon(Icon::Tap)
-                .status(Icon::Audio, &tempo, theme.text_muted)
-                .description(if audio.live {
-                    "Tap along with the beat, or press T."
-                } else {
-                    "Tap tempo needs a live audio input."
-                }),
-            |ui| {
-                let tap = ui
-                    .add_enabled_ui(audio.live, |ui| widgets::button(ui, theme, None, "Tap"))
-                    .inner;
-                if tap.clicked() {
-                    actions.push(Action::TapTempo);
-                }
-            },
-        );
     });
+    super::tempo::group(ui, theme, audio, actions);
     super::band_window::show(ui, theme, audio, actions);
     levels(ui, theme, audio, actions);
     moments(ui, theme, audio, actions);

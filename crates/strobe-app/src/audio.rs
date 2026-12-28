@@ -56,7 +56,7 @@ use strobe_audio::capture::{
 };
 use strobe_audio::response::{Response, Sensitivity};
 use strobe_audio::window::Window;
-use strobe_audio::{AudioFrame, Layout, TempoReading};
+use strobe_audio::{AudioFrame, BPM_DEFAULT, BPM_MAX, BPM_MIN, Layout, TempoReading};
 use strobe_diag::failure::{self, Failure, Subsystem};
 use strobe_scene::audio::SCALARS;
 
@@ -70,6 +70,16 @@ fn in_gain(gain: f32) -> f32 {
         gain.clamp(*GAIN.start(), *GAIN.end())
     } else {
         1.0
+    }
+}
+
+/// `bpm` in the range a beat clock runs at; the default when it is no
+/// number, as a file can say.
+fn in_tempo(bpm: f32) -> f32 {
+    if bpm.is_finite() {
+        bpm.clamp(BPM_MIN, BPM_MAX)
+    } else {
+        BPM_DEFAULT
     }
 }
 
@@ -98,24 +108,32 @@ pub const MAX_DELAY: f32 = 0.5;
 /// Frames kept for a delay: half a second at 144 Hz, with room.
 const HISTORY: usize = 96;
 
-/// Where the beat's tempo comes from (P-20).
+/// Where the beat's tempo comes from (P-20, D1364).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TempoSource {
-    /// Heard in the audio, or tapped.
+    /// Heard in the music.
     #[default]
-    Audio,
+    Auto,
+    /// Tapped, and held until another is chosen. Until the second tap the
+    /// tempo stays what it was.
+    Tap,
+    /// The number the operator set.
+    Manual,
     /// The tempo of a MIDI clock, when a device sends one.
     MidiClock,
 }
 
 impl TempoSource {
-    /// Both, in the order Settings lists them.
-    pub const ALL: [Self; 2] = [Self::Audio, Self::MidiClock];
+    /// Every source, in the order the switch shows them.
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Tap, Self::Manual, Self::MidiClock];
 
-    /// The name saved in the settings.
+    /// The name saved in the settings. `audio` is what Auto was called when
+    /// a tap was part of it.
     pub fn key(self) -> &'static str {
         match self {
-            Self::Audio => "audio",
+            Self::Auto => "audio",
+            Self::Tap => "tap",
+            Self::Manual => "manual",
             Self::MidiClock => "midi-clock",
         }
     }
@@ -128,9 +146,45 @@ impl TempoSource {
     /// What Settings calls it.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Audio => "Audio or tap",
-            Self::MidiClock => "MIDI clock",
+            Self::Auto => "Auto",
+            Self::Tap => "Tap",
+            Self::Manual => "Manual",
+            Self::MidiClock => "MIDI",
         }
+    }
+}
+
+/// A step the operator takes with the tempo (D1364): a button beside the
+/// BPM, a key, a pad.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TempoStep {
+    /// Follow the music again.
+    Auto,
+    /// One BPM slower, and hold it.
+    Slower,
+    /// One BPM faster, and hold it.
+    Faster,
+    /// Half the tempo, and hold it.
+    Halve,
+    /// Twice the tempo, and hold it.
+    Double,
+    /// This moment is beat one of the bar.
+    BeatOne,
+}
+
+impl TempoStep {
+    /// The tempo this step makes of `bpm`: `None` for a step that sets
+    /// none, or one that would leave the range the beat clock can run at.
+    /// A step of one lands on whole numbers, so 127.6 goes up to 128.
+    pub fn from(self, bpm: f32) -> Option<f32> {
+        let stepped = match self {
+            Self::Auto | Self::BeatOne => return None,
+            Self::Slower => bpm.ceil() - 1.0,
+            Self::Faster => bpm.floor() + 1.0,
+            Self::Halve => bpm / 2.0,
+            Self::Double => bpm * 2.0,
+        };
+        (BPM_MIN..=BPM_MAX).contains(&stepped).then_some(stepped)
     }
 }
 
@@ -241,6 +295,10 @@ pub struct AudioInput {
     channels: ChannelPick,
     /// Where the tempo comes from (P-20).
     tempo_source: TempoSource,
+    /// The tempo held while the source is [`TempoSource::Manual`] (D1364).
+    manual_bpm: f32,
+    /// Whether a tapped tempo is rounded to a whole BPM (D1364).
+    round_taps: bool,
     /// Which octave of the tempo to prefer (P-25).
     tempo_reading: TempoReading,
     /// The tempo a MIDI clock gave last, for the panel.
@@ -468,7 +526,9 @@ impl AudioInput {
             pushed_gain: [1.0, 1.0],
             fail_watch: FailWatch::default(),
             channels: ChannelPick::All,
-            tempo_source: TempoSource::Audio,
+            tempo_source: TempoSource::Auto,
+            manual_bpm: BPM_DEFAULT,
+            round_taps: false,
             tempo_reading: TempoReading::Auto,
             midi_bpm: None,
             delay: 0.0,
@@ -604,6 +664,8 @@ impl AudioInput {
                     // is still opening on its thread: a capture that did not
                     // exist then is given them here (P-25).
                     capture.set_tempo_reading(self.tempo_reading);
+                    capture.set_round_taps(self.round_taps);
+                    capture.set_held_bpm(self.held_bpm());
                     capture.set_external_bpm(
                         self.midi_bpm
                             .filter(|_| self.tempo_source == TempoSource::MidiClock),
@@ -895,7 +957,14 @@ impl AudioInput {
                 .unwrap_or_default(),
         );
         self.set_delay(device.map_or(0.0, |device| device.delay_ms as f32 / 1000.0));
-        self.set_tempo_source(TempoSource::from_key(&pref.tempo_source).unwrap_or_default());
+        self.set_round_taps(pref.round_taps);
+        let source = TempoSource::from_key(&pref.tempo_source).unwrap_or_default();
+        // A tapped tempo is not saved, so what is saved cannot say it is in
+        // force: a change of device does not lose it.
+        if self.tempo_source != TempoSource::Tap || source != TempoSource::Auto {
+            self.manual_bpm = in_tempo(pref.manual_bpm);
+            self.set_tempo_source(source);
+        }
         self.set_tempo_reading(TempoReading::from_key(&pref.tempo_reading).unwrap_or_default());
         self.set_response(pref.response());
         self.set_window(pref.window());
@@ -975,10 +1044,98 @@ impl AudioInput {
         self.channels
     }
 
-    /// Chooses where the tempo comes from (P-20).
-    pub fn set_tempo_source(&mut self, source: TempoSource) {
+    /// Chooses where the tempo comes from (P-20, D1364). Tap keeps the tempo
+    /// there is until it is tapped; Auto and a MIDI clock let go of it.
+    fn set_tempo_source(&mut self, source: TempoSource) {
         self.tempo_source = source;
+        if let Some(capture) = &self.capture {
+            capture.set_held_bpm(self.held_bpm());
+            match source {
+                TempoSource::Auto | TempoSource::MidiClock => capture.clear_manual_tempo(),
+                TempoSource::Tap | TempoSource::Manual => {}
+            }
+        }
         self.follow_midi_clock(self.midi_bpm);
+    }
+
+    /// The operator chose where the tempo comes from. Manual starts at the
+    /// tempo there is, so choosing it changes nothing until a number is set.
+    pub fn choose_tempo_source(&mut self, source: TempoSource) {
+        if source == TempoSource::Manual && self.tempo_source != source {
+            let now = self.known_bpm();
+            if self.source == Source::Live && now > 0.0 {
+                self.manual_bpm = in_tempo(now);
+            }
+        }
+        self.tempo_by_hand();
+        self.set_tempo_source(source);
+    }
+
+    /// Holds the tempo at `bpm` (D1364).
+    pub fn set_manual_bpm(&mut self, bpm: f32) {
+        self.manual_bpm = in_tempo(bpm);
+        self.tempo_by_hand();
+        self.set_tempo_source(TempoSource::Manual);
+    }
+
+    /// Takes one step with the tempo (D1364). A step from a tempo nobody
+    /// knows, or out of the range, does nothing.
+    pub fn step_tempo(&mut self, step: TempoStep) {
+        match step {
+            TempoStep::Auto => self.choose_tempo_source(TempoSource::Auto),
+            TempoStep::BeatOne => {
+                // A followed clock says itself where its bar is.
+                if let (Some(capture), Source::Live, false) =
+                    (&self.capture, self.source, self.clock_leads())
+                {
+                    capture.sync_beat_in_bar(0.0);
+                }
+            }
+            TempoStep::Slower | TempoStep::Faster | TempoStep::Halve | TempoStep::Double => {
+                let now = if self.tempo_source == TempoSource::Manual {
+                    self.manual_bpm
+                } else {
+                    self.known_bpm()
+                };
+                if let Some(bpm) = step.from(now) {
+                    self.set_manual_bpm(bpm);
+                }
+            }
+        }
+    }
+
+    /// Whether a tapped tempo is rounded to a whole BPM (D1364).
+    pub fn set_round_taps(&mut self, round: bool) {
+        self.round_taps = round;
+        if let Some(capture) = &self.capture {
+            capture.set_round_taps(round);
+        }
+    }
+
+    /// Whether a tapped tempo is rounded to a whole BPM.
+    pub fn round_taps(&self) -> bool {
+        self.round_taps
+    }
+
+    /// The tempo held while the source is Manual.
+    pub fn manual_bpm(&self) -> f32 {
+        self.manual_bpm
+    }
+
+    /// The tempo the capture is to hold: the operator's number, while that
+    /// is the source.
+    fn held_bpm(&self) -> Option<f32> {
+        (self.tempo_source == TempoSource::Manual).then_some(self.manual_bpm)
+    }
+
+    /// Whether a MIDI clock sets the tempo now.
+    fn clock_leads(&self) -> bool {
+        self.tempo_source == TempoSource::MidiClock && self.midi_bpm.is_some()
+    }
+
+    /// The tempo was changed by hand, which is no new song (D1201).
+    fn tempo_by_hand(&mut self) {
+        self.taps = self.taps.wrapping_add(1);
     }
 
     /// Says where in the bar a followed MIDI clock is now, every frame, so
@@ -1159,10 +1316,16 @@ impl AudioInput {
     /// The tempo to show a person: 0 until music, a tap or a clock has given
     /// one, since the 120 BPM the analyser starts at is nobody's (D1227).
     pub fn known_bpm(&self) -> f32 {
+        if self.source == Source::Live
+            && let Some(held) = self.held_bpm()
+        {
+            // The analyser has it a few frames later.
+            return held;
+        }
         let bpm = self.bpm();
         let started_at = (bpm - strobe_audio::BPM_DEFAULT).abs() < f32::EPSILON;
         let unsure = self.frame.scalar("syn_BPMConfidence").unwrap_or(0.0) <= 0.0;
-        let told = self.tempo_source == TempoSource::MidiClock && self.midi_bpm.is_some();
+        let told = self.clock_leads();
         if self.source != Source::Synthetic && started_at && unsure && !told {
             0.0
         } else {
@@ -1236,9 +1399,11 @@ impl AudioInput {
         self.effective_gains()
     }
 
-    /// Registers a tap-tempo tap. Only a live input has a tempo to set.
+    /// Registers a tap-tempo tap. Only a live input has a tempo to set. The
+    /// tempo is then the tapped one until another source is chosen, except
+    /// that a MIDI clock being followed keeps it (D1364).
     pub fn tap(&mut self) {
-        self.taps = self.taps.wrapping_add(1);
+        self.tap_takes_over();
         match (&self.capture, self.source) {
             (Some(capture), Source::Live) => capture.tap(),
             (Some(_) | None, Source::Live | Source::Synthetic | Source::Silent) => {
@@ -1249,7 +1414,7 @@ impl AudioInput {
 
     /// [`Self::tap`] for a tap that happened at `at` (a phone's, L-18).
     pub fn tap_at(&mut self, at: std::time::Instant) {
-        self.taps = self.taps.wrapping_add(1);
+        self.tap_takes_over();
         match (&self.capture, self.source) {
             (Some(capture), Source::Live) => capture.tap_at(at),
             (Some(_) | None, Source::Live | Source::Synthetic | Source::Silent) => {
@@ -1258,7 +1423,17 @@ impl AudioInput {
         }
     }
 
-    /// How many times the tempo was tapped in this run. The song watch
+    /// A tap was heard: it is where the tempo comes from now.
+    fn tap_takes_over(&mut self) {
+        self.tempo_by_hand();
+        if self.source == Source::Live
+            && matches!(self.tempo_source, TempoSource::Auto | TempoSource::Manual)
+        {
+            self.set_tempo_source(TempoSource::Tap);
+        }
+    }
+
+    /// How many times the tempo was set by hand in this run. The song watch
     /// reads it: a tempo set by hand is not a new song (D1201).
     pub fn taps(&self) -> u32 {
         self.taps
@@ -1332,6 +1507,8 @@ impl AudioInput {
             channels: self.channels,
             delay: &mut self.delay,
             tempo_source: self.tempo_source,
+            manual_bpm: self.manual_bpm,
+            round_taps: self.round_taps,
             tempo_reading: self.tempo_reading,
             midi_bpm: self.midi_bpm,
         }
@@ -1866,6 +2043,87 @@ mod tests {
             TempoReading::Auto,
             "no entry is automatic"
         );
+    }
+
+    #[test]
+    fn the_tempo_goes_from_tap_to_manual_and_back_to_the_music() -> Result<()> {
+        let mut input = AudioInput::new(false);
+        input.capture = Some(Capture::start_resilient(
+            strobe_audio::capture::CaptureConfig {
+                device: DeviceChoice::ById("no-such-device".to_owned()),
+                layout: Layout::default(),
+            },
+        )?);
+        input.source = Source::Live;
+        let held = |input: &AudioInput| input.capture.as_ref().and_then(Capture::held_bpm);
+
+        input.tap();
+        assert_eq!(input.tempo_source(), TempoSource::Tap, "a tap takes over");
+        assert_eq!(held(&input), None, "and holds nothing until the second");
+
+        input.set_manual_bpm(127.6);
+        assert_eq!(input.tempo_source(), TempoSource::Manual, "a number is set");
+        assert_eq!(held(&input), Some(127.6), "and held");
+        assert!(
+            (input.known_bpm() - 127.6).abs() < 0.01,
+            "and shown at once"
+        );
+
+        for (step, bpm) in [
+            (TempoStep::Faster, 128.0),
+            (TempoStep::Slower, 127.0),
+            (TempoStep::Halve, 63.5),
+            (TempoStep::Halve, 63.5),
+            (TempoStep::Double, 127.0),
+        ] {
+            input.step_tempo(step);
+            assert_eq!(held(&input), Some(bpm), "{step:?}");
+        }
+
+        let before = input.taps();
+        input.step_tempo(TempoStep::Auto);
+        assert_eq!(input.tempo_source(), TempoSource::Auto, "back to the music");
+        assert_eq!(held(&input), None, "nothing is held");
+        assert_ne!(input.taps(), before, "and it is no new song");
+
+        // A tapped tempo survives a change of device, whose settings are read
+        // from the file, where a tap is never saved.
+        input.tap();
+        input.apply_pref(&crate::prefs::AudioPref::default());
+        assert_eq!(input.tempo_source(), TempoSource::Tap, "the tap is kept");
+
+        // A clock that is followed keeps the tempo when it is tapped.
+        input.choose_tempo_source(TempoSource::MidiClock);
+        input.follow_midi_clock(Some(126.0));
+        input.tap();
+        assert_eq!(input.tempo_source(), TempoSource::MidiClock, "the clock");
+        Ok(())
+    }
+
+    #[test]
+    fn a_manual_tempo_is_given_to_a_capture_that_opens_later() -> Result<()> {
+        let mut input = AudioInput::new(false);
+        input.apply_pref(&crate::prefs::AudioPref {
+            tempo_source: "manual".to_string(),
+            manual_bpm: 9000.0,
+            round_taps: true,
+            ..Default::default()
+        });
+        assert_eq!(input.manual_bpm(), BPM_MAX, "a damaged file is in range");
+        input.manual_bpm = 140.0;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let capture = Capture::start_resilient(strobe_audio::capture::CaptureConfig {
+            device: DeviceChoice::ById("no-such-device".to_owned()),
+            layout: Layout::default(),
+        })?;
+        sender
+            .send(Ok(capture))
+            .map_err(|_| anyhow::anyhow!("the receiver is gone"))?;
+        input.starting = Some(receiver);
+        input.poll_threads();
+        let held = input.capture.as_ref().and_then(Capture::held_bpm);
+        assert_eq!(held, Some(140.0), "the capture holds the saved tempo");
+        Ok(())
     }
 
     #[test]

@@ -7218,6 +7218,21 @@ impl Running {
         self.scene_loaded_for_perf(now);
     }
 
+    /// Saves where the tempo comes from and the number held (D1364). A tapped
+    /// tempo belongs to the song playing, so Tap is saved as Auto: the next
+    /// start hears the music.
+    fn keep_tempo(&mut self) {
+        use crate::audio::TempoSource;
+        let saved = match self.audio.tempo_source() {
+            TempoSource::Tap => TempoSource::Auto,
+            source @ (TempoSource::Auto | TempoSource::Manual | TempoSource::MidiClock) => source,
+        };
+        if self.ui_state.audio.tempo_source != saved.key() {
+            self.ui_state.audio.tempo_source = saved.key().to_string();
+        }
+        self.ui_state.audio.manual_bpm = self.audio.manual_bpm();
+    }
+
     /// The saved channels and delay of the chosen audio device, made if it
     /// has none yet (P-22).
     fn device_pref(&mut self) -> &mut crate::prefs::DevicePref {
@@ -10237,8 +10252,20 @@ impl Running {
                     self.device_pref().delay_ms = millis;
                 }
                 Action::SetTempoSource(source) => {
-                    self.audio.set_tempo_source(source);
-                    self.ui_state.audio.tempo_source = source.key().to_string();
+                    self.audio.choose_tempo_source(source);
+                    self.keep_tempo();
+                }
+                Action::SetManualTempo(bpm) => {
+                    self.audio.set_manual_bpm(bpm);
+                    self.keep_tempo();
+                }
+                Action::StepTempo(step) => {
+                    self.audio.step_tempo(step);
+                    self.keep_tempo();
+                }
+                Action::SetRoundTaps(round) => {
+                    self.audio.set_round_taps(round);
+                    self.ui_state.audio.round_taps = round;
                 }
                 Action::SetTempoReading(reading) => {
                     self.audio.set_tempo_reading(reading);
@@ -10269,7 +10296,10 @@ impl Running {
                     self.audio.set_song_sensitivity(level);
                     self.ui_state.audio.songs = level.key().to_string();
                 }
-                Action::TapTempo => self.audio.tap(),
+                Action::TapTempo => {
+                    self.audio.tap();
+                    self.keep_tempo();
+                }
                 Action::NewSong => self.song.ask(),
                 Action::Palette(act) => {
                     let chosen = self.stack.session.as_mut().map(|s| &mut s.palette);
@@ -10618,7 +10648,10 @@ impl Running {
             (None, Some(action)) => {
                 // A tap the phone timed is placed where it happened (L-18).
                 match (command, at) {
-                    (RemoteCommand::TapTempo, Some(at)) => self.audio.tap_at(at),
+                    (RemoteCommand::TapTempo, Some(at)) => {
+                        self.audio.tap_at(at);
+                        self.keep_tempo();
+                    }
                     (_, _) => {
                         let mut actions = vec![action];
                         self.apply(&mut actions);
@@ -13249,6 +13282,7 @@ fn command_action(command: CommandId, blackout: bool) -> Option<Action> {
         CommandId::ToggleFullscreen => Some(Action::ToggleFullscreen),
         CommandId::Arrange(arrange) => Some(Action::ArrangeWindows(arrange)),
         CommandId::TapTempo => Some(Action::TapTempo),
+        CommandId::Tempo(step) => Some(Action::StepTempo(step)),
         CommandId::PickWindow(pick) => Some(Action::SetAudioWindow(pick.window())),
         CommandId::NewSong => Some(Action::NewSong),
         CommandId::NextPalette => Some(Action::Palette(Act::Next)),

@@ -34,6 +34,7 @@
 //! [`dispatch`] is that rule, and it is a pure function of the key and the
 //! focus, so every row of the table above is a unit test.
 
+use crate::audio::TempoStep;
 use crate::placement::Arrange;
 use strobe_audio::window::Pick;
 
@@ -271,6 +272,8 @@ pub enum CommandId {
     CloseTopmostPane,
     /// Tap the tempo.
     TapTempo,
+    /// Take one step with the tempo (D1364).
+    Tempo(TempoStep),
     /// Put the frequency window on one of its quick picks (D1331).
     PickWindow(Pick),
     /// Tell Strobe a new song has started, as if it heard one (D489): the
@@ -305,7 +308,7 @@ pub enum CommandId {
 
 impl CommandId {
     /// Every command, in the order the help text lists them.
-    pub const ALL: [CommandId; 40] = [
+    pub const ALL: [CommandId; 46] = [
         Self::PrevScene,
         Self::NextScene,
         Self::BackToScene,
@@ -332,6 +335,12 @@ impl CommandId {
         Self::ToggleControlsView,
         Self::CloseTopmostPane,
         Self::TapTempo,
+        Self::Tempo(TempoStep::Auto),
+        Self::Tempo(TempoStep::Slower),
+        Self::Tempo(TempoStep::Faster),
+        Self::Tempo(TempoStep::Halve),
+        Self::Tempo(TempoStep::Double),
+        Self::Tempo(TempoStep::BeatOne),
         Self::PickWindow(Pick::Sub),
         Self::PickWindow(Pick::Kick),
         Self::PickWindow(Pick::Snare),
@@ -377,6 +386,14 @@ impl CommandId {
             Self::FocusBrowserSearch => "focus_browser_search",
             Self::CloseTopmostPane => "close_topmost_pane",
             Self::TapTempo => "tap_tempo",
+            Self::Tempo(step) => match step {
+                TempoStep::Auto => "tempo_auto",
+                TempoStep::Slower => "tempo_down",
+                TempoStep::Faster => "tempo_up",
+                TempoStep::Halve => "tempo_half",
+                TempoStep::Double => "tempo_double",
+                TempoStep::BeatOne => "beat_one",
+            },
             Self::PickWindow(pick) => match pick {
                 Pick::Sub => "window_sub",
                 Pick::Kick => "window_kick",
@@ -439,6 +456,7 @@ impl CommandId {
             | Self::ToggleFullscreen
             | Self::Arrange(_)
             | Self::TapTempo
+            | Self::Tempo(_)
             | Self::PickWindow(_)
             | Self::NewSong
             | Self::ToggleTestCard
@@ -477,6 +495,14 @@ impl CommandId {
             Self::FocusBrowserSearch => "Search scenes",
             Self::CloseTopmostPane => "Close pane",
             Self::TapTempo => "Tap tempo",
+            Self::Tempo(step) => match step {
+                TempoStep::Auto => "Tempo: follow the music",
+                TempoStep::Slower => "Tempo: 1 BPM slower",
+                TempoStep::Faster => "Tempo: 1 BPM faster",
+                TempoStep::Halve => "Tempo: half",
+                TempoStep::Double => "Tempo: double",
+                TempoStep::BeatOne => "Beat one is now",
+            },
             Self::PickWindow(pick) => match pick {
                 Pick::Sub => "Frequency window: sub",
                 Pick::Kick => "Frequency window: kick",
@@ -520,6 +546,7 @@ impl CommandId {
             | Self::BlackoutFadeOn
             | Self::BlackoutFadeOff
             | Self::TapTempo
+            | Self::Tempo(_)
             | Self::PickWindow(_)
             | Self::NewSong => Category::Playback,
             Self::ToggleTestCard => Category::Window,
@@ -568,6 +595,7 @@ impl CommandId {
             | Self::NewSong
             | Self::Arrange(_)
             | Self::ToggleSidebar
+            | Self::Tempo(_)
             | Self::PickWindow(_)
             | Self::BackToScene
             | Self::RecordMoves
@@ -620,6 +648,7 @@ impl CommandId {
             | Self::FocusBrowserSearch
             | Self::CloseTopmostPane
             | Self::TapTempo
+            | Self::Tempo(_)
             | Self::PickWindow(_)
             | Self::NewSong
             | Self::OpenPalette
@@ -659,6 +688,7 @@ impl CommandId {
             | Self::FocusBrowserSearch
             | Self::CloseTopmostPane
             | Self::TapTempo
+            | Self::Tempo(_)
             | Self::PickWindow(_)
             | Self::NewSong
             | Self::OpenPalette
@@ -1058,6 +1088,12 @@ mod tests {
                 "windows_side_by_side",
                 "output_in_corner",
                 "toggle_sidebar",
+                "tempo_auto",
+                "tempo_down",
+                "tempo_up",
+                "tempo_half",
+                "tempo_double",
+                "beat_one",
                 "window_sub",
                 "window_kick",
                 "window_snare",

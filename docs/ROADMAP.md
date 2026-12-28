@@ -45,6 +45,10 @@ which backend proved a claim.
 
 ### In flight
 
+- **Where the tempo comes from (D1364, 2026-12-27).** Auto, Tap, Manual and MIDI,
+  with steps, in the transport strip and in Settings; a tap no longer holds until
+  a restart. By tests. Next: with live music.
+
 - **Controls and output on one screen (D1368, 2026-12-27).** Side by side, or the
   output in a corner, and either kept on top. Measured on Windows 11 at 2560x1440.
   Next: other desktops (U-43).

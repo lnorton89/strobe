@@ -831,6 +831,16 @@ pub fn button_menu(button: &Response, add: impl FnOnce(&mut Ui)) {
     }
 }
 
+/// [`button_menu`] for controls that are used more than once: a click inside
+/// leaves it open, and one outside, or Esc, closes it (D1364).
+pub fn button_panel(button: &Response, add: impl FnOnce(&mut Ui)) {
+    if button.clicked() || popup_open(button) {
+        egui::Popup::menu(button)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(narrow(add));
+    }
+}
+
 /// A rail entry with its word beside the icon, in the open rail (D1367). The
 /// icon is where the rail of icons has it.
 pub fn nav_item_wide(

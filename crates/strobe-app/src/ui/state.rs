@@ -1545,6 +1545,8 @@ pub(in crate::ui) mod tests {
             .collect(),
             audio: prefs::AudioPref {
                 tempo_source: "midi-clock".to_string(),
+                manual_bpm: 128.0,
+                round_taps: true,
                 tempo_reading: "slower".to_string(),
                 device: "mic".to_string(),
                 reactivity: 1.5,
