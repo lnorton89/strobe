@@ -831,6 +831,57 @@ pub fn button_menu(button: &Response, add: impl FnOnce(&mut Ui)) {
     }
 }
 
+/// A rail entry with its word beside the icon, in the open rail (D1367). The
+/// icon is where the rail of icons has it.
+pub fn nav_item_wide(
+    ui: &mut Ui,
+    theme: &Palette,
+    icon: Icon,
+    label: &str,
+    active: bool,
+    height: f32,
+) -> Response {
+    /// Half the width of the rail's icon column inside its margins.
+    const ICON_X: f32 = theme::RAIL_WIDTH_ICONS / 2.0 - SPACE_XS;
+    /// The pill's height, as [`nav_item_sized`] draws it.
+    const PILL: f32 = 32.0;
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+    let hovered = hover_t(ui, response.id, response.hovered());
+    let pill = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), PILL.min(height)));
+    let radius = CornerRadius::same((PILL / 2.0) as u8);
+    let painter = ui.painter();
+    if active {
+        painter.rect_filled(pill, radius, theme::rgb(theme.selection));
+    }
+    if hovered > 0.0 {
+        let wash = theme::translucent(theme.text, (hovered * 0.08 * 255.0) as u8);
+        painter.rect_filled(pill, radius, wash);
+    }
+    let ink = if active {
+        theme.selection_text
+    } else {
+        theme.text_muted
+    };
+    let centre = egui::pos2(rect.left() + ICON_X, rect.center().y);
+    icons::paint(
+        painter,
+        Rect::from_center_size(centre, Vec2::splat(icons::NAV)),
+        icon,
+        theme::rgb(ink),
+    );
+    let left = centre.x + icons::NAV / 2.0 + SPACE_MD;
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let words = truncated(ui, label, font, theme.text, (rect.right() - left).max(0.0));
+    ui.painter().galley(
+        egui::pos2(left, rect.center().y - words.size().y / 2.0),
+        words,
+        theme::rgb(theme.text),
+    );
+    accessible(ui, &response, egui::Role::Tab, label, Some(active), radius);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// An entry in a context menu or popup menu: M3's menu item, the menu's full
 /// width, faint and unclickable when `enabled` is false. It does not close
 /// the menu: the caller calls `ui.close()` when it acts.

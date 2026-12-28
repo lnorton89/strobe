@@ -48,7 +48,8 @@
 use super::guard;
 use super::icon as icons;
 use super::model::{Action, Model};
-use super::theme::{self, SPACE_SM, SPACE_XS, TITLE_BAR_HEIGHT};
+use super::motion;
+use super::theme::{self, SPACE_LG, SPACE_SM, SPACE_XS, TITLE_BAR_HEIGHT};
 use super::widgets;
 use crate::icon::Icon;
 use crate::palette::Palette;
@@ -128,6 +129,11 @@ pub struct Readouts {
     remote: String,
     /// "N warnings" while some are unacknowledged (U-24).
     warnings: String,
+    /// The time of day; empty while the clock is off (D1367).
+    clock: String,
+    /// This computer's time zone and when it was looked up: the lookup may
+    /// read the disk, so it is done once in a while, and only for the clock.
+    zone: Option<(f64, crate::localtime::LocalDate)>,
 }
 
 /// How a readout is coloured: the state it reports, besides its words.
@@ -149,6 +155,27 @@ impl Readouts {
     /// The tempo text, for the side panel's status strip.
     pub fn bpm(&self) -> &str {
         &self.bpm
+    }
+
+    /// Writes the time of day, or nothing while the clock is off (D1367).
+    fn tell_time(&mut self, clock: crate::prefs::Clock, now: f64) {
+        /// How often the time zone is looked up again, in seconds: a clock
+        /// put forward in the night is right within the half hour.
+        const ZONE_PERIOD: f64 = 1800.0;
+        self.clock.clear();
+        if clock == crate::prefs::Clock::Off {
+            return;
+        }
+        let zone = match self.zone {
+            Some((at, zone)) if now - at < ZONE_PERIOD => zone,
+            Some(_) | None => {
+                let zone = crate::localtime::LocalDate::from_system();
+                self.zone = Some((now, zone));
+                zone
+            }
+        };
+        let [_, _, _, seconds] = zone.now();
+        self.clock = clock.text(seconds);
     }
 
     /// Re-formats the text if it is more than [`READOUT_PERIOD`] old.
@@ -195,6 +222,7 @@ impl Readouts {
             "Output frame rate. {}, rendering at {}, {}. Click for diagnostics.",
             self.gpu, self.scale, model.gl_summary
         );
+        self.tell_time(model.ui.interface.clock, now);
         self.audio = audio_text(model);
         self.output = output_text(model);
         self.warnings.clear();
@@ -386,6 +414,14 @@ pub fn title_bar(
                         window_buttons(ui, model, theme, actions);
                     }
                     ui.add_space(SPACE_SM);
+                    if !narrow && !readouts.clock.is_empty() {
+                        ui.label(
+                            egui::RichText::new(&readouts.clock)
+                                .monospace()
+                                .color(theme::rgb(theme.text)),
+                        );
+                        ui.add_space(SPACE_SM);
+                    }
                     health(ui, model, readouts, theme, (compact, narrow), actions);
                 });
             });
@@ -988,11 +1024,13 @@ const RAIL: [(Icon, &str, Option<Pane>, &str); 8] = [
 
 /// Draws the navigation rail. The rail switches the main view; the side
 /// panel stays whatever it was.
+///
+/// It shows icons over words, or icons alone in a narrow window and where the
+/// operator collapsed it (D1367); then [`rail_flyout`] shows the words.
 pub fn nav_rail(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, arrangement: &Arrangement) {
-    let shown = |pane: Pane| arrangement.shows(pane);
     let width = ui.ctx().content_rect().width();
-    egui::Panel::left("nav-rail")
-        .exact_size(theme::rail_width(width))
+    let panel = egui::Panel::left("nav-rail")
+        .exact_size(theme::rail_width(width, model.ui.interface.sidebar_labels))
         .resizable(false)
         .show_separator_line(false)
         .frame(
@@ -1000,45 +1038,185 @@ pub fn nav_rail(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, arrangement
                 .fill(theme::rgb(theme.app))
                 .inner_margin(theme::margin_xy(SPACE_XS, SPACE_SM)),
         )
-        .show(ui, |ui| {
-            let last = RAIL.len() - 1;
-            // A short window (T480 Task 38: 1024x640 at 150%) has no room for
-            // every entry. Each step gives up something every entry shares,
-            // so the rail never shows some entries with their words and the
-            // others without: first the words (all or none), then the gap
-            // between entries, and only then do the upper entries scroll,
-            // so none is ever drawn under the transport strip or under SET
-            // at the bottom.
-            let room = ui.available_height();
-            let fit = rail_fit(room, ui.spacing().item_spacing.y, arrangement.rail_labels);
-            let labels = fit.labels;
-            let item = fit.height;
-            let upper_room = rail_viewport(room, fit);
-            egui::ScrollArea::vertical()
-                .max_height(upper_room)
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| rail_body(ui, model, theme, arrangement, false));
+    let strip = panel.response.rect;
+    ui.data_mut(|data| data.insert_temp(rail_id(), strip));
+}
+
+/// Where [`nav_rail`] leaves its rectangle for [`rail_flyout`].
+fn rail_id() -> egui::Id {
+    egui::Id::unique("nav-rail-strip")
+}
+
+/// The rail of icons with its words beside them, over the main view, while
+/// the pointer is on it (D1367). The icons stay where they are, so a click
+/// aimed at one before it opened lands on it.
+pub fn rail_flyout(ui: &Ui, model: &mut Model<'_>, theme: &Palette, arrangement: &Arrangement) {
+    /// The open rail's width.
+    const OPEN: f32 = 176.0;
+    /// How long the pointer rests on the rail first, in seconds: crossing it
+    /// on the way elsewhere does not open it.
+    const REST: f64 = 0.18;
+    if arrangement.rail_labels || !model.ui.interface.sidebar_reveal {
+        return;
+    }
+    let ctx = ui.ctx();
+    let Some(strip) = ctx.data(|data| data.get_temp::<Rect>(rail_id())) else {
+        return;
+    };
+    let since_id = rail_id().with("since");
+    let shown_id = rail_id().with("shown");
+    let shown = ctx
+        .data(|data| data.get_temp::<f32>(shown_id))
+        .unwrap_or(0.0);
+    let width = strip.width() + (OPEN - strip.width()) * shown;
+    let wide = Rect::from_min_size(strip.min, Vec2::new(width, strip.height()));
+    let (pointer, now, down) = ctx.input(|input| {
+        (
+            input.pointer.hover_pos(),
+            input.time,
+            input.pointer.any_down(),
+        )
+    });
+    let since = ctx.data(|data| data.get_temp::<f64>(since_id));
+    // A drag that started elsewhere crosses it, and a menu or a question
+    // over it has the pointer.
+    let over = pointer.is_some_and(|at| wide.contains(at))
+        && !(down && shown <= 0.0)
+        && !egui::Popup::is_any_open(ctx)
+        && !model.ui.command_palette.open
+        && model.ui.asking.is_none();
+    let open = match (over, since) {
+        (false, _) => {
+            ctx.data_mut(|data| data.remove::<f64>(since_id));
+            false
+        }
+        (true, None) => {
+            ctx.data_mut(|data| data.insert_temp(since_id, now));
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(REST));
+            false
+        }
+        (true, Some(since)) if now - since < REST => {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(REST - (now - since)));
+            false
+        }
+        (true, Some(_)) => true,
+    };
+    let shown = motion::toggle(ctx, rail_id().with("open"), open, motion::QUICK);
+    ctx.data_mut(|data| data.insert_temp(shown_id, shown));
+    if shown <= 0.0 {
+        return;
+    }
+    let width = strip.width() + (OPEN - strip.width()) * shown;
+    egui::Area::new(egui::Id::unique("rail-flyout"))
+        .order(egui::Order::Middle)
+        .fixed_pos(strip.min)
+        .constrain(false)
+        .show(ctx, |ui| {
+            ui.set_clip_rect(Rect::from_min_size(
+                strip.min,
+                Vec2::new(width + SPACE_LG, strip.height()),
+            ));
+            egui::Frame::new()
+                .fill(theme::rgb(theme.panel))
+                .inner_margin(theme::margin_xy(SPACE_XS, SPACE_SM))
+                .shadow(egui::epaint::Shadow {
+                    offset: [4, 0],
+                    blur: 16,
+                    spread: 0,
+                    // Alpha-only: a shadow is lighting, not a theme colour.
+                    color: egui::Color32::from_black_alpha(96),
+                })
                 .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = fit.item_spacing;
-                    for (index, (icon, label, pane, tooltip)) in RAIL.iter().enumerate() {
-                        if index == last {
-                            continue;
-                        }
-                        rail_entry(
-                            ui, model, theme, *icon, label, *pane, tooltip, labels, item, &shown,
-                        );
-                        if fit.space > 0.0 {
-                            ui.add_space(SPACE_XS);
-                        }
-                    }
+                    ui.set_width(width - SPACE_XS * 2.0);
+                    ui.set_height((strip.height() - SPACE_SM * 2.0).max(0.0));
+                    rail_body(ui, model, theme, arrangement, true);
                 });
-            ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                if let Some((icon, label, pane, tooltip)) = RAIL.get(last) {
-                    rail_entry(
-                        ui, model, theme, *icon, label, *pane, tooltip, labels, item, &shown,
-                    );
-                }
-            });
         });
+}
+
+/// The button that collapses the rail to icons, or puts the words back.
+fn rail_toggle(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, wide: bool) {
+    let labels = model.ui.interface.sidebar_labels;
+    let (label, tip) = if labels {
+        ("Collapse", "Collapse the sidebar to icons")
+    } else {
+        ("Keep open", "Keep the sidebar open")
+    };
+    let icon = if labels { Icon::Sidebar } else { Icon::Pin };
+    let response = if wide {
+        widgets::nav_item_wide(ui, theme, icon, label, false, widgets::NAV_ITEM_COMPACT)
+    } else {
+        widgets::nav_item_sized(
+            ui,
+            theme,
+            Icon::Sidebar,
+            label,
+            false,
+            true,
+            false,
+            widgets::NAV_ITEM_COMPACT,
+        )
+    };
+    if super::help::hovered(response, tip).clicked() {
+        model.ui.interface.sidebar_labels = !labels;
+    }
+}
+
+/// The rail's entries: `wide` with the words beside the icons.
+fn rail_body(
+    ui: &mut Ui,
+    model: &mut Model<'_>,
+    theme: &Palette,
+    arrangement: &Arrangement,
+    wide: bool,
+) {
+    let shown = |pane: Pane| arrangement.shows(pane);
+    let last = RAIL.len() - 1;
+    // A short window (T480 Task 38: 1024x640 at 150%) has no room for
+    // every entry. Each step gives up something every entry shares,
+    // so the rail never shows some entries with their words and the
+    // others without: first the words (all or none), then the gap
+    // between entries, and only then do the upper entries scroll,
+    // so none is ever drawn under the transport strip or under SET
+    // at the bottom.
+    let spacing = ui.spacing().item_spacing.y;
+    let mut room = ui.available_height();
+    let mut fit = rail_fit(room, spacing, arrangement.rail_labels);
+    // The toggle has the room the entries leave: it never costs them
+    // their words. A window too narrow for words has no use for it.
+    let below = room - widgets::NAV_ITEM_COMPACT - SPACE_XS - spacing;
+    let window = ui.ctx().content_rect().width();
+    if crate::workspace::rail_labels(window)
+        && rail_fit(below, spacing, arrangement.rail_labels) == fit
+        && RAIL.len() as f32 * (fit.height + fit.gap) <= below
+    {
+        rail_toggle(ui, model, theme, wide);
+        ui.add_space(SPACE_XS);
+        room = below;
+    }
+    fit.wide = wide;
+    let upper_room = rail_viewport(room, fit);
+    egui::ScrollArea::vertical()
+        .max_height(upper_room)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = fit.item_spacing;
+            for (index, (icon, label, pane, tooltip)) in RAIL.iter().enumerate() {
+                if index == last {
+                    continue;
+                }
+                rail_entry(ui, model, theme, *icon, label, *pane, tooltip, fit, &shown);
+                if fit.space > 0.0 {
+                    ui.add_space(SPACE_XS);
+                }
+            }
+        });
+    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+        if let Some((icon, label, pane, tooltip)) = RAIL.get(last) {
+            rail_entry(ui, model, theme, *icon, label, *pane, tooltip, fit, &shown);
+        }
+    });
 }
 
 /// How the rail's entries are laid out in a given height.
@@ -1054,6 +1232,8 @@ struct RailFit {
     gap: f32,
     /// The height of one entry.
     height: f32,
+    /// The words are beside the icons, in the open rail (D1367).
+    wide: bool,
 }
 
 /// Picks the richest layout whose `RAIL.len()` entries fit in `room`:
@@ -1067,6 +1247,7 @@ fn rail_fit(room: f32, item_spacing: f32, labels_wanted: bool) -> RailFit {
         item_spacing,
         gap: space + item_spacing,
         height: rail_item_height(labels),
+        wide: false,
     };
     let fits = |fit: RailFit| RAIL.len() as f32 * (fit.height + fit.gap) <= room;
     let usual = step(true, SPACE_XS, item_spacing);
@@ -1120,16 +1301,29 @@ fn rail_entry(
     label: &str,
     pane: Option<Pane>,
     tooltip: &str,
-    labels: bool,
-    height: f32,
+    fit: RailFit,
     shown: &dyn Fn(Pane) -> bool,
 ) {
     // A destination not built yet has no pane, and is told apart by its
     // tooltip.
     let built = pane.is_some();
     let active = pane.is_some_and(shown);
-    let response = widgets::nav_item_sized(ui, theme, icon, label, active, built, labels, height);
-    let response = super::help::hovered(response, tooltip);
+    let response = if fit.wide {
+        widgets::nav_item_wide(ui, theme, icon, label, active, fit.height)
+    } else {
+        widgets::nav_item_sized(
+            ui, theme, icon, label, active, built, fit.labels, fit.height,
+        )
+    };
+    if response.hovered() {
+        super::help::say(tooltip);
+    }
+    // The open rail says what the entry is; a tooltip would cover the next.
+    let response = if fit.wide {
+        response
+    } else {
+        super::help::tooltip(response, tooltip)
+    };
     // A click shows the view; clicking the one shown leaves it there. It
     // used to close it, back to the large preview the rail's PLAY named,
     // which is gone (D479).

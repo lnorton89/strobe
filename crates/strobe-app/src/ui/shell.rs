@@ -152,7 +152,9 @@ pub fn show(ui: &mut Ui, shell: &mut ShellState, model: &mut Model<'_>, actions:
     );
 
     let width = ui.ctx().content_rect().width();
-    let arrangement = workspace::arrange(&model.ui.panes, width, theme::rail_width(width));
+    let rail = theme::rail_width(width, model.ui.interface.sidebar_labels);
+    let mut arrangement = workspace::arrange(&model.ui.panes, width, rail);
+    arrangement.rail_labels &= model.ui.interface.sidebar_labels;
     // A theme is tried from its card and from nowhere else (D1366): leaving
     // the page by any way ends it.
     if in_other_view(model) {
@@ -169,7 +171,7 @@ pub fn show(ui: &mut Ui, shell: &mut ShellState, model: &mut Model<'_>, actions:
     );
     // The help bar is the outermost of the bottom panels; the transport
     // strip sits above it.
-    help::show(ui, &theme, arrangement.main);
+    help::show(ui, &theme, arrangement.main, model.ui.interface.help_bar);
     transport::show(ui, model, &theme, actions);
     chrome::nav_rail(ui, model, &theme, &arrangement);
 
@@ -227,6 +229,8 @@ pub fn show(ui: &mut Ui, shell: &mut ShellState, model: &mut Model<'_>, actions:
         }
         drawer(ui, w, surface, model, &shell.readouts, &theme, actions);
     }
+
+    chrome::rail_flyout(ui, model, &theme, &arrangement);
 
     if let Some((rect, window_width)) = splitter {
         splitter_handle(ui, rect, window_width, model, &theme);
@@ -498,7 +502,8 @@ fn splitter_handle(
         let width = panel.right() - pos.x;
         // Dragging the panel wider must not squeeze the main view below
         // its minimum: stop at the limit instead.
-        let limit = workspace::drag_limit(window_width, theme::rail_width(window_width));
+        let rail = theme::rail_width(window_width, model.ui.interface.sidebar_labels);
+        let limit = workspace::drag_limit(window_width, rail);
         model.ui.panes.set_width(Pane::Inspector, width.min(limit));
     }
     let lit = response.hovered() || response.dragged();

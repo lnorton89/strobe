@@ -95,7 +95,8 @@ screen until you ask.
 
 - Nothing plays on the very first start: the preview says *No scene
   playing* until you click a scene's card. The scene you last played is
-  reopened on later launches. Strobe always opens on the **Library** view.
+  reopened on later launches. Strobe opens on the **Library** view, unless
+  *Settings > Appearance > Open on* says another.
 - **Scenes are prerendered.** For the first several seconds after launch
   (and after the library is refreshed) Strobe compiles every scene in the
   background, one at a time, so playing a scene for the first time does
@@ -122,7 +123,8 @@ screen until you ask.
   **Controls** (the playing scene's controls at full size), **Import** (a
   Shadertoy shader), **Playlist**,
   **Editor** (the scene's code), **Mappings** (MIDI, game controllers, OSC, macros),
-  **Diagnostics** and **Settings**. In a narrow window the rail shows its
+  **Diagnostics** and **Settings**. The button at its top collapses it to
+  icons, which open again under the pointer; a narrow window always has the
   icons only. The **panel**
   on the right stays whatever the view is: the live preview, a status strip
   (output, fullscreen, frame rate, audio level and tempo, and a snapshot
@@ -406,7 +408,8 @@ Each theme keeps its own changes, and *Reset this theme* takes them off. To writ
 a theme of your own, put a `.toml` file in `themes\` in Strobe's data folder; the
 shipped ones in `crates/strobe-app/assets/themes.toml` show the format.
 
-The same page has the interface size, density and reduced motion.
+The same page has the interface size, density, the sidebar, a clock, the help bar,
+tooltips, and what Strobe opens on.
 
 ## The output
 

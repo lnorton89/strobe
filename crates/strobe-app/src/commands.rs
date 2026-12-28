@@ -260,6 +260,8 @@ pub enum CommandId {
     BlackoutFadeOff,
     /// Fullscreen the output on its monitor.
     ToggleFullscreen,
+    /// Show the sidebar's words, or its icons alone (D1367).
+    ToggleSidebar,
     /// Open the scene browser and focus its search field.
     FocusBrowserSearch,
     /// Close the topmost contextual pane.
@@ -300,7 +302,7 @@ pub enum CommandId {
 
 impl CommandId {
     /// Every command, in the order the help text lists them.
-    pub const ALL: [CommandId; 37] = [
+    pub const ALL: [CommandId; 38] = [
         Self::PrevScene,
         Self::NextScene,
         Self::BackToScene,
@@ -320,6 +322,7 @@ impl CommandId {
         Self::BlackoutFadeOn,
         Self::BlackoutFadeOff,
         Self::ToggleFullscreen,
+        Self::ToggleSidebar,
         Self::FocusBrowserSearch,
         Self::ToggleControlsView,
         Self::CloseTopmostPane,
@@ -363,6 +366,7 @@ impl CommandId {
             Self::BlackoutFadeOn => "blackout_fade_on",
             Self::BlackoutFadeOff => "blackout_fade_off",
             Self::ToggleFullscreen => "toggle_fullscreen",
+            Self::ToggleSidebar => "toggle_sidebar",
             Self::FocusBrowserSearch => "focus_browser_search",
             Self::CloseTopmostPane => "close_topmost_pane",
             Self::TapTempo => "tap_tempo",
@@ -430,6 +434,7 @@ impl CommandId {
             | Self::PickWindow(_)
             | Self::NewSong
             | Self::ToggleTestCard
+            | Self::ToggleSidebar
             | Self::TakeStaged
             | Self::EjectStaged
             | Self::StageNext
@@ -458,6 +463,7 @@ impl CommandId {
             Self::BlackoutFadeOn => "Blackout fade on",
             Self::BlackoutFadeOff => "Blackout fade off",
             Self::ToggleFullscreen => "Fullscreen output",
+            Self::ToggleSidebar => "Collapse the sidebar",
             Self::FocusBrowserSearch => "Search scenes",
             Self::CloseTopmostPane => "Close pane",
             Self::TapTempo => "Tap tempo",
@@ -511,7 +517,8 @@ impl CommandId {
             Self::FocusBrowserSearch
             | Self::CloseTopmostPane
             | Self::OpenPalette
-            | Self::ToggleControlsView => Category::Navigation,
+            | Self::ToggleControlsView
+            | Self::ToggleSidebar => Category::Navigation,
             Self::ToggleFullscreen => Category::Window,
             Self::GenerateControls | Self::UndoControls | Self::NextPalette => Category::Scene,
         }
@@ -549,6 +556,7 @@ impl CommandId {
             | Self::BlackoutFadeOn
             | Self::BlackoutFadeOff
             | Self::NewSong
+            | Self::ToggleSidebar
             | Self::PickWindow(_)
             | Self::BackToScene
             | Self::RecordMoves
@@ -606,6 +614,7 @@ impl CommandId {
             | Self::GenerateControls
             | Self::UndoControls
             | Self::ToggleControlsView
+            | Self::ToggleSidebar
             | Self::ToggleTestCard
             | Self::TakeStaged
             | Self::EjectStaged
@@ -643,6 +652,7 @@ impl CommandId {
             | Self::GenerateControls
             | Self::UndoControls
             | Self::ToggleControlsView
+            | Self::ToggleSidebar
             | Self::ToggleTestCard
             | Self::TakeStaged
             | Self::EjectStaged
@@ -1032,6 +1042,7 @@ mod tests {
                 "blackout_off",
                 "blackout_fade_on",
                 "blackout_fade_off",
+                "toggle_sidebar",
                 "window_sub",
                 "window_kick",
                 "window_snare",

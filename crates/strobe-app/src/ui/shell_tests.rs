@@ -9427,6 +9427,37 @@ fn rest_at(at: egui::Pos2) -> Vec<Vec<egui::Event>> {
 }
 
 #[test]
+fn a_collapsed_sidebar_shows_its_words_while_the_pointer_is_on_it() -> Result<()> {
+    let mut window = Drive::new();
+    assert!(window.has("Diagnostics")?, "the words are there at first");
+    window.click_named("Collapse")?;
+    window.then(rest_at(egui::pos2(700.0, 400.0)));
+    assert!(!window.has("Diagnostics")?, "only icons are left");
+
+    let icon = window
+        .named("Diagnostics")?
+        .ok_or_else(|| anyhow::anyhow!("the icon has a name"))?;
+    window.then(rest_at(icon));
+    assert!(
+        window.has("Diagnostics")?,
+        "the words open under the pointer"
+    );
+    window.click("Diagnostics")?;
+    assert_eq!(
+        window.drawn()?.main,
+        Some(Pane::Diagnostics),
+        "a word opens its view"
+    );
+    window.then(rest_at(egui::pos2(700.0, 400.0)));
+    let rail = |(_, text, rect): (usize, String, Rect)| text == "Diagnostics" && rect.left() < 60.0;
+    assert!(
+        !window.texts()?.into_iter().any(rail),
+        "and they go when the pointer does"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_theme_under_the_pointer_is_tried_on_and_a_click_keeps_it() -> Result<()> {
     let scenario = Scenario {
         settings_page: Some(crate::ui::settings::SettingsPage::Appearance),

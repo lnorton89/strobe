@@ -118,6 +118,163 @@ impl Default for BrowserPref {
     }
 }
 
+/// How long the pointer rests on a control before its tooltip shows (D1367).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tooltips {
+    /// Never.
+    Off,
+    /// After a second and a half.
+    Slow,
+    /// After half a second.
+    #[default]
+    Normal,
+    /// Almost at once.
+    Fast,
+}
+
+impl Tooltips {
+    /// Every choice, in the order the picker lists them.
+    pub const ALL: [Self; 4] = [Self::Off, Self::Slow, Self::Normal, Self::Fast];
+
+    /// The words in the picker.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Slow => "Slow",
+            Self::Normal => "Normal",
+            Self::Fast => "Fast",
+        }
+    }
+
+    /// The wait in seconds; `None` for no tooltips.
+    pub const fn delay(self) -> Option<f32> {
+        match self {
+            Self::Off => None,
+            Self::Slow => Some(1.5),
+            Self::Normal => Some(0.5),
+            Self::Fast => Some(0.1),
+        }
+    }
+}
+
+/// The time of day in the title bar (D1367).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Clock {
+    /// Not shown.
+    #[default]
+    #[serde(rename = "off")]
+    Off,
+    /// `23:05`.
+    #[serde(rename = "24h")]
+    Hours24,
+    /// `11:05 PM`.
+    #[serde(rename = "12h")]
+    Hours12,
+}
+
+impl Clock {
+    /// Every choice, in the order the picker lists them.
+    pub const ALL: [Self; 3] = [Self::Off, Self::Hours24, Self::Hours12];
+
+    /// The words in the picker.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Hours24 => "24-hour",
+            Self::Hours12 => "12-hour",
+        }
+    }
+
+    /// The time `seconds` after local midnight; empty when it is off.
+    pub fn text(self, seconds: f32) -> String {
+        let minutes = (seconds.max(0.0) as u32 / 60) % (24 * 60);
+        let (hour, minute) = (minutes / 60, minutes % 60);
+        match self {
+            Self::Off => String::new(),
+            Self::Hours24 => format!("{hour:02}:{minute:02}"),
+            Self::Hours12 => {
+                let half = if hour < 12 { "AM" } else { "PM" };
+                format!("{}:{minute:02} {half}", (hour + 11) % 12 + 1)
+            }
+        }
+    }
+}
+
+/// The view Strobe opens on (D1367).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartView {
+    /// The scene library (D543).
+    #[default]
+    Library,
+    /// The live scene's controls.
+    Controls,
+    /// The playlist.
+    Playlist,
+    /// The view that was up when Strobe last closed.
+    Last,
+}
+
+impl StartView {
+    /// Every choice, in the order the picker lists them.
+    pub const ALL: [Self; 4] = [Self::Library, Self::Controls, Self::Playlist, Self::Last];
+
+    /// The words in the picker.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Library => "Library",
+            Self::Controls => "Controls",
+            Self::Playlist => "Playlist",
+            Self::Last => "Last view",
+        }
+    }
+
+    /// The view to open; `None` to leave the one that was up.
+    pub const fn pane(self) -> Option<Pane> {
+        match self {
+            Self::Library => Some(Pane::Browser),
+            Self::Controls => Some(Pane::Controls),
+            Self::Playlist => Some(Pane::Playlist),
+            Self::Last => None,
+        }
+    }
+}
+
+/// How the control window is laid out and behaves (D1367).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InterfacePref {
+    /// The sidebar shows its words, where the window has the room.
+    pub sidebar_labels: bool,
+    /// A sidebar of icons opens while the pointer is on it.
+    pub sidebar_reveal: bool,
+    /// The line of help along the bottom edge.
+    pub help_bar: bool,
+    /// How soon a tooltip shows.
+    pub tooltips: Tooltips,
+    /// The time of day in the title bar.
+    pub clock: Clock,
+    /// The view Strobe opens on.
+    pub start_view: StartView,
+    /// The control window fills the screen at start (D65).
+    pub start_maximised: bool,
+}
+
+impl Default for InterfacePref {
+    fn default() -> Self {
+        Self {
+            sidebar_labels: true,
+            sidebar_reveal: true,
+            help_bar: true,
+            tooltips: Tooltips::default(),
+            clock: Clock::default(),
+            start_view: StartView::default(),
+            start_maximised: true,
+        }
+    }
+}
+
 /// Everything saved.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -138,6 +295,8 @@ pub struct Prefs {
     /// The interface size in percent (U-25): egui's zoom factor times 100,
     /// from [`MIN_INTERFACE_SIZE`] to [`MAX_INTERFACE_SIZE`].
     pub interface_size: u32,
+    /// The sidebar, the help and how Strobe starts (D1367).
+    pub interface: InterfacePref,
     /// What the operator changed about each theme, by its `id` (D1366).
     pub theme_tweaks: BTreeMap<String, crate::theme_tweak::ThemeTweak>,
     /// A scene loaded by hand (a card, a fav slot, the palette) while a
@@ -794,6 +953,7 @@ impl Prefs {
             reduced_motion,
             density: crate::ui::theme::Density::default().key().to_string(),
             interface_size: DEFAULT_INTERFACE_SIZE,
+            interface: InterfacePref::default(),
             theme_tweaks: BTreeMap::new(),
             hand_load_asks: true,
             carry_over_offered: String::new(),

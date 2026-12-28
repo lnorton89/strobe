@@ -549,6 +549,8 @@ pub struct UiState {
     pub recent_playlists: Vec<String>,
     /// What the audio page remembers per device (P-20, P-22).
     pub audio: crate::prefs::AudioPref,
+    /// The sidebar, the help and how Strobe starts (D1367). Saved.
+    pub interface: crate::prefs::InterfacePref,
     /// The command palette. Not saved: it always starts closed.
     pub command_palette: super::command_palette::PaletteUi,
     /// The question waiting for an answer before a click discards a show
@@ -883,6 +885,7 @@ impl UiState {
             asking: None,
             recent_playlists: prefs.recent_playlists.clone(),
             audio: prefs.audio.clone(),
+            interface: prefs.interface.clone(),
             theme_tweaks: prefs.theme_tweaks.clone(),
             theme_preview: None,
             theme_id: prefs.theme.clone(),
@@ -967,6 +970,7 @@ impl UiState {
         prefs.sharing.clone_from(&self.sharing.saved);
         prefs.vr.clone_from(&self.vr.saved);
         prefs.audio.clone_from(&self.audio);
+        prefs.interface.clone_from(&self.interface);
         prefs.theme_tweaks.clone_from(&self.theme_tweaks);
         prefs.remote.clone_from(&self.remote);
         prefs.unknown.clone_from(&self.unknown_prefs);
@@ -1067,6 +1071,14 @@ impl UiState {
         }
         self.theme_id = id;
         self.theme_changed = true;
+    }
+
+    /// Chooses how soon tooltips show; the style follows with the theme's.
+    pub fn set_tooltips(&mut self, tooltips: crate::prefs::Tooltips) {
+        if self.interface.tooltips != tooltips {
+            self.interface.tooltips = tooltips;
+            self.theme_changed = true;
+        }
     }
 
     /// Chooses a theme by id.
@@ -1280,6 +1292,7 @@ impl UiState {
         self.sharing.saved.hash(&mut hasher);
         self.vr.saved.hash_into(&mut hasher);
         hash_shown(&self.audio, &mut hasher);
+        hash_shown(&self.interface, &mut hasher);
         hash_shown(&self.theme_tweaks, &mut hasher);
         self.remote.trust_file.hash(&mut hasher);
         self.remote.use_trust.hash(&mut hasher);
@@ -1507,6 +1520,15 @@ pub(in crate::ui) mod tests {
                 manual_seconds: 2.5,
                 blackout_seconds: 1.5,
                 staged: "multiply".to_string(),
+            },
+            interface: prefs::InterfacePref {
+                sidebar_labels: false,
+                sidebar_reveal: false,
+                help_bar: false,
+                tooltips: prefs::Tooltips::Slow,
+                clock: prefs::Clock::Hours12,
+                start_view: prefs::StartView::Last,
+                start_maximised: false,
             },
             theme_tweaks: std::iter::once((
                 "graphite".to_string(),

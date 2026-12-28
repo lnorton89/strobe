@@ -1,13 +1,14 @@
 // ============================================================================
 // Module:       strobe_app::ui::appearance
 // Description:  Settings > Appearance: the theme cards with a preview under
-//               the pointer, the theme's own controls and the window.
+//               the pointer, the theme's own controls, the sidebar, the
+//               window and how Strobe starts.
 //
 // Dependencies: egui; super::{controls, form, icon, model, theme, widgets},
 //               crate::{icon, palette, prefs, theme_tweak}
 // ============================================================================
 
-//! How the control window looks and behaves (D1366).
+//! How the control window looks and behaves (D1366, D1367).
 //!
 //! The themes are cards that draw themselves: each has its own surfaces,
 //! accent, status colours and corners, so they are chosen by eye. Resting
@@ -27,6 +28,7 @@ use super::widgets;
 use crate::color::Rgb;
 use crate::icon::Icon;
 use crate::palette::{Corners, Mode, Palette};
+use crate::prefs::{Clock, StartView, Tooltips};
 use crate::theme_tweak::ACCENTS;
 use egui::{CornerRadius, Rect, Response, Sense, Stroke, Ui, Vec2};
 
@@ -44,14 +46,28 @@ pub const CONTRAST: &str = "Text contrast";
 pub const CORNERS: &str = "Corners";
 /// The row that puts a theme back as it ships.
 pub const RESET: &str = "Reset this theme";
+/// The sidebar-labels row's title.
+pub const LABELS: &str = "Sidebar labels";
+/// The hover row's title.
+pub const REVEAL: &str = "Open sidebar on hover";
 /// The density row's title.
 pub const DENSITY: &str = "Density";
 /// The interface-size row's title.
 pub const INTERFACE_SIZE: &str = "Interface size";
 /// The title-bar row's title.
 pub const TITLE_BAR: &str = "Strobe title bar";
+/// The clock row's title.
+pub const CLOCK: &str = "Clock";
+/// The help-bar row's title.
+pub const HELP_BAR: &str = "Help bar";
+/// The tooltips row's title.
+pub const TOOLTIPS: &str = "Tooltips";
 /// The motion row's title.
 pub const REDUCE_MOTION: &str = "Reduce motion";
+/// The start-view row's title.
+pub const START_VIEW: &str = "Open on";
+/// The maximised row's title.
+pub const START_MAXIMISED: &str = "Start maximised";
 
 /// The accents' names, in [`ACCENTS`]' order.
 const ACCENT_NAMES: [&str; 8] = [
@@ -73,6 +89,8 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
     themes(ui, model.ui, theme);
     customise(ui, model.ui, theme);
     window(ui, model.ui, theme, actions);
+    sidebar(ui, model.ui, theme);
+    start(ui, model.ui, theme);
 }
 
 /// A row whose control is a dropdown of `options`; the choice, when it
@@ -439,6 +457,37 @@ fn window(ui: &mut Ui, state: &mut UiState, theme: &Palette, actions: &mut Vec<A
         if group.toggle(row, &mut custom).changed() {
             actions.push(Action::SetCustomTitleBar(custom));
         }
+        let options = Clock::ALL.map(|clock| (clock, clock.label()));
+        if let Some(clock) = choice(
+            group,
+            Row::new(CLOCK)
+                .icon(Icon::Tempo)
+                .enabled(custom)
+                .description("In Strobe's title bar."),
+            CLOCK,
+            state.interface.clock,
+            &options,
+        ) {
+            state.interface.clock = clock;
+        }
+        group.toggle(
+            Row::new(HELP_BAR)
+                .icon(Icon::Info)
+                .description("The line of help along the bottom."),
+            &mut state.interface.help_bar,
+        );
+        let options = Tooltips::ALL.map(|tooltips| (tooltips, tooltips.label()));
+        if let Some(tooltips) = choice(
+            group,
+            Row::new(TOOLTIPS)
+                .icon(Icon::Chat)
+                .description("How soon they show."),
+            TOOLTIPS,
+            state.interface.tooltips,
+            &options,
+        ) {
+            state.set_tooltips(tooltips);
+        }
         let mut reduced = state.reduced_motion();
         let row = Row::new(REDUCE_MOTION).icon(Icon::Motion).description(
             if state.reduced_motion_follows_system() {
@@ -450,5 +499,44 @@ fn window(ui: &mut Ui, state: &mut UiState, theme: &Palette, actions: &mut Vec<A
         if group.toggle(row, &mut reduced).changed() {
             state.set_reduced_motion(reduced);
         }
+    });
+}
+
+/// The sidebar (D1367).
+fn sidebar(ui: &mut Ui, state: &mut UiState, theme: &Palette) {
+    form::group(ui, theme, "Sidebar", |group| {
+        let interface = &mut state.interface;
+        group.toggle(
+            Row::new(LABELS)
+                .icon(Icon::Sidebar)
+                .description("Off shows only icons."),
+            &mut interface.sidebar_labels,
+        );
+        group.toggle(
+            Row::new(REVEAL)
+                .icon(Icon::Pin)
+                .description("When it shows only icons."),
+            &mut interface.sidebar_reveal,
+        );
+    });
+}
+
+/// What Strobe opens with.
+fn start(ui: &mut Ui, state: &mut UiState, theme: &Palette) {
+    form::group(ui, theme, "When Strobe starts", |group| {
+        let options = StartView::ALL.map(|view| (view, view.label()));
+        if let Some(view) = choice(
+            group,
+            Row::new(START_VIEW).icon(Icon::Library),
+            START_VIEW,
+            state.interface.start_view,
+            &options,
+        ) {
+            state.interface.start_view = view;
+        }
+        group.toggle(
+            Row::new(START_MAXIMISED).icon(Icon::Fullscreen),
+            &mut state.interface.start_maximised,
+        );
     });
 }

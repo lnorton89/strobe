@@ -30,7 +30,8 @@
 //! - **Audio** (`super::audio`): the input device, reactivity, speed and
 //!   tap tempo.
 //! - **Appearance** (`super::appearance`): the theme and what is changed
-//!   about it (D1366), the window (D132), and named layouts (D215).
+//!   about it (D1366), the window, the sidebar, what Strobe opens on
+//!   (D1367), and named layouts (D215).
 //! - **Library**: Synesthesia's own scenes, read-only (D271), and the
 //!   library's other scene folders (D538). The switch and the list act at
 //!   once; the app checks a folder before it is added and saved.
@@ -292,7 +293,7 @@ struct Entry {
 
 /// Every row search finds, in page order. The Shortcuts page's rows are
 /// the commands, matched from [`CommandId::ALL`] instead.
-const INDEX: [Entry; 74] = [
+const INDEX: [Entry; 81] = [
     Entry {
         page: SettingsPage::Appearance,
         title: appearance::ACCENT,
@@ -322,6 +323,41 @@ const INDEX: [Entry; 74] = [
         page: SettingsPage::Appearance,
         title: appearance::RESET,
         words: "default original undo customise customize",
+    },
+    Entry {
+        page: SettingsPage::Appearance,
+        title: appearance::LABELS,
+        words: "collapse icons rail navigation menu",
+    },
+    Entry {
+        page: SettingsPage::Appearance,
+        title: appearance::REVEAL,
+        words: "sidebar auto expand rail navigation icons",
+    },
+    Entry {
+        page: SettingsPage::Appearance,
+        title: appearance::CLOCK,
+        words: "time of day hour 24",
+    },
+    Entry {
+        page: SettingsPage::Appearance,
+        title: appearance::HELP_BAR,
+        words: "hint status line bottom",
+    },
+    Entry {
+        page: SettingsPage::Appearance,
+        title: appearance::TOOLTIPS,
+        words: "hint hover delay",
+    },
+    Entry {
+        page: SettingsPage::Appearance,
+        title: appearance::START_VIEW,
+        words: "startup launch first page library",
+    },
+    Entry {
+        page: SettingsPage::Appearance,
+        title: appearance::START_MAXIMISED,
+        words: "startup launch window fullscreen",
     },
     Entry {
         page: SettingsPage::Output,

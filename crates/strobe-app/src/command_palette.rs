@@ -450,6 +450,7 @@ fn unavailable(command: CommandId, availability: Availability) -> Option<&'stati
         | CommandId::BlackoutFadeOn
         | CommandId::BlackoutFadeOff
         | CommandId::ToggleFullscreen
+        | CommandId::ToggleSidebar
         | CommandId::FocusBrowserSearch
         | CommandId::CloseTopmostPane
         | CommandId::TapTempo

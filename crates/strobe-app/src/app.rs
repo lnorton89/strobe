@@ -447,7 +447,12 @@ impl Layout {
     /// UI draws its own title bar (D132). `window_size` (`--window-size`)
     /// opens it at exactly that size and *not* maximized, which is what makes
     /// a screenshot reproducible.
-    fn initial(show_output: bool, custom_title_bar: bool, window_size: Option<(u32, u32)>) -> Self {
+    fn initial(
+        show_output: bool,
+        custom_title_bar: bool,
+        window_size: Option<(u32, u32)>,
+        maximised: bool,
+    ) -> Self {
         let control = crate::brand::with_icons(Window::default_attributes())
             .with_title("Strobe")
             // Hidden until the egui host has made its AccessKit adapter,
@@ -459,13 +464,14 @@ impl Layout {
             Some((width, height)) => {
                 control.with_inner_size(LogicalSize::new(f64::from(width), f64::from(height)))
             }
-            // Always maximized, on every launch (D65): the control surface
-            // is the operator's workspace. The size is what an un-maximized
+            // Maximized on every launch (D65), unless the operator turned
+            // that off (D1367): the control surface is the operator's
+            // workspace. The size is what an un-maximized
             // window (or a window system with no concept of maximizing, such
             // as bare Xvfb) falls back to.
             None => control
                 .with_inner_size(LogicalSize::new(1360.0, 820.0))
-                .with_maximized(true),
+                .with_maximized(maximised),
         };
         Self {
             output: crate::brand::with_icons(Window::default_attributes())
@@ -490,7 +496,7 @@ impl Layout {
         [output, control]: [Place; 2],
         screens: &[Screen],
     ) -> Self {
-        let mut layout = Self::initial(output_visible, custom_title_bar, None);
+        let mut layout = Self::initial(output_visible, custom_title_bar, None, true);
         if let Some(opening) = output.opening(screens) {
             layout.output = open_at(layout.output, opening);
         }
@@ -1742,9 +1748,12 @@ impl Running {
         ui_state.vr.set_loader(crate::vr::loader());
         #[cfg(feature = "vr")]
         let vr = crate::vr::Vr::from_live(&ui_state.vr.live);
-        // Launch opens on the library, whatever view the last session
-        // ended on (D543). The command line's panes come after, so they win.
-        ui_state.panes.open(Pane::Browser);
+        // Launch opens on the view chosen in Settings: the library unless
+        // changed, whatever view the last session ended on (D543, D1367).
+        // The command line's panes come after, so they win.
+        if let Some(pane) = ui_state.interface.start_view.pane() {
+            ui_state.panes.open(pane);
+        }
         // Everything else the command line sets is for this run too (D1260).
         ui_state.for_this_run(|ui_state| apply_ui_flags(cli, ui_state));
         let render_scale = ui_state.output.render_scale;
@@ -1790,7 +1799,12 @@ impl Running {
         let stack = Stack::open(
             event_loop,
             cli.gl.choice(),
-            &Layout::initial(cli.show_output, ui_state.custom_title_bar, cli.window_size),
+            &Layout::initial(
+                cli.show_output,
+                ui_state.custom_title_bar,
+                cli.window_size,
+                ui_state.interface.start_maximised,
+            ),
             PerfStart {
                 max: render_scale,
                 adaptive: ui_state.output.adaptive,
@@ -12211,6 +12225,9 @@ impl Running {
             self.stack
                 .ui
                 .apply_theme(self.ui_state.palette(), self.ui_state.density());
+            self.stack
+                .ui
+                .set_tooltip_delay(self.ui_state.interface.tooltips.delay());
         }
         // A controller drawing the controls itself is told where this pass
         // put their rows, to draw its own copies over them (D515).
@@ -13166,7 +13183,8 @@ fn command_action(command: CommandId, blackout: bool) -> Option<Action> {
         | CommandId::CloseTopmostPane
         | CommandId::OpenPalette
         | CommandId::GenerateControls
-        | CommandId::ToggleControlsView => None,
+        | CommandId::ToggleControlsView
+        | CommandId::ToggleSidebar => None,
     }
 }
 
@@ -14773,6 +14791,7 @@ mod tests {
                     | CommandId::OpenPalette
                     | CommandId::GenerateControls
                     | CommandId::ToggleControlsView
+                    | CommandId::ToggleSidebar
             );
             assert_eq!(
                 action.is_none(),

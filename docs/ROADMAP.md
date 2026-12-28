@@ -45,6 +45,11 @@ which backend proved a claim.
 
 ### In flight
 
+- **A sidebar that collapses, and interface settings (D1367, 2026-12-27).** The
+  sidebar shows icons alone when asked and opens under the pointer. A clock, the
+  help bar, tooltips, the view Strobe opens on and whether it starts maximised
+  are settings. By tests and screenshots.
+
 - **Themes and the Settings layout (D1365, D1366, D1369, 2026-12-27).** From the
   owner's list. Ten more themes, cards that show the window in a theme under the
   pointer, and controls to change each. Settings has two columns, icons and

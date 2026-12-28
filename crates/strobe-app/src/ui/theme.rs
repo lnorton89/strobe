@@ -325,9 +325,10 @@ pub const RAIL_WIDTH_ICONS: f32 = 56.0;
 /// The rail's width for a window `window_width` points wide: labelled where
 /// the labels are shown ([`crate::workspace::rail_labels`]), icons only
 /// below that.
+/// The operator can ask for icons at any width (`labels`, D1367).
 #[must_use]
-pub fn rail_width(window_width: f32) -> f32 {
-    if crate::workspace::rail_labels(window_width) {
+pub fn rail_width(window_width: f32, labels: bool) -> f32 {
+    if labels && crate::workspace::rail_labels(window_width) {
         RAIL_WIDTH
     } else {
         RAIL_WIDTH_ICONS
@@ -438,6 +439,14 @@ pub fn apply(ctx: &egui::Context, theme: &Palette, density: Density) {
             TextStyle::Monospace,
             egui::FontId::new(12.5, egui::FontFamily::Monospace),
         );
+    });
+}
+
+/// Sets how long the pointer rests on a control before its tooltip shows, in
+/// seconds; `None` for no tooltips (D1367).
+pub fn set_tooltip_delay(ctx: &egui::Context, delay: Option<f32>) {
+    ctx.all_styles_mut(|style| {
+        style.interaction.tooltip_delay = delay.unwrap_or(f32::INFINITY);
     });
 }
 

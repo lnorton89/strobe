@@ -151,6 +151,12 @@ impl UiHost {
         super::theme::apply(&self.ctx, palette, density);
     }
 
+    /// Sets how long the pointer rests on a control before its tooltip
+    /// shows, in seconds; `None` for no tooltips (D1367).
+    pub fn set_tooltip_delay(&self, delay: Option<f32>) {
+        super::theme::set_tooltip_delay(&self.ctx, delay);
+    }
+
     /// Whether a text field has keyboard focus.
     pub fn text_edit_focused(&self) -> bool {
         self.ctx.text_edit_focused()

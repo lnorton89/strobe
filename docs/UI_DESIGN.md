@@ -122,7 +122,7 @@ Measured on Synesthesia 1.25.4 and matched (D281): three columns under the title
 
 Regions and their measure at 1920 wide:
 
-- Rail, 84 points with full words, 56 points of icons below 1000 points (D473): switches the main view. The active item is a filled tile.
+- Rail, 84 points with full words, 56 points of icons below 1000 points (D473) or when collapsed, opening over the main view under the pointer (D1367): switches the main view. The active item is a filled tile.
 - Main view, about 66%: one view at a time.
 - Side panel, 31% (595): persistent across every view. Section 7.
 - Bottom: the transport strip with BLACKOUT and the macros, then the help bar (24 points, D284), which is not drawn in a window under 520 points high.
