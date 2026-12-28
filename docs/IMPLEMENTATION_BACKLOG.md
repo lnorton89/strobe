@@ -240,6 +240,13 @@
 - **Acceptance:** two nightlies published by the schedule, the second listing only what changed since the first, and the next release built through the shared action.
 - **Dependencies:** the owner, for the ruleset and the first run.
 
+### R-27 A game controller test that depends on timing
+- **Status:** Open.
+- **Priority and effort:** P3, S.
+- **Evidence:** `strobe-io`'s `hub::tests::switching_pads_off_lets_go_of_them_and_stops_the_driver` failed once in a full workspace run on Windows (2026-12-27) and passed 28 repeats. It expects the let-go to be the first event, and `Status(OscStopped)` came before it.
+- **Work:** have the test look at the pads' events alone.
+- **Acceptance:** the test passes with an `OscStopped` waiting in the queue.
+
 ## Epic U — Performer UI and app workflows
 
 ### U-01 Command palette and command discovery
