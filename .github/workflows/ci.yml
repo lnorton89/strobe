@@ -144,7 +144,7 @@ jobs:
       # block; shellcheck also reads the tracked `.sh` scripts. The pinned
       # install-action has no actionlint, so it is built from its tag with
       # Go, whose checksum database verifies the source.
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: shellcheck@0.11.0
       - name: Install actionlint
@@ -167,7 +167,7 @@ jobs:
           toolchain: "1.98.0"
       # A prebuilt, pinned cargo-deny: the version moves deliberately, in a
       # reviewed commit, like an action's SHA.
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-deny@0.20.2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -323,7 +323,7 @@ jobs:
         with:
           shared-key: windows-test
           save-if: ${{ !inputs.ref && github.ref == 'refs/heads/master' && matrix.shard == 1 }}
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-nextest@0.9.151
       - name: Test
@@ -457,7 +457,7 @@ jobs:
         with:
           shared-key: linux-test
           save-if: ${{ !inputs.ref && github.ref == 'refs/heads/master' && matrix.shard == 1 }}
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-nextest@0.9.151
       - name: Install headless GL
@@ -510,7 +510,7 @@ jobs:
       # The CLI must be the version of the wasm-bindgen crate in Cargo.lock
       # (build-engine.mjs refuses any other); strobe-conventions' `toolchain`
       # tests fail the build when this line and the lock disagree.
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: wasm-bindgen@0.2.129
       # The Node release in site/.nvmrc, with npm's download cache keyed by
