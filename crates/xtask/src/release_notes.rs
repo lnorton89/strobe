@@ -54,7 +54,7 @@ const TEMPLATE: &str = include_str!("../../../.github/release-notes-template.md"
 const WRITE: &str = "{{WRITE}}";
 
 /// The line the release workflow's `stage` job replaces with the checksums.
-const CHECKSUMS_MARKER: &str = "<!-- STROBE-CHECKSUMS -->";
+pub(crate) const CHECKSUMS_MARKER: &str = "<!-- STROBE-CHECKSUMS -->";
 
 /// Opens the collapsible section holding the changelog.
 const DETAILS_OPEN: &str = "<details>\n<summary>Every change</summary>\n";
@@ -66,7 +66,7 @@ const DETAILS_CLOSE: &str = "</details>";
 const MATERIAL_MARK: &str = "release-notes drafting material";
 
 /// GitHub refuses a release body over 125000 characters; stay clear of it.
-const BODY_LIMIT: usize = 120_000;
+pub(crate) const BODY_LIMIT: usize = 120_000;
 
 /// Sections that must exist, in the template's order. A table section also
 /// needs at least one row beyond its header.

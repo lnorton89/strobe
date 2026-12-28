@@ -3,7 +3,8 @@
 // Description:  `strobe --check-for-updates`: one request, started by a
 //               person, that says whether a newer release exists.
 //
-// Dependencies: strobe-shadertoy (acquire: the HTTP client), serde_json
+// Dependencies: strobe-shadertoy (acquire: the HTTP client), strobe-diag
+//               (buildinfo: the channel), serde_json
 // ============================================================================
 
 //! The update notice (backlog R-19, D1001).
@@ -17,11 +18,18 @@
 //! user: GitHub sees an address and the `strobe/<version>` the HTTP client
 //! always sends.
 //!
+//! A **nightly** build carries the version of the release before it, so
+//! comparing versions would call every nightly up to date. It names itself
+//! instead, and says where newer nightlies are listed (D1370). It makes the
+//! same one request: `releases/latest` never names a nightly, because those
+//! are pre-releases.
+//!
 //! Everything but the request is pure: reading the answer ([`latest_tag`]),
 //! comparing versions ([`is_newer`]) and the line printed ([`notice`]).
 
 use std::time::Duration;
 
+use strobe_diag::buildinfo;
 use strobe_shadertoy::acquire::{Fetch, Limits, UreqFetch};
 
 /// The releases API's answer for the newest published release.
@@ -69,9 +77,17 @@ pub fn latest_tag(body: &[u8]) -> Option<String> {
     Some(tag.to_owned())
 }
 
-/// The one line printed, whatever the answer.
-pub fn notice(current: &str, answer: Result<String, String>) -> String {
+/// The one line printed, whatever the answer. `channel` is the build's
+/// ([`buildinfo::CHANNEL`]), empty for a release.
+pub fn notice(current: &str, channel: &str, answer: Result<String, String>) -> String {
     match answer {
+        Ok(tag) if !channel.is_empty() && is_newer(current, &tag) => {
+            format!("Strobe {tag} is out (this is {channel}, from before it): {RELEASES_PAGE}")
+        }
+        Ok(tag) if !channel.is_empty() => format!(
+            "This is Strobe {channel}. The newest release is {tag}; newer nightly builds are \
+             listed at {RELEASES_PAGE}"
+        ),
         Ok(tag) if is_newer(current, &tag) => {
             format!("Strobe {tag} is out (this is {current}): {RELEASES_PAGE}")
         }
@@ -85,7 +101,7 @@ pub fn notice(current: &str, answer: Result<String, String>) -> String {
 }
 
 /// Makes the request through `fetch` and returns the line to print.
-pub fn check_with(fetch: &dyn Fetch, current: &str) -> String {
+pub fn check_with(fetch: &dyn Fetch, current: &str, channel: &str) -> String {
     let limits = Limits {
         max_bytes: MAX_BYTES,
         timeout: TIMEOUT,
@@ -94,12 +110,16 @@ pub fn check_with(fetch: &dyn Fetch, current: &str) -> String {
         .get(LATEST_URL, limits)
         .map_err(|error| error.to_string())
         .and_then(|body| latest_tag(&body).ok_or_else(|| "the answer named no release".to_owned()));
-    notice(current, answer)
+    notice(current, channel, answer)
 }
 
 /// `--check-for-updates`: one request, one printed line.
 pub fn run() {
-    let line = check_with(&UreqFetch::new(), env!("CARGO_PKG_VERSION"));
+    let line = check_with(
+        &UreqFetch::new(),
+        env!("CARGO_PKG_VERSION"),
+        buildinfo::CHANNEL,
+    );
     println!("{line}");
 }
 
@@ -176,7 +196,7 @@ mod tests {
     #[test]
     fn a_check_asks_the_releases_api_once_and_says_what_it_found() -> Result<()> {
         let newer = canned(Ok(br#"{"tag_name":"v9.0.0"}"#.to_vec()));
-        let line = check_with(&newer, "0.6.0");
+        let line = check_with(&newer, "0.6.0", "");
         assert!(
             line.contains("v9.0.0") && line.contains(RELEASES_PAGE),
             "newer: {line}"
@@ -188,15 +208,37 @@ mod tests {
         );
         let same = canned(Ok(br#"{"tag_name":"v0.6.0"}"#.to_vec()));
         assert!(
-            check_with(&same, "0.6.0").contains("up to date"),
+            check_with(&same, "0.6.0", "").contains("up to date"),
             "same version"
         );
         let down = canned(Err(FetchError::Unreachable("no route".to_owned())));
-        let line = check_with(&down, "0.6.0");
+        let line = check_with(&down, "0.6.0", "");
         assert!(
             line.contains("Could not check") && line.contains(RELEASES_PAGE),
             "offline is said plainly and the page is still named: {line}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_nightly_names_itself_and_is_never_called_up_to_date() -> Result<()> {
+        let nightly = "nightly-20261227";
+        let line = notice("0.7.1", nightly, Ok("v0.7.1".to_owned()));
+        assert!(
+            line.contains(nightly) && line.contains("v0.7.1") && line.contains(RELEASES_PAGE),
+            "the build, the release it follows and where to look: {line}"
+        );
+        assert!(
+            !line.contains("up to date"),
+            "its version cannot tell whether a newer nightly exists: {line}"
+        );
+        let line = notice("0.7.1", nightly, Ok("v0.8.0".to_owned()));
+        assert!(
+            line.contains("v0.8.0 is out") && line.contains(nightly),
+            "a release after it is news: {line}"
+        );
+        let line = notice("0.7.1", nightly, Err("no route".to_owned()));
+        assert!(line.contains("Could not check"), "offline: {line}");
         Ok(())
     }
 }

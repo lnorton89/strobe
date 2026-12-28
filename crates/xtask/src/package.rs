@@ -1334,6 +1334,18 @@ mod tests {
             "a dev package is the checkout's"
         );
         assert_eq!(release_tag("other.zip"), None, "not a package's name");
+        // A nightly is named so that nothing takes it for the release it
+        // follows: `strobe-v0.6.0-nightly-…` would be checked against
+        // v0.6.0's scenes and DLL pins (D1370).
+        assert_eq!(
+            source_for(
+                "strobe-nightly-20261227-b2d247a2-x86_64-pc-windows-msvc.zip",
+                "0.6.0",
+                |_| true
+            )?,
+            Source::Checkout,
+            "a nightly is the checkout's"
+        );
         let tagged = |tag: &str| tag == "v0.5.0";
         assert_eq!(
             source_for(zip, "0.6.0", tagged)?,

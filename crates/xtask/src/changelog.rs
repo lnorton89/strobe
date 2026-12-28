@@ -57,10 +57,14 @@
 //! - **Released sections are rewritten on every run.** Prose added to one
 //!   is lost the next time this runs. If a release needs a human summary,
 //!   the place for it is the GitHub release body.
-//! - **`--check` compares released sections only.** `Unreleased` is
-//!   exempt, because its content changes with every merge — and a squash
-//!   or rebase rewrites the very hashes it would be pinned to. Gating a
-//!   pull request on it would fail every pull request for no signal.
+//! - **`Unreleased` lists nothing; it links to what is not released.** The
+//!   file is committed at a release, so a list there was wrong from the next
+//!   merge on (it said "nothing yet" 41 commits after v0.7.1). It names the
+//!   comparison with `master` and the nightly builds, whose notes
+//!   (`cargo xtask nightly-notes`) are the list (D1370). `--check` compares
+//!   released sections only.
+//! - **A `(#123)` in a subject becomes a link.** GitHub links a bare number
+//!   in a release body, and not in a file of the repository (D1370).
 //! - **Merge commits are not listed.** `git log --no-merges` drops them:
 //!   their subjects (`Merge pull request #1 …`) are not conventional, and
 //!   the commits they bring in are listed individually, so nothing a merge
@@ -77,6 +81,7 @@
 //!   then reaches back past it, and says so (D1217).
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -187,7 +192,7 @@ pub(crate) fn run(check: bool, release: Option<&str>) -> Result<()> {
             })?;
             releases.insert(0, pending);
         }
-        let generated = render(&releases, &[], &repo);
+        let generated = render(&releases, &repo);
         if released_only(&existing) == released_only(&generated) {
             println!("{CHANGELOG} matches the git history.");
             return Ok(());
@@ -199,19 +204,18 @@ pub(crate) fn run(check: bool, release: Option<&str>) -> Result<()> {
     }
 
     let unreleased = match release {
-        // The pending release swallows everything that would have been
-        // unreleased; the section it lands under is the one being cut.
+        // The pending release takes everything that was unreleased.
         Some(version) => {
             let pending = pending_release(version, &releases, &manifest)?;
             releases.insert(0, pending);
-            Vec::new()
+            0
         }
         None => match releases.first() {
-            Some(latest) => commits(&format!("{}..HEAD", latest.tag))?,
-            None => commits("HEAD")?,
+            Some(latest) => commits(&format!("{}..HEAD", latest.tag))?.len(),
+            None => commits("HEAD")?.len(),
         },
     };
-    let generated = render(&releases, &unreleased, &repo);
+    let generated = render(&releases, &repo);
 
     // A warning rather than an error on this path: the file still gets
     // written, so you are not locked out of regenerating while you sort the
@@ -222,9 +226,8 @@ pub(crate) fn run(check: bool, release: Option<&str>) -> Result<()> {
 
     fs::write(CHANGELOG, &generated).with_context(|| format!("failed to write {CHANGELOG}"))?;
     println!(
-        "wrote {CHANGELOG}: {} release(s), {} unreleased commit(s).",
-        releases.len(),
-        unreleased.len()
+        "wrote {CHANGELOG}: {} release(s), {unreleased} unreleased commit(s).",
+        releases.len()
     );
     Ok(())
 }
@@ -769,7 +772,7 @@ fn parse_subject(hash: &str, subject: &str) -> Commit {
 }
 
 /// The full file, preamble through link references.
-fn render(releases: &[Release], unreleased: &[Commit], repo: &str) -> String {
+fn render(releases: &[Release], repo: &str) -> String {
     let mut out = String::new();
 
     out.push_str("# Changelog\n\n");
@@ -786,12 +789,10 @@ fn render(releases: &[Release], unreleased: &[Commit], repo: &str) -> String {
 
     out.push('\n');
     out.push_str(UNRELEASED);
-    out.push('\n');
-    if unreleased.is_empty() {
-        out.push_str("\nNothing yet — the latest release is the tip of `master`.\n");
-    } else {
-        push_sections(&mut out, unreleased, repo);
-    }
+    out.push_str(&unreleased_pointer(
+        releases.first().map(|release| release.tag.as_str()),
+        repo,
+    ));
 
     for release in releases {
         out.push_str(&format!("\n## [{}] - {}\n", release.version, release.date));
@@ -812,15 +813,57 @@ fn render(releases: &[Release], unreleased: &[Commit], repo: &str) -> String {
     out
 }
 
+/// What `Unreleased` says: where to read the list, which this file cannot
+/// hold without being wrong at the next merge (D1370).
+fn unreleased_pointer(latest: Option<&str>, repo: &str) -> String {
+    let changes = match latest {
+        Some(tag) => format!("[every change since {tag}]({repo}/compare/{tag}...master)"),
+        None => format!("[every change so far]({repo}/commits/master)"),
+    };
+    format!(
+        "\n\nThis file is written when a release is made. For what is on `master` now, see\n\
+         {changes},\n\
+         or the notes of the newest [nightly build]({repo}/releases?q=nightly).\n"
+    )
+}
+
+/// `text` with each `(#123)` made a link to that pull request. GitHub does
+/// not link a bare number in a repository's own files.
+fn link_pull_requests(text: &str, repo: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once("(#") {
+        out.push_str(before);
+        match after.split_once(')') {
+            Some((number, tail))
+                if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                out.push_str(&format!("([#{number}]({repo}/pull/{number}))"));
+                rest = tail;
+            }
+            _ => {
+                out.push_str("(#");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The `### Heading` blocks for one release, in `SECTIONS` order, skipping
 /// any heading nothing landed under.
-fn push_sections(out: &mut String, commits: &[Commit], repo: &str) {
+pub(crate) fn push_sections<C: Borrow<Commit>>(out: &mut String, commits: &[C], repo: &str) {
     let mut order: Vec<&str> = vec![BREAKING];
     order.extend(SECTIONS.iter().map(|(heading, _)| *heading));
     order.push(OTHER);
 
     for heading in order {
-        let matching: Vec<&Commit> = commits.iter().filter(|c| c.section == heading).collect();
+        let matching: Vec<&Commit> = commits
+            .iter()
+            .map(Borrow::borrow)
+            .filter(|c: &&Commit| c.section == heading)
+            .collect();
         if matching.is_empty() {
             continue;
         }
@@ -832,7 +875,9 @@ fn push_sections(out: &mut String, commits: &[Commit], repo: &str) {
             };
             out.push_str(&format!(
                 "- {scope}{} ([`{}`]({repo}/commit/{}))\n",
-                commit.summary, commit.short, commit.hash
+                link_pull_requests(&commit.summary, repo),
+                commit.short,
+                commit.hash
             ));
         }
     }
@@ -961,6 +1006,23 @@ version = \"not this one\"
 
     fn commit_of(subject: &str) -> Commit {
         parse_subject("0123456789abcdef", subject)
+    }
+
+    #[test]
+    fn a_pull_request_number_becomes_a_link_and_nothing_else_does() {
+        assert_eq!(
+            link_pull_requests("a window (U-40, D1360) (#475)", "https://example.com/r"),
+            "a window (U-40, D1360) ([#475](https://example.com/r/pull/475))",
+            "the trailing reference"
+        );
+        assert_eq!(
+            link_pull_requests("back (#12) and (#13)", "r"),
+            "back ([#12](r/pull/12)) and ([#13](r/pull/13))",
+            "each of two"
+        );
+        for plain in ["since #107 took it", "a (#) b", "a (#12", "colour (#fff)"] {
+            assert_eq!(link_pull_requests(plain, "r"), plain, "left as it is");
+        }
     }
 
     #[test]
@@ -1115,7 +1177,7 @@ version = \"not this one\"
     }
 
     #[test]
-    fn rendering_with_nothing_unreleased_says_so_and_links_the_latest_tag() {
+    fn unreleased_points_at_the_list_and_the_latest_tag_instead_of_holding_one() {
         let release = Release {
             tag: "v0.1.0".to_owned(),
             version: "0.1.0".to_owned(),
@@ -1124,10 +1186,16 @@ version = \"not this one\"
             withdrawn: Vec::new(),
             commits: vec![commit_of("feat(app): a window")],
         };
-        let text = render(&[release], &[], "https://example.com/r");
+        let text = render(&[release], "https://example.com/r");
         assert!(
-            text.contains("Nothing yet"),
-            "an empty Unreleased section should say so"
+            text.contains(
+                "[every change since v0.1.0](https://example.com/r/compare/v0.1.0...master)"
+            ) && text.contains("https://example.com/r/releases?q=nightly"),
+            "Unreleased says where the list is, got:\n{text}"
+        );
+        assert!(
+            render(&[], "r").contains("[every change so far](r/commits/master)"),
+            "with no release there is nothing to compare with"
         );
         assert!(
             text.contains("[Unreleased]: https://example.com/r/compare/v0.1.0...HEAD"),
@@ -1164,7 +1232,7 @@ version = \"not this one\"
             withdrawn: taken,
             commits: vec![commit_of("feat: a window")],
         };
-        let text = render(&[release], &[], "https://example.com/r");
+        let text = render(&[release], "https://example.com/r");
         assert!(
             text.contains(
                 "v0.7.0 was tagged but never published: its last test found a fault. \

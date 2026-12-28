@@ -2,12 +2,13 @@
 // Module:       xtask (binary crate root)
 // Description:  The workspace's own tooling behind `cargo xtask`: the local
 //               CI runner, the changelog, credits and decisions generators,
-//               the release-notes drafter, the bench and corpus shortcuts, the release zip and its
-//               checks, crash-dump symbolication, and the icon renderer.
+//               the release-notes drafter, the nightly notes, the bench and
+//               corpus shortcuts, the release zip and its checks, crash-dump
+//               symbolication, and the icon renderer.
 //
 // Dependencies: clap, anyhow; modules brand, changelog, ci, credits, bench,
-//               corpus, decisions, native, package, perfrun, process, rc,
-//               release_notes, symbolicate
+//               corpus, decisions, native, nightly_notes, package, perfrun,
+//               process, rc, release_notes, symbolicate
 // ============================================================================
 
 //! `cargo xtask`: the repository's tooling, written in the repository's
@@ -20,6 +21,7 @@
 //! cargo xtask changelog --release v0.2.0      # write the section before tagging
 //! cargo xtask release-notes v0.7.0            # draft docs/release-notes/v0.7.0.md from the template
 //! cargo xtask release-notes --check           # what CI runs: no prose section left as a placeholder
+//! cargo xtask nightly-notes --from <rev>       # what changed since a build, with its pull requests and commits
 //! cargo xtask bench -- --size 1280x720        # strobe-bench, in release
 //! cargo xtask corpus -- --library scenes     # compatibility report over a scene folder
 //! cargo xtask perfrun                         # a minute of a fixed playlist in the app, perf: lines judged
@@ -57,6 +59,7 @@ mod corpus;
 mod credits;
 mod decisions;
 mod native;
+mod nightly_notes;
 mod package;
 mod perfrun;
 mod process;
@@ -106,6 +109,10 @@ enum Command {
     /// into `docs/release-notes/vX.Y.Z.md`, filling what git knows, or with
     /// `--check` fail while a prose section is still a placeholder (D997).
     ReleaseNotes(release_notes::Args),
+    /// Write a nightly build's notes from the git history: what changed
+    /// since the nightly before it and since the last release, each change
+    /// with its pull request and commit (D1370).
+    NightlyNotes(nightly_notes::Args),
     /// Run strobe-bench in release mode. Arguments after `--` go to it
     /// unchanged, e.g. `cargo xtask bench -- --size 1280x720 --api gles`.
     Bench {
@@ -215,6 +222,7 @@ fn run() -> Result<()> {
         Command::Ci(args) => ci::run(&args),
         Command::Changelog { check, release } => changelog::run(check, release.as_deref()),
         Command::ReleaseNotes(args) => release_notes::run(&args),
+        Command::NightlyNotes(args) => nightly_notes::run(&args.anchored(&invoked_from)),
         Command::Bench { args } => bench::run(&args),
         Command::Corpus { profile, args } => corpus::run(&profile, &args),
         Command::Perfrun(args) => perfrun::run(&args),
