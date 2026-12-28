@@ -202,7 +202,7 @@ dependencies = [
  "ndk-context",
  "ndk-sys",
  "num_enum",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -840,7 +840,7 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
 dependencies = [
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -1978,7 +1978,7 @@ dependencies = [
  "libc",
  "libloading 0.9.1",
  "parking_lot",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "windows-sys 0.60.2",
 ]
 
@@ -2375,7 +2375,7 @@ dependencies = [
  "libloading 0.8.9",
  "log",
  "simd_cesu8",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "walkdir",
  "windows-link 0.2.1",
 ]
@@ -2721,7 +2721,7 @@ dependencies = [
  "scroll",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -2738,7 +2738,7 @@ dependencies = [
  "parking_lot",
  "polling",
  "scroll",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "uds",
 ]
 
@@ -2846,7 +2846,7 @@ dependencies = [
  "nokhwa-bindings-windows",
  "nokhwa-core",
  "paste",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -2866,7 +2866,7 @@ checksum = "b1cba20bebd3bd9ae22f9273ade5bbe49da3e047c8512b53fbaf8b4b9c80d496"
 dependencies = [
  "bytes",
  "image",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3710,7 +3710,7 @@ dependencies = [
  "log",
  "process-reader",
  "serde",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3905,7 +3905,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60dc65c0ff1a7ae1294b0c67b9f14baf70b644404010370171787bfac1038fc0"
 dependencies = [
  "libredox",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -4482,7 +4482,7 @@ dependencies = [
  "log",
  "memmap2",
  "rustix 1.1.5",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "wayland-backend",
  "wayland-client",
  "wayland-csd-frame",
@@ -4592,7 +4592,7 @@ dependencies = [
  "strobe-scene",
  "strobe-script",
  "strobe-shadertoy",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "toml",
  "winit",
 ]
@@ -4610,7 +4610,7 @@ dependencies = [
  "realfft",
  "rtrb",
  "strobe-scene",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -4626,7 +4626,7 @@ dependencies = [
  "strobe-scene",
  "strobe-shadertoy",
  "strobe-ssf-lib",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -4703,7 +4703,7 @@ dependencies = [
  "openxr",
  "raw-window-handle",
  "strobe-scene",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "web-sys",
  "windows-sys 0.101.0",
  "winit",
@@ -4723,7 +4723,7 @@ dependencies = [
  "serde_json",
  "strobe-net",
  "strobe-scene",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -4733,7 +4733,7 @@ dependencies = [
  "anyhow",
  "serde_json",
  "strobe-diag",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "ureq 3.6.0",
 ]
 
@@ -4761,7 +4761,7 @@ dependencies = [
  "anyhow",
  "proptest",
  "serde",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "toml",
  "toml_edit",
 ]
@@ -4783,7 +4783,7 @@ dependencies = [
  "sha2",
  "strobe-diag",
  "strobe-net",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -4812,7 +4812,7 @@ dependencies = [
  "serde",
  "serde_json",
  "strobe-ssf-lib",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -4823,7 +4823,7 @@ dependencies = [
  "rquickjs",
  "serde_json",
  "strobe-scene",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -4844,7 +4844,7 @@ dependencies = [
  "strobe-net",
  "strobe-scene",
  "strobe-ssf-lib",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "ureq 3.6.0",
 ]
 
@@ -4947,11 +4947,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.21"
+version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+checksum = "ea02127266918ef4da7ab8c4599b7fbd21e7bc6627fc2454b9834b3a17cfb7c6"
 dependencies = [
- "thiserror-impl 2.0.21",
+ "thiserror-impl 2.0.27",
 ]
 
 [[package]]
@@ -4967,13 +4967,14 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.21"
+version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+checksum = "8affb847cf9e2042115052c2c7103652ebffd3a83225849e2434b0266e7a0e1f"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -5358,7 +5359,7 @@ dependencies = [
  "log",
  "peniko",
  "smallvec",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -6097,7 +6098,7 @@ dependencies = [
  "log",
  "os_pipe",
  "rustix 1.1.5",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "tree_magic_mini",
  "wayland-backend",
  "wayland-client",
