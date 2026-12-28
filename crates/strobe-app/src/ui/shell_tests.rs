@@ -2158,7 +2158,6 @@ fn draw_core(
             output_visible: scenario.output_visible && !scenario.output_minimised,
             output_minimised: scenario.output_minimised,
             fullscreen: scenario.output_fullscreen,
-            output_on_top: false,
             maximized: false,
             gl_summary: "native | llvmpipe | 4.5 Mesa",
             audio: AudioPanel {
@@ -8193,7 +8192,13 @@ impl Drive {
 fn a_right_click_on_the_preview_offers_to_keep_the_output_on_top() -> Result<()> {
     let mut window = Drive::new();
     window.right_click("LIVE")?;
-    for line in ["Keep output on top", "Fullscreen output", "Hide output"] {
+    for line in [
+        "Keep output on top",
+        "Fullscreen output",
+        "Side by side with the controls",
+        "Small, in the corner",
+        "Hide output",
+    ] {
         assert!(window.has(line)?, "the menu offers {line:?}");
     }
     window.click("Keep output on top")?;
@@ -8202,7 +8207,7 @@ fn a_right_click_on_the_preview_offers_to_keep_the_output_on_top() -> Result<()>
         window
             .drawn()?
             .all_actions
-            .contains(&Action::SetOutputOnTop(true)),
+            .contains(&Action::KeepOnTop(crate::prefs::OnTop::Output)),
         "and asks for it"
     );
     Ok(())
@@ -8220,7 +8225,7 @@ fn a_fullscreen_output_is_not_offered_to_be_kept_on_top() -> Result<()> {
     assert!(
         !asked
             .iter()
-            .any(|action| matches!(action, Action::SetOutputOnTop(_))),
+            .any(|action| matches!(action, Action::KeepOnTop(_))),
         "it would hide the controls on one screen (D1356): {asked:?}"
     );
     Ok(())
@@ -9512,6 +9517,28 @@ fn a_theme_under_the_pointer_is_tried_on_and_a_click_keeps_it() -> Result<()> {
     };
     draw_core(scenario, size, Vec::new(), false, None, Some(&mut script))?;
     assert!(steps.is_empty(), "every step ran");
+    Ok(())
+}
+
+#[test]
+fn the_window_arrangements_are_on_the_output_page() -> Result<()> {
+    use crate::placement::Arrange;
+    let mut window = Drive::new();
+    window.scenario.settings_page = Some(crate::ui::settings::SettingsPage::Output);
+    window.scenario.panes = &[Pane::Settings];
+    for (button, arrange) in [
+        ("Side by side", Arrange::SideBySide),
+        ("Corner", Arrange::Corner),
+    ] {
+        window.click(button)?;
+        assert!(
+            window
+                .drawn()?
+                .all_actions
+                .contains(&Action::ArrangeWindows(arrange)),
+            "{button} asks for {arrange:?}"
+        );
+    }
     Ok(())
 }
 

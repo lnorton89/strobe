@@ -28,7 +28,9 @@
 //! ([`crate::accessibility`]).
 //! `PowerSettingRegisterNotification`, `WTSQuerySessionInformationW` and
 //! `SendInput` find a display that is off and wake it (D1167,
-//! [`crate::display_power`]). `RegisterClassW` and the four calls after it
+//! [`crate::display_power`]). `MonitorFromPoint` and `GetMonitorInfoW` say
+//! what the taskbar leaves of a monitor (D1368, [`crate::work_area`]).
+//! `RegisterClassW` and the four calls after it
 //! make the window that hears a shutdown (D1291, [`crate::session_end`]).
 //!
 //! This file follows the same leaf rules as `strobe-gfx/src/gl/`: one
@@ -116,6 +118,58 @@ pub(crate) fn client_area_animation() -> Option<bool> {
     let ok =
         unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
     (ok != 0).then_some(on != 0)
+}
+
+/// `MonitorFromPoint`, then `GetMonitorInfoW`: the part of the monitor nearest
+/// `point` that the taskbar and other docked bars leave free, as left, top,
+/// right and bottom in the virtual desktop's pixels (D1368).
+#[cfg(windows)]
+pub(crate) fn work_area(point: [i32; 2]) -> Option<[i32; 4]> {
+    use windows_sys::Win32::Graphics::Gdi::MONITORINFO;
+    let empty = windows_sys::Win32::Foundation::RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let mut info = MONITORINFO {
+        cbSize: u32::try_from(size_of::<MONITORINFO>()).ok()?,
+        rcMonitor: empty,
+        rcWork: empty,
+        dwFlags: 0,
+    };
+    monitor_info(monitor_near(point), &mut info).then_some([
+        info.rcWork.left,
+        info.rcWork.top,
+        info.rcWork.right,
+        info.rcWork.bottom,
+    ])
+}
+
+/// `MonitorFromPoint`: the monitor nearest `point`.
+#[cfg(windows)]
+fn monitor_near([x, y]: [i32; 2]) -> windows_sys::Win32::Graphics::Gdi::HMONITOR {
+    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+    let point = windows_sys::Win32::Foundation::POINT { x, y };
+    // SAFETY: the call takes a point by value and a documented flag, no
+    // pointers, and with that flag always answers with a monitor. The handle
+    // it returns is only ever given to `GetMonitorInfoW`, which refuses one
+    // that has gone.
+    unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) }
+}
+
+/// `GetMonitorInfoW`: fills `info` in for `monitor`; false when Windows
+/// refused.
+#[cfg(windows)]
+fn monitor_info(
+    monitor: windows_sys::Win32::Graphics::Gdi::HMONITOR,
+    info: &mut windows_sys::Win32::Graphics::Gdi::MONITORINFO,
+) -> bool {
+    // SAFETY: `info` is an exclusive reference to a live, aligned
+    // `MONITORINFO` whose `cbSize` the only caller, `work_area`, set to that
+    // struct's size, which is the call's documented contract, so it writes
+    // inside it. A monitor that has gone is refused with a 0 return.
+    unsafe { windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW(monitor, info) != 0 }
 }
 
 /// `GetProcessMemoryInfo` on this process: the working set and the private

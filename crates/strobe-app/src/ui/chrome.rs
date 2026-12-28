@@ -25,8 +25,10 @@
 //!
 //! - **Dragging**, including snap. `ViewportCommand::StartDrag` is not a "move
 //!   the window" command: it hands the drag to the window manager, which is
-//!   what keeps Aero Snap, snap layouts and drag-to-another-monitor working.
-//!   A hand-rolled "move by the pointer delta" loses all three, silently.
+//!   what keeps Aero Snap and drag-to-another-monitor working. A hand-rolled
+//!   "move by the pointer delta" loses both, silently. Windows 11's layout
+//!   menu over the maximise button does need the system's caption: winit does
+//!   not tell Windows where ours is (D1368).
 //! - **Double-click to maximise**, which is muscle memory.
 //! - **Resizing**, since an undecorated window has no border to grab:
 //!   [`resize_handles`] adds eight invisible ones.

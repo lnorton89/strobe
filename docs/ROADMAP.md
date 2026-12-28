@@ -45,6 +45,10 @@ which backend proved a claim.
 
 ### In flight
 
+- **Controls and output on one screen (D1368, 2026-12-27).** Side by side, or the
+  output in a corner, and either kept on top. Measured on Windows 11 at 2560x1440.
+  Next: other desktops (U-43).
+
 - **A sidebar that collapses, and interface settings (D1367, 2026-12-27).** The
   sidebar shows icons alone when asked and opens under the pointer. A clock, the
   help bar, tooltips, the view Strobe opens on and whether it starts maximised

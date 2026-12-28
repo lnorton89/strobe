@@ -347,6 +347,7 @@ pub fn run(command: CommandId, model: &mut Model<'_>, actions: &mut Vec<Action>)
         CommandId::BlackoutFadeOn => actions.push(Action::SetBlackoutFade(true)),
         CommandId::BlackoutFadeOff => actions.push(Action::SetBlackoutFade(false)),
         CommandId::ToggleFullscreen => actions.push(Action::ToggleFullscreen),
+        CommandId::Arrange(arrange) => actions.push(Action::ArrangeWindows(arrange)),
         CommandId::ToggleSidebar => {
             let labels = &mut model.ui.interface.sidebar_labels;
             *labels = !*labels;

@@ -26,7 +26,8 @@
 //! ## Pages, in the order a soundcheck goes
 //!
 //! - **Output**: show or hide the window, fullscreen, which monitor (D96);
-//!   adaptive resolution and the render scale (D64).
+//!   both windows on one screen, and which is kept on top (D1368); adaptive
+//!   resolution and the render scale (D64).
 //! - **Audio** (`super::audio`): the input device, reactivity, speed and
 //!   tap tempo.
 //! - **Appearance** (`super::appearance`): the theme and what is changed
@@ -71,7 +72,8 @@ use super::widgets;
 use crate::commands::{Bindings, Chord, CommandId};
 use crate::icon::Icon;
 use crate::palette::Palette;
-use crate::prefs::{VrChoice, VrPref};
+use crate::placement::Arrange;
+use crate::prefs::{OnTop, VrChoice, VrPref};
 use crate::senders::{SenderKind, SenderSource};
 use crate::session::RENDER_SCALE;
 use crate::vr_settings::{
@@ -237,6 +239,8 @@ const KEY_SLOT: f32 = 104.0;
 // constant, so a search result always names a row that exists.
 const OUTPUT_WINDOW: &str = "Output window";
 const MONITOR: &str = "Monitor";
+const ARRANGE: &str = "Arrange windows";
+const ON_TOP: &str = "Keep on top";
 const MANUAL_CHANGE: &str = "Manual change";
 const CHANGE_LENGTH: &str = "Change length";
 const BLACKOUT_FADE: &str = "Blackout fade";
@@ -293,7 +297,17 @@ struct Entry {
 
 /// Every row search finds, in page order. The Shortcuts page's rows are
 /// the commands, matched from [`CommandId::ALL`] instead.
-const INDEX: [Entry; 81] = [
+const INDEX: [Entry; 83] = [
+    Entry {
+        page: SettingsPage::Output,
+        title: ARRANGE,
+        words: "tile snap split side corner one monitor position place layout",
+    },
+    Entry {
+        page: SettingsPage::Output,
+        title: ON_TOP,
+        words: "always above pin float window",
+    },
     Entry {
         page: SettingsPage::Appearance,
         title: appearance::ACCENT,
@@ -1139,6 +1153,45 @@ fn output(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec
                 .icon(Icon::Fullscreen)
                 .description("Where the output goes fullscreen."),
             |ui| monitor_picker(ui, model, actions),
+        );
+        group.row(
+            Row::new(ARRANGE)
+                .icon(Icon::Layout)
+                .description("Share one screen with the output."),
+            |ui| {
+                for (label, tip, arrange) in [
+                    (
+                        "Corner",
+                        "Controls fill the screen, with a small output on top",
+                        Arrange::Corner,
+                    ),
+                    (
+                        "Side by side",
+                        "Controls on the left, output on the right",
+                        Arrange::SideBySide,
+                    ),
+                ] {
+                    if widgets::button(ui, theme, None, label)
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
+                        actions.push(Action::ArrangeWindows(arrange));
+                    }
+                }
+            },
+        );
+        group.row(
+            Row::new(ON_TOP)
+                .icon(Icon::Pin)
+                .description("Stays above other windows, except in fullscreen."),
+            |ui| {
+                let options = OnTop::ALL.map(|on_top| (on_top, on_top.label()));
+                let mut chosen = model.ui.output.on_top;
+                let width = ui.available_width().min(SELECT_WIDTH);
+                if widgets::select(ui, "on-top", ON_TOP, &mut chosen, &options, width).changed() {
+                    actions.push(Action::KeepOnTop(chosen));
+                }
+            },
         );
     });
     changes(ui, model, theme);

@@ -34,6 +34,7 @@
 //! [`dispatch`] is that rule, and it is a pure function of the key and the
 //! focus, so every row of the table above is a unit test.
 
+use crate::placement::Arrange;
 use strobe_audio::window::Pick;
 
 /// A key a command can be bound to.
@@ -260,6 +261,8 @@ pub enum CommandId {
     BlackoutFadeOff,
     /// Fullscreen the output on its monitor.
     ToggleFullscreen,
+    /// Put the controls and the output on one screen together (D1368).
+    Arrange(Arrange),
     /// Show the sidebar's words, or its icons alone (D1367).
     ToggleSidebar,
     /// Open the scene browser and focus its search field.
@@ -302,7 +305,7 @@ pub enum CommandId {
 
 impl CommandId {
     /// Every command, in the order the help text lists them.
-    pub const ALL: [CommandId; 38] = [
+    pub const ALL: [CommandId; 40] = [
         Self::PrevScene,
         Self::NextScene,
         Self::BackToScene,
@@ -322,6 +325,8 @@ impl CommandId {
         Self::BlackoutFadeOn,
         Self::BlackoutFadeOff,
         Self::ToggleFullscreen,
+        Self::Arrange(Arrange::SideBySide),
+        Self::Arrange(Arrange::Corner),
         Self::ToggleSidebar,
         Self::FocusBrowserSearch,
         Self::ToggleControlsView,
@@ -366,6 +371,8 @@ impl CommandId {
             Self::BlackoutFadeOn => "blackout_fade_on",
             Self::BlackoutFadeOff => "blackout_fade_off",
             Self::ToggleFullscreen => "toggle_fullscreen",
+            Self::Arrange(Arrange::SideBySide) => "windows_side_by_side",
+            Self::Arrange(Arrange::Corner) => "output_in_corner",
             Self::ToggleSidebar => "toggle_sidebar",
             Self::FocusBrowserSearch => "focus_browser_search",
             Self::CloseTopmostPane => "close_topmost_pane",
@@ -430,6 +437,7 @@ impl CommandId {
             | Self::BlackoutFadeOn
             | Self::BlackoutFadeOff
             | Self::ToggleFullscreen
+            | Self::Arrange(_)
             | Self::TapTempo
             | Self::PickWindow(_)
             | Self::NewSong
@@ -463,6 +471,8 @@ impl CommandId {
             Self::BlackoutFadeOn => "Blackout fade on",
             Self::BlackoutFadeOff => "Blackout fade off",
             Self::ToggleFullscreen => "Fullscreen output",
+            Self::Arrange(Arrange::SideBySide) => "Controls and output side by side",
+            Self::Arrange(Arrange::Corner) => "Output in the corner",
             Self::ToggleSidebar => "Collapse the sidebar",
             Self::FocusBrowserSearch => "Search scenes",
             Self::CloseTopmostPane => "Close pane",
@@ -519,7 +529,7 @@ impl CommandId {
             | Self::OpenPalette
             | Self::ToggleControlsView
             | Self::ToggleSidebar => Category::Navigation,
-            Self::ToggleFullscreen => Category::Window,
+            Self::ToggleFullscreen | Self::Arrange(_) => Category::Window,
             Self::GenerateControls | Self::UndoControls | Self::NextPalette => Category::Scene,
         }
     }
@@ -556,6 +566,7 @@ impl CommandId {
             | Self::BlackoutFadeOn
             | Self::BlackoutFadeOff
             | Self::NewSong
+            | Self::Arrange(_)
             | Self::ToggleSidebar
             | Self::PickWindow(_)
             | Self::BackToScene
@@ -605,6 +616,7 @@ impl CommandId {
             | Self::BlackoutFadeOn
             | Self::BlackoutFadeOff
             | Self::ToggleFullscreen
+            | Self::Arrange(_)
             | Self::FocusBrowserSearch
             | Self::CloseTopmostPane
             | Self::TapTempo
@@ -643,6 +655,7 @@ impl CommandId {
             | Self::BlackoutFadeOn
             | Self::BlackoutFadeOff
             | Self::ToggleFullscreen
+            | Self::Arrange(_)
             | Self::FocusBrowserSearch
             | Self::CloseTopmostPane
             | Self::TapTempo
@@ -1042,6 +1055,8 @@ mod tests {
                 "blackout_off",
                 "blackout_fade_on",
                 "blackout_fade_off",
+                "windows_side_by_side",
+                "output_in_corner",
                 "toggle_sidebar",
                 "window_sub",
                 "window_kick",

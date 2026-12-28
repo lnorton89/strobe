@@ -253,7 +253,9 @@ pub enum Action {
     ToggleFullscreen,
     /// Keep the output window above every other window while it is not
     /// fullscreen, or stop. Shows it first if it is hidden (D1356).
-    SetOutputOnTop(bool),
+    KeepOnTop(crate::prefs::OnTop),
+    /// Put the two windows side by side, or the output in a corner (D1368).
+    ArrangeWindows(crate::placement::Arrange),
     /// Move the output window to the monitor at this index.
     MoveToMonitor(usize),
     /// Empty the console.
@@ -1068,8 +1070,6 @@ pub struct Model<'a> {
     pub output_minimised: bool,
     /// Whether the output window is fullscreen.
     pub fullscreen: bool,
-    /// Whether the output window is kept above every other window (D1356).
-    pub output_on_top: bool,
     /// Whether the control window is maximised.
     pub maximized: bool,
     /// The GL backend, renderer and version, one line.
@@ -1355,7 +1355,8 @@ mod kept_tests {
             | Action::RevokeRemoteClient(_)
             | Action::RevokeAllRemoteClients => OwnFile,
             Action::SetOutputVisible(_) | Action::ToggleFullscreen => ThisRun("D96"),
-            Action::SetOutputOnTop(_) => ThisRun("D1356"),
+            Action::KeepOnTop(_) => Preference("output.on_top"),
+            Action::ArrangeWindows(_) => ThisRun("D1368"),
             Action::SetLanRemote(_) => ThisRun("D254"),
             Action::SetMedia(_) => ThisRun("D217"),
             // Until the show, whose resume file names it, or a preset keeps it.
@@ -1433,6 +1434,7 @@ mod kept_tests {
             Action::SetRenderScale(0.5),
             Action::SetAdaptive(false),
             Action::MoveToMonitor(1),
+            Action::KeepOnTop(crate::prefs::OnTop::Output),
             Action::Load(0),
             Action::LoadPlaylist(String::new()),
             Action::SetShowSynesthesia(false),
@@ -1468,7 +1470,10 @@ mod kept_tests {
             (Action::SetLanRemote(true), "D254"),
             (Action::SetDesktopAccess(true), "D275"),
             (Action::SetOutputVisible(true), "D96"),
-            (Action::SetOutputOnTop(true), "D1356"),
+            (
+                Action::ArrangeWindows(crate::placement::Arrange::SideBySide),
+                "D1368",
+            ),
             (Action::SetMedia(None), "D217"),
             (Action::Palette(Act::Choose(None)), "D1272"),
         ] {

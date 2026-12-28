@@ -127,9 +127,11 @@ screen until you ask.
   last command) or another computer. An output that is minimised wakes no
   display by itself. Otherwise Windows' own power settings
   apply.
-- **Right-click the live preview** to keep the output window above every other
-  window, for a show run from one screen. It lasts until Strobe closes, and rests
-  while the output is fullscreen, so Alt+Tab still brings the controls up.
+- **With one screen**, use *Settings > Output > Arrange windows*, or right-click
+  the live preview. *Side by side* puts the controls on the left and the output on
+  the right; *Corner* maximises the controls with a small output on top. *Keep on
+  top* holds the output or the controls above other windows, except while the
+  output is fullscreen. On a Wayland desktop, use the desktop's own tiling.
 - The window is Synesthesia's three columns. The **rail** on the left
   switches the main view: **Library** (the scene library, the default),
   **Controls** (the playing scene's controls at full size), **Import** (a

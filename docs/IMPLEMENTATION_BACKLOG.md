@@ -533,6 +533,13 @@
 - **Work:** save conversations per scene, and hand the history to a new `Author`.
 - **Acceptance:** a scene reopened after a restart shows what was said, and the next reply takes account of it.
 
+### U-43 One screen on other desktops
+- **Status:** Open. Arranging the windows and keeping one on top (D1368) are measured on Windows 11 at 2560x1440, 100 %, with one monitor.
+- **Priority:** P2.
+- **Work:** try both arrangements and *Keep on top* on Windows at 125 % and 150 % and with two monitors, on X11, on GNOME and KDE under Wayland, and on macOS, and correct the frame and the margins.
+- **Acceptance:** on each, neither window covers the other side by side, both are inside the screen, and where the desktop refuses, Strobe says so.
+- **Dependencies:** those machines; the reporter of lnorton89/strobe#471 has one monitor.
+
 ## Epic C — SSF, scripting and shader compatibility
 
 ### C-01 Finish meta controls

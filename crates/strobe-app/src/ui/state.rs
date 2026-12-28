@@ -1287,6 +1287,7 @@ impl UiState {
         self.output.render_scale.to_bits().hash(&mut hasher);
         self.output.adaptive.hash(&mut hasher);
         self.output.monitor.hash(&mut hasher);
+        hash_shown(&self.output.on_top, &mut hasher);
         self.lan.hash(&mut hasher);
         self.llm.pref.hash(&mut hasher);
         self.sharing.saved.hash(&mut hasher);
@@ -1496,6 +1497,7 @@ pub(in crate::ui) mod tests {
                     position: [1920, 10],
                     size: [1280, 720],
                 }),
+                on_top: prefs::OnTop::Controls,
             },
             sharing: prefs::SharingPref {
                 senders: vec![sender],

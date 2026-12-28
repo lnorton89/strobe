@@ -36,6 +36,8 @@ use super::theme::{self, SPACE_SM, SPACE_XS};
 use super::widgets::{self, Tone};
 use crate::icon::Icon;
 use crate::palette::Palette;
+use crate::placement::Arrange;
+use crate::prefs::OnTop;
 use crate::workspace::Pane;
 use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
@@ -224,7 +226,7 @@ fn output_menu(
     actions: &mut Vec<Action>,
 ) {
     let visible = model.output_visible;
-    let on_top = visible && model.output_on_top;
+    let on_top = visible && model.ui.output.on_top == OnTop::Output;
     let fullscreen = visible && model.fullscreen;
     widgets::context_menu_over(response, area, |ui| {
         let entries = [
@@ -234,7 +236,11 @@ fn output_menu(
                 } else {
                     "Keep output on top"
                 },
-                Action::SetOutputOnTop(!on_top),
+                Action::KeepOnTop(if on_top {
+                    OnTop::Nothing
+                } else {
+                    OnTop::Output
+                }),
                 // Fullscreen it is an ordinary window (D1356).
                 !fullscreen,
             ),
@@ -245,6 +251,16 @@ fn output_menu(
                     "Fullscreen output"
                 },
                 Action::ToggleFullscreen,
+                true,
+            ),
+            (
+                "Side by side with the controls",
+                Action::ArrangeWindows(Arrange::SideBySide),
+                true,
+            ),
+            (
+                "Small, in the corner",
+                Action::ArrangeWindows(Arrange::Corner),
                 true,
             ),
             (

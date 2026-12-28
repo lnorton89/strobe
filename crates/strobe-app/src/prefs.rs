@@ -403,6 +403,33 @@ pub struct LanPref {
     pub port: Option<u16>,
 }
 
+/// The window kept above every other (D1356, D1368).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnTop {
+    /// Neither.
+    #[default]
+    Nothing,
+    /// The output, while it is a window.
+    Output,
+    /// The controls, while the output is a window.
+    Controls,
+}
+
+impl OnTop {
+    /// Every choice, in the order the picker lists them.
+    pub const ALL: [Self; 3] = [Self::Nothing, Self::Output, Self::Controls];
+
+    /// The words in the picker.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Nothing => "Nothing",
+            Self::Output => "Output",
+            Self::Controls => "Controls",
+        }
+    }
+}
+
 /// The Output page's monitor and rendering settings (D1261).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -414,6 +441,8 @@ pub struct OutputPref {
     /// The monitor chosen for the output; `None` until one is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub monitor: Option<crate::output_monitor::Identity>,
+    /// The window kept above every other (D1368).
+    pub on_top: OnTop,
 }
 
 impl Default for OutputPref {
@@ -422,6 +451,7 @@ impl Default for OutputPref {
             render_scale: *crate::session::RENDER_SCALE.end(),
             adaptive: true,
             monitor: None,
+            on_top: OnTop::default(),
         }
     }
 }

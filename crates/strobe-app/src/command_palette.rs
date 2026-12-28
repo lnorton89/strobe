@@ -450,6 +450,7 @@ fn unavailable(command: CommandId, availability: Availability) -> Option<&'stati
         | CommandId::BlackoutFadeOn
         | CommandId::BlackoutFadeOff
         | CommandId::ToggleFullscreen
+        | CommandId::Arrange(_)
         | CommandId::ToggleSidebar
         | CommandId::FocusBrowserSearch
         | CommandId::CloseTopmostPane
@@ -917,9 +918,11 @@ mod tests {
                 "Frequency window: vocal",
                 "Frequency window: hats",
                 "Fullscreen output",
+                "Controls and output side by side",
+                "Output in the corner",
                 "Test card",
             ],
-            "Fullscreen and the test card are the Window category, after the titles that say window"
+            "The output's own commands are the Window category, after the titles that say window"
         );
         let show = titles(&items, "show");
         assert!(
