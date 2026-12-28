@@ -27,6 +27,13 @@ ignore = [
     { id = "RUSTSEC-2026-0371", reason = "zbus_names merged into zbus 6; Linux-only, through AccessKit; unmaintained, not vulnerable (D999)" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant merged into zbus 6; Linux-only, through AccessKit; unmaintained, not vulnerable (D999)" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive merged into zbus 6; Linux-only, through AccessKit; unmaintained, not vulnerable (D999)" },
+    # zbus 5.19.1, a peer on the D-Bus can cut a program off from it. Pulled in
+    # by accesskit_unix, as above; strobe.exe on Windows has none of it. 5.19.1
+    # has the fix, but the advisory lists only 6.9.0 and later as patched.
+    # Holds only while Cargo.lock has zbus 5.19.1 or later: an older one is
+    # vulnerable. Cleared when https://github.com/rustsec/advisory-db/pull/3841
+    # is merged.
+    { id = "RUSTSEC-2026-0724", reason = "fixed in the zbus 5.19.1 we use; the advisory does not list it yet (rustsec/advisory-db#3841)" },
 ]
 
 [licenses]
