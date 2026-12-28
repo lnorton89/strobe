@@ -45,6 +45,11 @@ which backend proved a claim.
 
 ### In flight
 
+- **Themes and the Settings layout (D1365, D1366, D1369, 2026-12-27).** From the
+  owner's list. Ten more themes, cards that show the window in a theme under the
+  pointer, and controls to change each. Settings has two columns, icons and
+  shorter words. By tests and screenshots.
+
 - **A show run from one screen (D1356, D1357, 2026-12-27).** A right click on the
   live preview keeps the output above every other window, and the controls beside
   it redraw at 30 Hz where they fell to 2. Fullscreen it is an ordinary window, so

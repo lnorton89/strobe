@@ -143,6 +143,7 @@ pub mod show;
 pub mod snapshot;
 pub mod song;
 pub mod stats;
+pub mod theme_tweak;
 pub mod thumbnails;
 pub mod trusted;
 pub mod ui;

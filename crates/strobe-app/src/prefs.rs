@@ -138,6 +138,8 @@ pub struct Prefs {
     /// The interface size in percent (U-25): egui's zoom factor times 100,
     /// from [`MIN_INTERFACE_SIZE`] to [`MAX_INTERFACE_SIZE`].
     pub interface_size: u32,
+    /// What the operator changed about each theme, by its `id` (D1366).
+    pub theme_tweaks: BTreeMap<String, crate::theme_tweak::ThemeTweak>,
     /// A scene loaded by hand (a card, a fav slot, the palette) while a
     /// playlist is loaded asks first (U-16, D968). Off is the old
     /// behaviour: it loads at once and unloads the playlist.
@@ -792,6 +794,7 @@ impl Prefs {
             reduced_motion,
             density: crate::ui::theme::Density::default().key().to_string(),
             interface_size: DEFAULT_INTERFACE_SIZE,
+            theme_tweaks: BTreeMap::new(),
             hand_load_asks: true,
             carry_over_offered: String::new(),
             panes: layout.panes,

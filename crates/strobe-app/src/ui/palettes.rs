@@ -114,7 +114,7 @@ fn row(ui: &mut Ui, theme: &Palette, panel: &mut Panel<'_>, scale: Scale) {
     let height = scale.bar_height(theme::density());
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
-    let radius = CornerRadius::same(theme::RADIUS);
+    let radius = CornerRadius::same(theme::radius());
     let fill = widgets::hover_fill(
         ui,
         response.id,
@@ -235,7 +235,7 @@ fn entry(
     const NAME: f32 = 20.0;
     let size = Vec2::new(width, STRIP + NAME + SPACE_XS * 2.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let radius = CornerRadius::same(theme::RADIUS);
+    let radius = CornerRadius::same(theme::radius());
     let id = response.id;
     let fill = widgets::selection_fill(ui, theme, id, chosen, response.hovered(), theme.raised);
     ui.painter().rect_filled(rect, radius, fill);

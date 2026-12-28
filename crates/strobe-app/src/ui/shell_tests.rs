@@ -4375,7 +4375,10 @@ fn each_browse_button_asks_for_its_own_dialog() -> Result<()> {
         // Tall, so a row far down the Remote page is drawn.
         let size = (1440.0, 2400.0);
         let at = text_at(scenario, size, "Browse...")?;
-        let drawn = draw_events(scenario, size, click_at(at))?;
+        // Once the rows have their widths.
+        let mut frames = vec![Vec::new(); 3];
+        frames.extend(click_at(at));
+        let drawn = draw_events(scenario, size, frames)?;
         assert!(
             drawn.all_actions.contains(&Action::Browse(purpose)),
             "{}: Browse asks for {purpose:?}: {:?}",
@@ -7431,7 +7434,8 @@ fn esc_closes_an_open_select_list_and_keeps_the_view_then_a_second_esc_goes_back
         ));
     };
     let open = click_at(select);
-    let (_, _, closed_lines) = after_esc(scenario, size, Vec::new(), 0)?;
+    // Settled: the first frames lay the page out without its scroll bar.
+    let (_, _, closed_lines) = after_esc(scenario, size, vec![Vec::new(); 8], 0)?;
     let (main, _, lines) = after_esc(scenario, size, open.clone(), 0)?;
     assert!(
         lines > closed_lines,
@@ -9412,5 +9416,107 @@ fn pause_and_step_have_keys_and_the_chords_work_from_a_text_field() -> Result<()
         vec![Action::TogglePause, Action::StepFrame],
         "a plain P is typing; the chords act"
     );
+    Ok(())
+}
+
+/// Enough frames for a rest on a widget and the animation after it.
+fn rest_at(at: egui::Pos2) -> Vec<Vec<egui::Event>> {
+    let mut frames = vec![vec![egui::Event::PointerMoved(at)]];
+    frames.extend(vec![Vec::new(); 60]);
+    frames
+}
+
+#[test]
+fn a_theme_under_the_pointer_is_tried_on_and_a_click_keeps_it() -> Result<()> {
+    let scenario = Scenario {
+        settings_page: Some(crate::ui::settings::SettingsPage::Appearance),
+        panes: &[Pane::Settings],
+        ..BASE
+    };
+    let size = (1440.0, 1000.0);
+    let paper = text_at(scenario, size, "Paper")?;
+    let away = egui::pos2(500.0, 20.0);
+    let at = |pos| move |pressed| vec![button(pos, pressed)];
+    let settle = vec![Vec::new(); 4];
+    let mut steps: std::collections::VecDeque<(Vec<Vec<egui::Event>>, &str, bool)> = [
+        (settle, "", false),
+        (rest_at(paper), "Paper", true),
+        (rest_at(away), "", false),
+        (
+            vec![vec![egui::Event::PointerMoved(paper)], Vec::new()],
+            "",
+            false,
+        ),
+        (vec![at(paper)(true), at(paper)(false)], "Paper", false),
+        (rest_at(away), "Paper", false),
+    ]
+    .into();
+    let mut chosen = String::new();
+    let mut frame = 0;
+    let mut script = |state: &mut UiState,
+                      _doc: Option<&mut crate::editor::Doc>,
+                      _seen: &Seen<'_>|
+     -> Result<Option<Vec<egui::Event>>> {
+        if chosen.is_empty() {
+            chosen.clone_from(&state.palette().name);
+        }
+        loop {
+            let Some((events, shown, trying)) = steps.front() else {
+                return Ok(None);
+            };
+            if let Some(events) = events.get(frame) {
+                frame += 1;
+                return Ok(Some(events.clone()));
+            }
+            let wanted = if shown.is_empty() {
+                chosen.as_str()
+            } else {
+                shown
+            };
+            assert_eq!(state.palette().name, wanted, "{} steps left", steps.len());
+            assert_eq!(state.previewing_theme(), *trying, "{wanted} is on trial");
+            steps.pop_front();
+            frame = 0;
+        }
+    };
+    draw_core(scenario, size, Vec::new(), false, None, Some(&mut script))?;
+    assert!(steps.is_empty(), "every step ran");
+    Ok(())
+}
+
+/// A page with room for two columns uses both, and nothing in one lies over
+/// the other (D1369).
+#[test]
+fn a_wide_settings_page_has_two_columns() -> Result<()> {
+    use crate::ui::settings::SettingsPage;
+    let pages: [(SettingsPage, &[&str]); 2] = [
+        (SettingsPage::Output, &["Display", "Changes", "Rendering"]),
+        (
+            SettingsPage::Audio,
+            &["Input", "Response", "Levels and hits"],
+        ),
+    ];
+    for (page, headings) in pages {
+        let scenario = Scenario {
+            settings_page: Some(page),
+            panes: &[Pane::Settings],
+            ..BASE
+        };
+        let lefts = |size: (f32, f32)| -> Result<Vec<i32>> {
+            let drawn = draw(scenario, size, 6)?;
+            let lines = texts(&drawn);
+            let mut lefts: Vec<i32> = headings
+                .iter()
+                .filter_map(|heading| lines.iter().rfind(|(_, text, _)| text == heading))
+                .map(|(_, _, rect)| rect.left().round() as i32)
+                .collect();
+            assert_eq!(lefts.len(), headings.len(), "{page:?}: all are drawn");
+            lefts.sort_unstable();
+            lefts.dedup();
+            Ok(lefts)
+        };
+        assert_eq!(lefts((2560.0, 2400.0))?.len(), 2, "{page:?}, wide");
+        assert_eq!(lefts((1280.0, 5200.0))?.len(), 1, "{page:?}, narrow");
+    }
     Ok(())
 }

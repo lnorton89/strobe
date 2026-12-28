@@ -102,6 +102,7 @@ and `scenes/` this way.
 | `lan` | The LAN remote as the app holds it: the `strobe_remote::server` listener and the discovery responder and scanner, the app end of its bridge, which commands may run now (`refusal`), the 10 Hz state publish, and what Settings and the title bar show (D254, D468). |
 | `desktop`, `trusted`, `venue` | Controlling another Strobe: the viewer, input translation and the bounded JPEG capture and decode workers (D275); the controller's proof of a venue trust file, its retry schedule and what a refusal says (D294); venue mode's launch-time pieces, `--make-remote-trust` and loading `--remote-trust` so a failure is reported without stopping the show (D288). |
 | `placement` | Where each window was when last up, so that the pair rebuilt after a lost context goes back there, across monitors and scales (D1295). |
+| `theme_tweak` | What the operator changed about a theme, laid over it so that it can still be read (D1366). Pure. |
 | `picker` | Native file and folder dialogs (`rfd`, the Browse buttons) on a thread of their own, polled for their answer, so the frame loop never waits on one (D470). |
 | `output_monitor` | Which monitor the output goes to, followed by name, position and size across display changes (D400, D451). |
 | `import` | Shadertoy import: the worker thread that runs the converter, the panel's state, and the listener's handler (D113, D114, D116). |
@@ -169,7 +170,7 @@ Flags (from the clap `Cli`):
 | `--blackout` | off | Start with the output blacked out. |
 | `--media <path>` | none | Show this `.png`/`.jpg` file, or a folder of them played as a sequence in name order, behind `syn_Media` in every scene loaded by hand (instead of the scene's `MEDIA`). Decoded off the frame thread (D186). A missing path is reported and the scene runs with black media. `camera:<name>` shows that webcam instead (D528). |
 | `--request-load <scene>` | none | With `--screenshot`: ask for this load through the UI path on the frame before the control capture, so the capture shows "Preparing". |
-| `--theme <id>` | saved | Use a theme for this run: `strobe`, `amber`, `graphite`, `midnight`, `void`, `high-contrast`, `daylight`, or a file in `<data dir>/themes/`. |
+| `--theme <id>` | saved | Use a theme for this run: `strobe`, `amber`, `graphite`, `midnight`, `void`, `high-contrast`, `daylight`, `studio`, `terminal`, `blueprint`, `synthwave`, `darkroom`, `fjord`, `forest`, `paper`, `blossom`, `concrete`, or a file in `<data dir>/themes/`. |
 | `--density comfortable\|compact` | saved | Use this density for this run (D220). |
 | `--system-title-bar` | off | Use the system's title bar for this run (D132); Settings has the saved choice. |
 | `--generate-controls <scene>` | | Hidden: the app starts itself this way to generate controls in a worker (D202). Not for people. |

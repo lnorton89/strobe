@@ -89,10 +89,6 @@ use std::borrow::Cow;
 /// The id of the search field, so a command can focus it.
 pub const SEARCH_ID: &str = "browser-search";
 
-/// The corner radius of a scene card and the preview card: M3's medium
-/// shape, 12 dp.
-const CARD_RADIUS: u8 = 12;
-
 /// How large the grid's cards are (D282). One setting for the grid, saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CardSize {
@@ -903,7 +899,7 @@ pub fn drag_label(ctx: &egui::Context, theme: &Palette) {
             egui::Frame::new()
                 .fill(theme::rgb(theme.raised))
                 .stroke(Stroke::new(1.0, theme::rgb(theme.accent)))
-                .corner_radius(CornerRadius::same(theme::RADIUS))
+                .corner_radius(CornerRadius::same(theme::radius()))
                 .inner_margin(theme::margin_xy(SPACE_SM, SPACE_XS))
                 .show(ui, |ui| {
                     ui.label(
@@ -951,7 +947,7 @@ fn card(
     }
     let painter = ui.painter();
     let fill = widgets::selection_fill(ui, theme, id, selected, response.hovered(), theme.raised);
-    painter.rect_filled(rect, CornerRadius::same(CARD_RADIUS), fill);
+    painter.rect_filled(rect, CornerRadius::same(theme::radius_card()), fill);
 
     // The picture, or generated cover art: the scene's two colours and its
     // initial (D474).
@@ -960,8 +956,8 @@ fn card(
         Vec2::new(rect.width(), rect.height() - caption_height()),
     );
     let radius = CornerRadius {
-        nw: CARD_RADIUS,
-        ne: CARD_RADIUS,
+        nw: theme::radius_card(),
+        ne: theme::radius_card(),
         sw: 0,
         se: 0,
     };
@@ -988,7 +984,7 @@ fn card(
             // A diagonal wash from one colour to the other. Square corners
             // under the card's rounded ones, inset by the radius at the
             // top so nothing pokes out.
-            let wash = picture.with_min_y(picture.top() + f32::from(CARD_RADIUS));
+            let wash = picture.with_min_y(picture.top() + f32::from(theme::radius_card()));
             let mut mesh = egui::Mesh::default();
             let middle = first.lerp(second, 0.5);
             mesh.colored_vertex(wash.left_top(), theme::translucent(first, 150));
@@ -1115,14 +1111,14 @@ fn card(
     if selected || playing {
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(CARD_RADIUS),
+            CornerRadius::same(theme::radius_card()),
             Stroke::new(if selected { 2.0 } else { 1.0 }, theme::rgb(theme.accent)),
             StrokeKind::Inside,
         );
     } else {
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(CARD_RADIUS),
+            CornerRadius::same(theme::radius_card()),
             Stroke::new(
                 1.0,
                 theme::rgb(if failed { theme.danger } else { theme.border }),
@@ -1175,7 +1171,7 @@ fn card(
         // the first row).
         ui.painter().rect_stroke(
             rect.shrink(3.0),
-            CornerRadius::same(CARD_RADIUS - 3),
+            CornerRadius::same(theme::radius_card().saturating_sub(3)),
             Stroke::new(widgets::FOCUS_RING, theme::rgb(theme.accent)),
             StrokeKind::Inside,
         );

@@ -98,10 +98,6 @@ use strobe_scene::control::{Bang, ControlBank, ControlDef, ControlKind, Mode, Re
 /// The xy pad's height in the side panel, in points.
 const PAD_HEIGHT: f32 = 108.0;
 
-/// A value bar's corner radius: a step under the buttons', so
-/// a column of rows reads as rows.
-const BAR_RADIUS: u8 = 4;
-
 /// How long a click on a value bar waits before it opens the number for
 /// typing: egui's double-click window, so the first click of a double
 /// click (reset) never opens the field.
@@ -467,7 +463,7 @@ fn paint_bar(
     let usable = span.is_finite() && span.abs() > f32::EPSILON;
     let held = response.dragged() || response.has_focus();
     let painter = ui.painter_at(rect);
-    let radius = CornerRadius::same(BAR_RADIUS);
+    let radius = CornerRadius::same(theme::radius_bar());
     let lifted = response.hovered() || response.dragged();
     painter.rect_filled(
         rect,
@@ -483,8 +479,8 @@ fn paint_bar(
             // Rounded where the fill meets the bar's own rounded end.
             let mut corners = CornerRadius::ZERO;
             if origin.min(t) <= 0.0 {
-                corners.nw = BAR_RADIUS;
-                corners.sw = BAR_RADIUS;
+                corners.nw = theme::radius_bar();
+                corners.sw = theme::radius_bar();
             }
             let fill = if held {
                 theme.accent_soft.lerp(theme.accent, 0.15)
@@ -1272,7 +1268,7 @@ fn property_row(
     let size = Vec2::new(ui.available_width().max(48.0), height);
     let (rect, response) = ui.allocate_exact_size(size, sense);
     let painter = ui.painter_at(rect);
-    let radius = CornerRadius::same(BAR_RADIUS);
+    let radius = CornerRadius::same(theme::radius_bar());
     painter.rect_filled(
         rect,
         radius,
@@ -1354,7 +1350,7 @@ fn bang_row(
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let pressed = response.is_pointer_button_down_on();
     let painter = ui.painter_at(rect);
-    let radius = CornerRadius::same(BAR_RADIUS);
+    let radius = CornerRadius::same(theme::radius_bar());
     let fill = if pressed {
         theme::rgb(theme.accent)
     } else {
@@ -1490,10 +1486,10 @@ fn bang_button_sized(ui: &mut Ui, theme: &Palette, name: &str, height: f32) -> R
         )
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), fill);
+    painter.rect_filled(rect, CornerRadius::same(theme::radius()), fill);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(theme::RADIUS),
+        CornerRadius::same(theme::radius()),
         Stroke::new(
             1.0,
             theme::rgb(if pressed { theme.accent } else { theme.border }),
@@ -1511,7 +1507,7 @@ fn bang_button_sized(ui: &mut Ui, theme: &Palette, name: &str, height: f32) -> R
         egui::Role::Button,
         name,
         None,
-        CornerRadius::same(theme::RADIUS),
+        CornerRadius::same(theme::radius()),
     );
     response
 }
@@ -1609,12 +1605,12 @@ fn xy_row(
     let painter = ui.painter_at(rect);
     painter.rect_filled(
         rect,
-        CornerRadius::same(theme::RADIUS),
+        CornerRadius::same(theme::radius()),
         theme::rgb(theme.app),
     );
     painter.rect_stroke(
         rect,
-        CornerRadius::same(theme::RADIUS),
+        CornerRadius::same(theme::radius()),
         if response.has_focus() {
             Stroke::new(widgets::FOCUS_RING, theme::rgb(theme.accent))
         } else {
@@ -2043,7 +2039,7 @@ fn segments<T: AsRef<str>>(
     (selected, live): (usize, Option<usize>),
 ) -> Option<usize> {
     let painter = ui.painter().clone();
-    let radius = CornerRadius::same(BAR_RADIUS - 1);
+    let radius = CornerRadius::same(theme::radius_bar().saturating_sub(1));
     painter.rect_filled(slot, radius, theme::rgb(theme.app));
     painter.rect_stroke(
         slot,
@@ -2078,11 +2074,15 @@ fn segments<T: AsRef<str>>(
         } else {
             widgets::hover_fill(ui, response.id, response.hovered(), theme.app, theme.hover)
         };
-        painter.rect_filled(cell, CornerRadius::same(BAR_RADIUS - 2), fill);
+        painter.rect_filled(
+            cell,
+            CornerRadius::same(theme::radius_bar().saturating_sub(2)),
+            fill,
+        );
         if live == Some(option) {
             painter.rect_stroke(
                 cell,
-                CornerRadius::same(BAR_RADIUS - 2),
+                CornerRadius::same(theme::radius_bar().saturating_sub(2)),
                 Stroke::new(1.5, theme::rgb(theme.text)),
                 egui::StrokeKind::Inside,
             );
@@ -2092,7 +2092,7 @@ fn segments<T: AsRef<str>>(
             // be the accent on the chosen cell's accent.
             painter.rect_stroke(
                 cell,
-                CornerRadius::same(BAR_RADIUS - 2),
+                CornerRadius::same(theme::radius_bar().saturating_sub(2)),
                 Stroke::new(widgets::FOCUS_RING, theme::rgb(theme.accent)),
                 egui::StrokeKind::Outside,
             );

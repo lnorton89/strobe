@@ -153,6 +153,11 @@ pub fn show(ui: &mut Ui, shell: &mut ShellState, model: &mut Model<'_>, actions:
 
     let width = ui.ctx().content_rect().width();
     let arrangement = workspace::arrange(&model.ui.panes, width, theme::rail_width(width));
+    // A theme is tried from its card and from nowhere else (D1366): leaving
+    // the page by any way ends it.
+    if in_other_view(model) {
+        model.ui.preview_theme(None);
+    }
 
     chrome::title_bar(
         ui,
@@ -249,6 +254,12 @@ pub fn show(ui: &mut Ui, shell: &mut ShellState, model: &mut Model<'_>, actions:
     }
 }
 
+/// Whether the main view is not the page of theme cards.
+fn in_other_view(model: &Model<'_>) -> bool {
+    model.ui.panes.shown_in(workspace::Dock::Main) != Some(Pane::Settings)
+        || model.ui.settings.page != super::settings::SettingsPage::Appearance
+}
+
 /// Draws one main pane's contents.
 fn pane_body(
     pane: Pane,
@@ -295,7 +306,7 @@ fn main_view(
     let area = ui.available_rect_before_wrap();
     ui.painter().rect_filled(
         area,
-        CornerRadius::same(theme::RADIUS),
+        CornerRadius::same(theme::radius()),
         theme::rgb(theme.panel),
     );
     let inner = area.shrink2(Vec2::new(PAD, SPACE_SM));
@@ -394,7 +405,7 @@ fn handle_button(ui: &mut Ui, theme: &Palette, icon: Icon, tooltip: &str) -> egu
         theme.hover,
     );
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(theme::RADIUS), fill);
+        .rect_filled(rect, CornerRadius::same(theme::radius()), fill);
     super::icon::paint(
         ui.painter(),
         Rect::from_center_size(rect.center(), Vec2::splat(super::icon::INLINE)),
@@ -407,7 +418,7 @@ fn handle_button(ui: &mut Ui, theme: &Palette, icon: Icon, tooltip: &str) -> egu
         egui::Role::Button,
         tooltip,
         None,
-        CornerRadius::same(theme::RADIUS),
+        CornerRadius::same(theme::radius()),
     );
     response.on_hover_text(tooltip)
 }
@@ -436,7 +447,7 @@ fn drawer(
             egui::Frame::new()
                 .fill(theme::rgb(theme.panel))
                 .stroke(Stroke::new(1.0, theme::rgb(theme.border)))
-                .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+                .corner_radius(CornerRadius::same(theme::radius_lg()))
                 .inner_margin(theme::margin_xy(PAD, SPACE_SM))
                 .shadow(egui::epaint::Shadow {
                     offset: [-4, 0],

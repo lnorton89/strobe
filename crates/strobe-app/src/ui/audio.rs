@@ -50,17 +50,13 @@ pub const SYNC: &str = "Audio sync";
 pub const TEMPO_SOURCE: &str = "Tempo source";
 /// The tempo reading row's title (P-25).
 pub const TEMPO_READING: &str = "Tempo reading";
-
 /// The room-noise row's title (D1227).
 pub const ROOM: &str = "Room noise";
 /// The band rows: title and what each band holds, bass first.
 const BANDS: [(&str, &str); 4] = [
-    ("Bass", "Kick drums and bass lines, 20 to 150 Hz."),
-    (
-        "Mid",
-        "Voices, snares and most instruments, 150 Hz to 2 kHz.",
-    ),
-    ("Mid-high", "The bite of snares and synths, 2 to 6 kHz."),
+    ("Bass", "Kicks and bass, 20 to 150 Hz."),
+    ("Mid", "Voices and snares, 150 Hz to 2 kHz."),
+    ("Mid-high", "Snare and synth bite, 2 to 6 kHz."),
     ("High", "Hats and cymbals, 6 to 16 kHz."),
 ];
 /// The first band row's title, for Settings' search.
@@ -105,13 +101,11 @@ pub fn show(
             (Icon::Info, "Synthetic", theme.text_muted)
         };
         let mut row = Row::new(INPUT)
+            .icon(Icon::Audio)
             .status(icon, word, colour)
             .description(audio.source);
         if audio.can_capture && !audio.live {
-            row = row.note(
-                "Nothing in the picture reacts until an input opens.",
-                theme.warning,
-            );
+            row = row.note("Scenes will not react until an input opens.", theme.warning);
         }
         // The default input is a microphone on most computers, and music
         // played on the same computer does not reach it.
@@ -166,10 +160,9 @@ pub fn show(
     });
     form::group(ui, theme, "Channels and timing", |group| {
         group.row(
-            Row::new(CHANNELS).description(
-                "Which inputs of the device are heard. A pair on an eight-channel interface \
-                 is not diluted by the six that are silent. Remembered for this device.",
-            ),
+            Row::new(CHANNELS)
+                .icon(Icon::Controls)
+                .description("Remembered for each device."),
             |ui| {
                 ui.add_enabled_ui(audio.can_capture, |ui| {
                     let choices = channel_choices();
@@ -188,10 +181,9 @@ pub fn show(
             },
         );
         group.row(
-            Row::new(SYNC).description(
-                "Delays what scenes hear, for a PA that is late or a capture chain that adds \
-                 latency, so the picture lands with the sound. Remembered for this device.",
-            ),
+            Row::new(SYNC)
+                .icon(Icon::Motion)
+                .description("Delays the picture to match a late PA. Remembered for each device."),
             |ui| {
                 let mut millis = *audio.delay * 1000.0;
                 let slider = form::slider(
@@ -213,7 +205,8 @@ pub fn show(
     form::group(ui, theme, "Response", |group| {
         group.row(
             Row::new(REACTIVITY)
-                .description("How strongly scenes answer the input level. 1.00 is as heard."),
+                .icon(Icon::Diagnostics)
+                .description("How strongly scenes react. 1 is normal."),
             |ui| {
                 if form::slider(ui, theme, REACTIVITY, audio.reactivity, GAIN, 1.0, ("", 2))
                     .changed()
@@ -223,7 +216,9 @@ pub fn show(
             },
         );
         group.row(
-            Row::new(SPEED).description("How fast the audio-driven clocks run. 1.00 is normal."),
+            Row::new(SPEED)
+                .icon(Icon::Next)
+                .description("How fast the music moves scenes. 1 is normal."),
             |ui| {
                 if form::slider(ui, theme, SPEED, audio.speed, GAIN, 1.0, ("", 2)).changed() {
                     actions.push(Action::SetAudioSpeed(*audio.speed));
@@ -240,35 +235,32 @@ pub fn show(
             (TempoSource::Audio, Some(bpm)) => {
                 format!("A MIDI clock at {bpm:.1} BPM is arriving; choose it to follow it.")
             }
-            (TempoSource::Audio, None) => {
-                "Audio or tap: heard in the music, or tapped. A mixer or sequencer that sends MIDI clock can set the beat instead.".to_string()
-            }
+            (TempoSource::Audio, None) => "Heard in the music, or tapped.".to_string(),
         };
-        group.row(Row::new(TEMPO_SOURCE).description(&clock), |ui| {
-            let options = TempoSource::ALL.map(|source| (source, source.label()));
-            let mut chosen = audio.tempo_source;
-            let width = ui.available_width().min(PICKER_WIDTH);
-            if widgets::select(
-                ui,
-                "tempo-source",
-                TEMPO_SOURCE,
-                &mut chosen,
-                &options,
-                width,
-            )
-            .changed()
-            {
-                actions.push(Action::SetTempoSource(chosen));
-            }
-        });
         group.row(
-            Row::new(TEMPO_READING).description(
-                "Music that pulses at 87 can also be felt at 174. Automatic picks the one a \
-                 person would tap; the others lean to the faster or slower reading when the \
-                 music supports both. Slower can halve other music (124 BPM house reads as \
-                 62), faster can double it (90 BPM hip hop reads as 180). Tap tempo and a \
-                 MIDI clock still win.",
-            ),
+            Row::new(TEMPO_SOURCE).icon(Icon::Audio).description(&clock),
+            |ui| {
+                let options = TempoSource::ALL.map(|source| (source, source.label()));
+                let mut chosen = audio.tempo_source;
+                let width = ui.available_width().min(PICKER_WIDTH);
+                if widgets::select(
+                    ui,
+                    "tempo-source",
+                    TEMPO_SOURCE,
+                    &mut chosen,
+                    &options,
+                    width,
+                )
+                .changed()
+                {
+                    actions.push(Action::SetTempoSource(chosen));
+                }
+            },
+        );
+        group.row(
+            Row::new(TEMPO_READING)
+                .icon(Icon::Tempo)
+                .description("For music that could be 87 or 174 BPM."),
             |ui| {
                 let options = TempoReading::ALL.map(|reading| (reading, reading.label()));
                 let mut chosen = audio.tempo_reading;
@@ -294,6 +286,7 @@ pub fn show(
         };
         group.row(
             Row::new(TEMPO)
+                .icon(Icon::Tap)
                 .status(Icon::Audio, &tempo, theme.text_muted)
                 .description(if audio.live {
                     "Tap along with the beat, or press T."
@@ -327,10 +320,9 @@ fn levels(
     let response = &mut *audio.response;
     form::group(ui, theme, "Levels and hits", |group| {
         group.row(
-            Row::new(ROOM).description(
-                "What a microphone hears when no music plays: hiss, and people talking \
-                 across the room. Ignored, only loud sound or a steady beat counts as \
-                 music. Ignore more is for a noisy crowd; React to it is for music with no beat.",
+            Row::new(ROOM).icon(Icon::Blackout).description(
+                "For microphones. Ignore more suits a noisy crowd; React to it suits music with \
+                 no beat.",
             ),
             |ui| {
                 let options = RoomNoise::ALL.map(|room| (room, room.label()));
@@ -339,42 +331,41 @@ fn levels(
             },
         );
         for ((name, about), gain) in BANDS.into_iter().zip(&mut response.bands) {
-            group.row(Row::new(name).description(about), |ui| {
+            group.row(Row::new(name).icon(Icon::Audio).description(about), |ui| {
                 form::slider(ui, theme, name, gain, Response::GAIN, 1.0, ("", 2));
             });
         }
         for (name, about, value, range, default) in [
             (
                 RISE,
-                "How long a level takes to come up. Longer is smoother and later.",
+                "Longer is smoother, but later.",
                 &mut response.rise,
                 Response::RISE,
                 plain.rise,
             ),
             (
                 FALL,
-                "How long a level takes to come down after a beat.",
+                "Longer keeps movement going between beats.",
                 &mut response.fall,
                 Response::FALL,
                 plain.fall,
             ),
             (
                 HIT_FADE,
-                "How long a flash on a hit lasts.",
+                "How long a flash lasts.",
                 &mut response.hit_fade,
                 Response::HIT_FADE,
                 plain.hit_fade,
             ),
         ] {
-            group.row(Row::new(name).description(about), |ui| {
+            group.row(Row::new(name).icon(Icon::Motion).description(about), |ui| {
                 form::slider(ui, theme, name, value, range, default, (" s", 2));
             });
         }
         group.row(
-            Row::new(CONTRAST).description(
-                "How much calmer a breakdown looks than the drop after it. At 0 every part \
-                 of a song is brought up to the same level.",
-            ),
+            Row::new(CONTRAST)
+                .icon(Icon::Contrast)
+                .description("Makes breakdowns calmer than drops. 0 evens them out."),
             |ui| {
                 form::slider(
                     ui,
@@ -398,10 +389,9 @@ fn moments(ui: &mut egui::Ui, theme: &Palette, audio: &AudioPanel<'_>, actions: 
     let options = Sensitivity::ALL.map(|level| (level, level.label()));
     form::group(ui, theme, "Moments in the music", |group| {
         group.row(
-            Row::new(DROPS).description(
-                "A breakdown is the bass falling away, a drop is its return. Controls and \
-                 playlist cues can react to both.",
-            ),
+            Row::new(DROPS)
+                .icon(Icon::ArrowDown)
+                .description("How easily they are picked up."),
             |ui| {
                 let mut chosen = audio.drops;
                 let width = ui.available_width().min(PICKER_WIDTH);
@@ -411,10 +401,9 @@ fn moments(ui: &mut egui::Ui, theme: &Palette, audio: &AudioPanel<'_>, actions: 
             },
         );
         group.row(
-            Row::new(SONGS).description(
-                "A new song is a gap in the sound or a new tempo. Only big ones listens for \
-                 gaps alone. A mix that keeps one tempo with no gap is not heard.",
-            ),
+            Row::new(SONGS)
+                .icon(Icon::Playlist)
+                .description("How easily a song change is picked up, from a gap or a new tempo."),
             |ui| {
                 let mut chosen = audio.songs;
                 let width = ui.available_width().min(PICKER_WIDTH);

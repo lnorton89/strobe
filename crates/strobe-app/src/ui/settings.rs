@@ -29,8 +29,8 @@
 //!   adaptive resolution and the render scale (D64).
 //! - **Audio** (`super::audio`): the input device, reactivity, speed and
 //!   tap tempo.
-//! - **Appearance**: the theme, density, reduced motion, the title bar
-//!   (D132), and named layouts (D215).
+//! - **Appearance** (`super::appearance`): the theme and what is changed
+//!   about it (D1366), the window (D132), and named layouts (D215).
 //! - **Library**: Synesthesia's own scenes, read-only (D271), and the
 //!   library's other scene folders (D538). The switch and the list act at
 //!   once; the app checks a folder before it is added and saved.
@@ -57,6 +57,7 @@
 //! drag ends, because every change reallocates every render target.
 
 use super::ai;
+use super::appearance;
 use super::audio;
 use super::band_window;
 use super::form::{self, Row};
@@ -64,7 +65,7 @@ use super::icon as icons;
 use super::keys::{self, HotkeyEditor};
 use super::model::{Action, Model};
 use super::state::SharingEdit;
-use super::theme::{self, RADIUS, SPACE_LG, SPACE_SM, SPACE_XS};
+use super::theme::{self, SPACE_LG, SPACE_SM, SPACE_XS};
 use super::widgets;
 use crate::commands::{Bindings, Chord, CommandId};
 use crate::icon::Icon;
@@ -171,32 +172,25 @@ impl SettingsPage {
         }
     }
 
+    /// Whether its groups go side by side where there is room. The shortcuts
+    /// are one long list, read down.
+    const fn columns(self) -> bool {
+        !matches!(self, Self::Shortcuts)
+    }
+
     /// The line under the page's title.
     const fn lede(self) -> &'static str {
         match self {
-            Self::Output => "The window the audience sees, and how hard the GPU works to draw it.",
-            Self::Audio => "What Strobe listens to, and how strongly scenes answer it.",
-            Self::Appearance => "How this control window looks. The output is never affected.",
-            Self::Library => "Where scenes come from besides your own library folder.",
-            Self::Remote => {
-                "Run the show from another device, or run another Strobe from this one."
-            }
-            Self::Projectors => {
-                "Switch the venue's projectors on and off, from here or from a phone."
-            }
-            Self::Ai => {
-                "Connect your own AI provider. The scene editor's assistant, still being built, \
-                 will use it."
-            }
-            Self::Vr => {
-                "Show the output in a headset through OpenXR. Experimental: it needs a build with VR."
-            }
-            Self::Shortcuts => {
-                "Every command with a key. Shortcuts are off while a text field has focus."
-            }
-            Self::About => {
-                "Which build this is, what it is drawing with, and who and what it is made from."
-            }
+            Self::Output => "The picture your audience sees.",
+            Self::Audio => "What Strobe listens to, and how scenes react.",
+            Self::Appearance => "How this window looks and behaves.",
+            Self::Library => "Where your scenes come from.",
+            Self::Remote => "Control Strobe from a phone or another computer.",
+            Self::Projectors => "Turn projectors on and off over the network.",
+            Self::Ai => "The AI provider behind the scene editor's assistant.",
+            Self::Vr => "Show the output in a headset. Experimental.",
+            Self::Shortcuts => "Shortcuts pause while you type.",
+            Self::About => "This build, and the people and projects behind it.",
         }
     }
 }
@@ -262,11 +256,6 @@ const NDI_SOUND_WORDS: &str =
 const NDI_FPS: &str = "Frame rate";
 const NDI_ABOUT: &str = "About NDI";
 const SHARE_SIZE: &str = "Shared size";
-const THEME: &str = "Theme";
-const DENSITY: &str = "Density";
-const INTERFACE_SIZE: &str = "Interface size";
-const REDUCE_MOTION: &str = "Reduce motion";
-const TITLE_BAR: &str = "Strobe title bar";
 /// The Library page's switch for the question before a hand load over a
 /// playlist (U-16).
 const HAND_LOAD: &str = "Ask before a hand load ends a playlist";
@@ -303,7 +292,37 @@ struct Entry {
 
 /// Every row search finds, in page order. The Shortcuts page's rows are
 /// the commands, matched from [`CommandId::ALL`] instead.
-const INDEX: [Entry; 68] = [
+const INDEX: [Entry; 74] = [
+    Entry {
+        page: SettingsPage::Appearance,
+        title: appearance::ACCENT,
+        words: "colour color customise customize",
+    },
+    Entry {
+        page: SettingsPage::Appearance,
+        title: appearance::TINT,
+        words: "colour color customise customize",
+    },
+    Entry {
+        page: SettingsPage::Appearance,
+        title: appearance::BRIGHTNESS,
+        words: "dark light customise customize",
+    },
+    Entry {
+        page: SettingsPage::Appearance,
+        title: appearance::CONTRAST,
+        words: "readable accessibility customise customize",
+    },
+    Entry {
+        page: SettingsPage::Appearance,
+        title: appearance::CORNERS,
+        words: "round square radius customise customize",
+    },
+    Entry {
+        page: SettingsPage::Appearance,
+        title: appearance::RESET,
+        words: "default original undo customise customize",
+    },
     Entry {
         page: SettingsPage::Output,
         title: OUTPUT_WINDOW,
@@ -409,7 +428,8 @@ const INDEX: [Entry; 68] = [
     Entry {
         page: SettingsPage::Audio,
         title: band_window::WINDOW,
-        words: "band range hz hertz spectrum edge low high sub kick snare vocal hats filter own react",
+        words: "band range hz hertz spectrum edge low high sub kick snare vocal hats filter own \
+                react",
     },
     Entry {
         page: SettingsPage::Audio,
@@ -453,27 +473,27 @@ const INDEX: [Entry; 68] = [
     },
     Entry {
         page: SettingsPage::Appearance,
-        title: THEME,
+        title: appearance::THEME,
         words: "colour color dark light",
     },
     Entry {
         page: SettingsPage::Appearance,
-        title: DENSITY,
+        title: appearance::DENSITY,
         words: "compact comfortable",
     },
     Entry {
         page: SettingsPage::Appearance,
-        title: INTERFACE_SIZE,
+        title: appearance::INTERFACE_SIZE,
         words: "zoom scale text size larger bigger smaller",
     },
     Entry {
         page: SettingsPage::Appearance,
-        title: REDUCE_MOTION,
+        title: appearance::REDUCE_MOTION,
         words: "animation accessibility",
     },
     Entry {
         page: SettingsPage::Appearance,
-        title: TITLE_BAR,
+        title: appearance::TITLE_BAR,
         words: "window chrome",
     },
     Entry {
@@ -840,7 +860,7 @@ fn nav_item(
     let id = egui::Id::unique(("settings-nav", label));
     let fill = widgets::selection_fill(ui, theme, id, selected, response.hovered(), theme.panel);
     let painter = ui.painter();
-    painter.rect_filled(rect, egui::CornerRadius::same(RADIUS), fill);
+    painter.rect_filled(rect, egui::CornerRadius::same(theme::radius()), fill);
     if selected {
         widgets::accent_bar(ui, painter, id, rect, widgets::Bar::Inset, theme.accent);
     }
@@ -900,7 +920,7 @@ fn nav_item(
         egui::Role::Tab,
         label,
         Some(selected),
-        egui::CornerRadius::same(RADIUS),
+        egui::CornerRadius::same(theme::radius()),
     );
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -912,12 +932,12 @@ fn page_scroll(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mu
         .id_salt(("settings-scroll", page))
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            form::page(ui, theme, page.title(), Some(page.lede()), |ui| {
+            form::page_of_groups(ui, theme, page.title(), page.lede(), page.columns(), |ui| {
                 match page {
                     SettingsPage::Output => output(ui, model, theme, actions),
                     SettingsPage::Audio => audio::show(ui, theme, &mut model.audio, actions),
                     SettingsPage::Appearance => {
-                        appearance(ui, model, theme, actions);
+                        appearance::show(ui, model, theme, actions);
                         layouts(ui, theme, model.ui);
                     }
                     SettingsPage::Library => {
@@ -965,10 +985,9 @@ fn changes(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
         let mut chosen = None;
         let current = model.ui.manual_change;
         group.row(
-            Row::new(MANUAL_CHANGE).description(
-                "How a scene you pick by hand replaces the one playing. A playlist keeps its \
-                 own transitions.",
-            ),
+            Row::new(MANUAL_CHANGE)
+                .icon(Icon::Next)
+                .description("For scenes you load yourself. Playlists have their own."),
             |ui| {
                 let options: Vec<(ManualChange, &str)> = ManualChange::ALL
                     .into_iter()
@@ -996,11 +1015,14 @@ fn changes(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
         let cut = model.ui.manual_change == ManualChange::Cut;
         let mut seconds = model.ui.manual_seconds;
         group.row(
-            Row::new(CHANGE_LENGTH).enabled(!cut).description(if cut {
-                "Not used while a manual change is a cut."
-            } else {
-                "How long the old scene keeps rendering while the new one comes in."
-            }),
+            Row::new(CHANGE_LENGTH)
+                .icon(Icon::Motion)
+                .enabled(!cut)
+                .description(if cut {
+                    "A cut has no length."
+                } else {
+                    "How long the two scenes overlap."
+                }),
             |ui| {
                 let slider = form::slider(
                     ui,
@@ -1018,11 +1040,9 @@ fn changes(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
         );
         let mut blackout = model.ui.blackout_seconds;
         group.row(
-            Row::new(BLACKOUT_FADE).description(
-                "How long the output takes to go dark, and to come back. 0 is a cut, as \
-                 before. Full-output senders fade with it and stay black; the preview \
-                 and clean-picture senders keep the scene.",
-            ),
+            Row::new(BLACKOUT_FADE)
+                .icon(Icon::Blackout)
+                .description("How long it takes to go dark and come back."),
             |ui| {
                 let slider = form::slider(
                     ui,
@@ -1054,11 +1074,9 @@ fn output(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec
         };
         group.row(
             Row::new(OUTPUT_WINDOW)
+                .icon(Icon::Output)
                 .status(icon, word, colour)
-                .description(
-                    "It starts hidden. The scene keeps rendering while it is, and the preview \
-                     shows it.",
-                ),
+                .description("Hiding it does not stop the show."),
             |ui| {
                 let fullscreen = if model.fullscreen && visible {
                     "Exit fullscreen"
@@ -1081,7 +1099,9 @@ fn output(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec
             },
         );
         group.row(
-            Row::new(MONITOR).description("The display the output goes fullscreen on."),
+            Row::new(MONITOR)
+                .icon(Icon::Fullscreen)
+                .description("Where the output goes fullscreen."),
             |ui| monitor_picker(ui, model, actions),
         );
     });
@@ -1090,12 +1110,14 @@ fn output(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec
     form::group(ui, theme, "Rendering", |group| {
         let timed = model.perf.has_timer;
         let mut adaptive = model.perf.adaptive;
-        let row = Row::new(ADAPTIVE).enabled(timed).description(if timed {
-            "Lowers the render scale when the GPU misses its frame budget, and raises it again \
-             when there is room."
-        } else {
-            "Not available: this graphics context cannot time the GPU."
-        });
+        let row = Row::new(ADAPTIVE)
+            .icon(Icon::Diagnostics)
+            .enabled(timed)
+            .description(if timed {
+                "Lowers the render scale when the GPU falls behind."
+            } else {
+                "This graphics driver cannot time the GPU."
+            });
         if group.toggle(row, &mut adaptive).changed() {
             actions.push(Action::SetAdaptive(adaptive));
         }
@@ -1105,27 +1127,32 @@ fn output(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec
         } else {
             "The share of the output's size scenes render at. It applies when you let go."
         };
-        group.row(Row::new(SCALE).description(description), |ui| {
-            // The bar works in percent, whole numbers, and the scale is kept
-            // as a share.
-            let mut percent = (*model.render_scale * 100.0).round();
-            let slider = form::slider(
-                ui,
-                theme,
-                SCALE,
-                &mut percent,
-                (*RENDER_SCALE.start() * 100.0)..=(*RENDER_SCALE.end() * 100.0),
-                100.0,
-                ("%", 0),
-            );
-            if slider.changed() {
-                *model.render_scale =
-                    (percent.round() / 100.0).clamp(*RENDER_SCALE.start(), *RENDER_SCALE.end());
-            }
-            if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
-                actions.push(Action::SetRenderScale(*model.render_scale));
-            }
-        });
+        group.row(
+            Row::new(SCALE)
+                .icon(Icon::Contrast)
+                .description(description),
+            |ui| {
+                // The bar works in percent, whole numbers, and the scale is kept
+                // as a share.
+                let mut percent = (*model.render_scale * 100.0).round();
+                let slider = form::slider(
+                    ui,
+                    theme,
+                    SCALE,
+                    &mut percent,
+                    (*RENDER_SCALE.start() * 100.0)..=(*RENDER_SCALE.end() * 100.0),
+                    100.0,
+                    ("%", 0),
+                );
+                if slider.changed() {
+                    *model.render_scale =
+                        (percent.round() / 100.0).clamp(*RENDER_SCALE.start(), *RENDER_SCALE.end());
+                }
+                if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
+                    actions.push(Action::SetRenderScale(*model.render_scale));
+                }
+            },
+        );
         prerender(group, theme, &model.ui.prerender, actions);
     });
 }
@@ -1187,7 +1214,9 @@ fn sharing(
              over the network and needs the NDI 6 runtime from NDI Tools.",
             crate::senders::MAX_SENDERS
         );
-        let mut row = Row::new(ADD_SENDER).description(&description);
+        let mut row = Row::new(ADD_SENDER)
+            .icon(Icon::Plus)
+            .description(&description);
         let refusal = match &state.refusal {
             Some((None, why)) => Some(why.as_str()),
             Some((Some(_), _)) | None => None,
@@ -1219,10 +1248,9 @@ fn sharing(
             }
         });
         group.row(
-            Row::new(SHARE_SIZE).description(
-                "The size every sender shares the picture at: the picture's own, which follows \
-                 the render scale, or a fixed size that stays put whatever the scene renders at.",
-            ),
+            Row::new(SHARE_SIZE)
+                .icon(Icon::Layout)
+                .description("The size of the shared picture."),
             |ui| {
                 let sizes = with_current(&SHARE_SIZES, state.live.size);
                 let labels: Vec<String> = sizes.iter().map(|size| size_label(*size)).collect();
@@ -1241,7 +1269,9 @@ fn sharing(
             },
         );
         group.row(
-            Row::new(NDI_ABOUT).description(strobe_output::ndi::TRADEMARK),
+            Row::new(NDI_ABOUT)
+                .icon(Icon::Info)
+                .description(strobe_output::ndi::TRADEMARK),
             |ui| {
                 super::credits::link(ui, theme, "ndi.video", strobe_output::ndi::TOOLS_URL);
             },
@@ -1490,7 +1520,9 @@ fn vr(ui: &mut Ui, theme: &Palette, state: &VrUi, actions: &mut Vec<Action>) {
     let loader = loader_words(state);
     let sending = showing_words(state);
     form::group(ui, theme, "Headset", |group| {
-        let mut row = Row::new(VR_HEADSET).description(&headset.text);
+        let mut row = Row::new(VR_HEADSET)
+            .icon(Icon::Fullscreen)
+            .description(&headset.text);
         if let Some((tone, word)) = headset.chip {
             let (icon, rgb) = colour(tone);
             row = row.status(icon, word, rgb);
@@ -1502,7 +1534,9 @@ fn vr(ui: &mut Ui, theme: &Palette, state: &VrUi, actions: &mut Vec<Action>) {
                 actions.push(Action::RetryVr);
             }
         });
-        let mut row = Row::new(VR_LOADER).description(&loader.text);
+        let mut row = Row::new(VR_LOADER)
+            .icon(Icon::Diagnostics)
+            .description(&loader.text);
         if let Some((tone, word)) = loader.chip {
             let (icon, rgb) = colour(tone);
             row = row.status(icon, word, rgb);
@@ -1516,11 +1550,8 @@ fn vr(ui: &mut Ui, theme: &Palette, state: &VrUi, actions: &mut Vec<Action>) {
         let mut edit: Option<VrEdit> = None;
         let held = held_words(state.held.mode, "--vr");
         let mut row = Row::new(VR_OUTPUT)
-            .description(
-                "What the headset shows. Screen, Dome and Sphere hang the output's picture on \
-                 that surface. Immersive draws a scene written for VR once per eye, around you; \
-                 any other scene shows on the screen. Changes apply at once.",
-            )
+            .icon(Icon::Output)
+            .description("Immersive needs a scene made for VR. Others show on a screen.")
             .enabled(state.built);
         if let Some(text) = &held {
             row = row.note(text, theme.warning);
@@ -1545,10 +1576,9 @@ fn vr(ui: &mut Ui, theme: &Palette, state: &VrUi, actions: &mut Vec<Action>) {
         if live.mode == VrChoice::Immersive {
             let mut scale = live.scale;
             let note = held_words(state.held.scale, "--vr-scale");
-            let mut row = Row::new(VR_EYES).description(
-                "How large each eye's picture is, against what SteamVR recommends. Lower is \
-                 lighter on the GPU and steadier; higher is sharper.",
-            );
+            let mut row = Row::new(VR_EYES)
+                .icon(Icon::Contrast)
+                .description("Lower is easier on the GPU.");
             if let Some(text) = &note {
                 row = row.note(text, theme.warning);
             }
@@ -1571,12 +1601,14 @@ fn vr(ui: &mut Ui, theme: &Palette, state: &VrUi, actions: &mut Vec<Action>) {
         if live.mode != VrChoice::Off {
             let distance_note = held_words(state.held.distance, "--vr-distance");
             let mut value = placement.distance;
-            let mut row = Row::new(VR_DISTANCE).description(match shape {
-                strobe_gfx::vr::Shape::Screen => "How far away the screen hangs, in metres.",
-                strobe_gfx::vr::Shape::Dome | strobe_gfx::vr::Shape::Sphere => {
-                    "The radius of the dome or sphere round you, in metres."
-                }
-            });
+            let mut row = Row::new(VR_DISTANCE)
+                .icon(Icon::Layout)
+                .description(match shape {
+                    strobe_gfx::vr::Shape::Screen => "In metres.",
+                    strobe_gfx::vr::Shape::Dome | strobe_gfx::vr::Shape::Sphere => {
+                        "The radius, in metres."
+                    }
+                });
             if let Some(text) = &distance_note {
                 row = row.note(text, theme.warning);
             }
@@ -1599,10 +1631,9 @@ fn vr(ui: &mut Ui, theme: &Palette, state: &VrUi, actions: &mut Vec<Action>) {
         if matches!(shape, strobe_gfx::vr::Shape::Screen) && live.mode != VrChoice::Off {
             let arc_note = held_words(state.held.arc, "--vr-arc");
             let mut value = placement.arc_degrees;
-            let mut row = Row::new(VR_ARC).description(
-                "How much of the circle round you the screen covers, in degrees. 90 is about a \
-                 6 m wide 16:9 screen at 4 m.",
-            );
+            let mut row = Row::new(VR_ARC)
+                .icon(Icon::Layout)
+                .description("In degrees around you.");
             if let Some(text) = &arc_note {
                 row = row.note(text, theme.warning);
             }
@@ -1624,7 +1655,8 @@ fn vr(ui: &mut Ui, theme: &Palette, state: &VrUi, actions: &mut Vec<Action>) {
             let lift_note = held_words(state.held.lift, "--vr-lift");
             let mut value = placement.lift;
             let mut row = Row::new(VR_LIFT)
-                .description("The screen's centre above eye level, in metres; below is negative.");
+                .icon(Icon::ArrowUp)
+                .description("Metres above eye level.");
             if let Some(text) = &lift_note {
                 row = row.note(text, theme.warning);
             }
@@ -1647,10 +1679,9 @@ fn vr(ui: &mut Ui, theme: &Palette, state: &VrUi, actions: &mut Vec<Action>) {
         if matches!(shape, strobe_gfx::vr::Shape::Dome) && live.mode != VrChoice::Off {
             let tilt_note = held_words(state.held.tilt, "--vr-tilt");
             let mut value = placement.tilt_degrees;
-            let mut row = Row::new(VR_TILT).description(
-                "How far the dome's top leans towards the front, in degrees, like a tilted \
-                 planetarium.",
-            );
+            let mut row = Row::new(VR_TILT)
+                .icon(Icon::Motion)
+                .description("In degrees, towards the front.");
             if let Some(text) = &tilt_note {
                 row = row.note(text, theme.warning);
             }
@@ -1725,10 +1756,8 @@ fn prerender(
     actions: &mut Vec<Action>,
 ) {
     let mut on = state.enabled;
-    let row = Row::new(PRERENDER).description(
-        "Compile and draw every library scene once, at launch and when the library is listed \
-         again, so a scene's first load does not stall the output. Each scene kept ready costs \
-         a few MB of memory. Paused while a playlist is loaded.",
+    let row = Row::new(PRERENDER).icon(Icon::Save).description(
+        "Prepares every scene ahead of time so none stutters on first load. Uses more memory.",
     );
     let row = if state.note.is_empty() {
         row
@@ -1770,144 +1799,14 @@ pub fn monitor_picker(ui: &mut Ui, model: &Model<'_>, actions: &mut Vec<Action>)
     }
 }
 
-fn appearance(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
-    form::group(ui, theme, "Look", |group| {
-        let problems: Vec<String> = model
-            .ui
-            .catalog()
-            .problems()
-            .iter()
-            .map(|(source, reason)| format!("Theme file {source} not used: {reason}"))
-            .collect();
-        let problems = problems.join(" ");
-        let mut row = Row::new(THEME).description("Colours for this window, light or dark.");
-        if !problems.is_empty() {
-            row = row.note(&problems, theme.warning);
-        }
-        let mut chosen = None;
-        group.row(row, |ui| {
-            let labels: Vec<String> = model
-                .ui
-                .catalog()
-                .themes()
-                .iter()
-                .map(|palette| {
-                    format!(
-                        "{}{}",
-                        palette.name,
-                        match palette.mode {
-                            crate::palette::Mode::Dark => "",
-                            crate::palette::Mode::Light => " (light)",
-                        }
-                    )
-                })
-                .collect();
-            let options: Vec<(String, &str)> = model
-                .ui
-                .catalog()
-                .themes()
-                .iter()
-                .map(|palette| palette.id.clone())
-                .zip(labels.iter().map(String::as_str))
-                .collect();
-            let mut id = model.ui.theme_id().to_owned();
-            let width = ui.available_width().min(SELECT_WIDTH);
-            if widgets::select(ui, "theme", THEME, &mut id, &options, width).changed() {
-                chosen = Some(id);
-            }
-        });
-        if let Some(id) = chosen {
-            model.ui.set_theme(&id);
-        }
-        let current = model.ui.density();
-        let mut picked = None;
-        let mut size = None;
-        group.row(
-            Row::new(DENSITY).description(
-                "Compact fits more on a small screen with several panes open: smaller text and \
-                 tighter rows.",
-            ),
-            |ui| {
-                let options: Vec<(theme::Density, &str)> = theme::Density::ALL
-                    .into_iter()
-                    .map(|density| (density, density.label()))
-                    .collect();
-                let mut density = current;
-                let width = ui.available_width().min(SELECT_WIDTH);
-                if widgets::select(ui, "density", DENSITY, &mut density, &options, width).changed()
-                {
-                    picked = Some(density);
-                }
-            },
-        );
-        if let Some(density) = picked {
-            model.ui.set_density(density);
-        }
-        group.row(
-            Row::new(INTERFACE_SIZE).description(
-                "How large the whole control window is drawn, 80 to 150%. Ctrl+= and Ctrl+- \
-                 step it; the output is never affected.",
-            ),
-            |ui| {
-                let mut percent = model.ui.interface_size() as f32;
-                let slider = form::slider(
-                    ui,
-                    theme,
-                    INTERFACE_SIZE,
-                    &mut percent,
-                    crate::prefs::MIN_INTERFACE_SIZE as f32
-                        ..=crate::prefs::MAX_INTERFACE_SIZE as f32,
-                    crate::prefs::DEFAULT_INTERFACE_SIZE as f32,
-                    ("%", 0),
-                );
-                if slider.changed() {
-                    size = Some(percent.round() as u32);
-                }
-            },
-        );
-        if let Some(percent) = size {
-            model.ui.set_interface_size(percent);
-        }
-        let mut reduced = model.ui.reduced_motion();
-        if group
-            .toggle(
-                Row::new(REDUCE_MOTION).description(if model.ui.reduced_motion_follows_system() {
-                    "No transitions and no overshoot. Follows the system's animation setting \
-                     until changed here."
-                } else {
-                    "No transitions and no overshoot."
-                }),
-                &mut reduced,
-            )
-            .changed()
-        {
-            model.ui.set_reduced_motion(reduced);
-        }
-        let mut custom = model.ui.custom_title_bar;
-        if group
-            .toggle(
-                Row::new(TITLE_BAR).description(
-                    "Strobe's own title bar, with the health readouts in it. Turn it off to use \
-                     the system's if dragging or snapping misbehaves on this machine.",
-                ),
-                &mut custom,
-            )
-            .changed()
-        {
-            actions.push(Action::SetCustomTitleBar(custom));
-        }
-    });
-}
-
 /// Loading a scene by hand while a playlist is loaded (U-16, D968): one
 /// switch, applied and saved at once.
 fn hand_load(ui: &mut Ui, theme: &Palette, state: &mut super::state::UiState) {
     form::group(ui, theme, "Loading scenes", |group| {
         group.toggle(
-            Row::new(HAND_LOAD).description(
-                "A click on a scene card, a fav slot or the palette's Load asks once while a \
-                 playlist is loaded, with Preview as the way out. Off, it loads at once and the \
-                 playlist unloads. MIDI, OSC, the phone remote and cues never ask.",
+            Row::new(HAND_LOAD).icon(Icon::Info).description(
+                "Loading a scene by hand stops the playlist. MIDI, OSC and the phone remote never \
+                 ask.",
             ),
             &mut state.hand_load_asks,
         );
@@ -1926,11 +1825,8 @@ fn synesthesia(
     form::group(ui, theme, "Synesthesia", |group| {
         let mut show = state.show;
         let row = Row::new(SHOW_SYNESTHESIA)
-            .description(
-                "Where Synesthesia is installed, list its scenes after your library's, \
-                 read-only. Strobe only reads your install; copy a scene to your library to \
-                 change it.",
-            )
+            .icon(Icon::Library)
+            .description("Lists them after your own. Strobe never changes them.")
             .note(&state.note, theme.text_muted);
         if group.toggle(row, &mut show).changed() {
             actions.push(Action::SetShowSynesthesia(show));
@@ -1966,10 +1862,9 @@ fn scene_folders(
             actions.push(Action::RemoveSceneFolder(index));
         }
         let ready = !state.draft.trim().is_empty();
-        let row = Row::new(ADD_FOLDER).description(
-            "Its scenes are listed after your library folder's, where they are: nothing is \
-             copied, and editing one changes it there.",
-        );
+        let row = Row::new(ADD_FOLDER)
+            .icon(Icon::Folder)
+            .description("Scenes stay where they are; nothing is copied.");
         let row = if state.refusal.is_empty() {
             row
         } else {
@@ -2021,10 +1916,9 @@ fn drop_folder(
         } else {
             theme.text_muted
         };
-        let row = Row::new(DROP_FOLDER).description(
-            "A Shadertoy export saved here is imported, and a scene folder put here is listed, \
-             once each, without playing. What is there when watching starts is left alone.",
-        );
+        let row = Row::new(DROP_FOLDER)
+            .icon(Icon::Import)
+            .description("Imports Shadertoy exports and scenes as they arrive.");
         let row = if state.note.is_empty() {
             row
         } else {
@@ -2041,7 +1935,8 @@ fn drop_folder(
         let ready = !state.draft.trim().is_empty();
         group.wide_row(
             Row::new(DROP_FOLDER_PATH)
-                .description("Where exports and scenes arrive, such as Downloads."),
+                .icon(Icon::Folder)
+                .description("For example, Downloads."),
             |ui| {
                 let apply = ui
                     .add_enabled_ui(ready, |ui| {
@@ -2082,7 +1977,8 @@ fn layouts(ui: &mut Ui, theme: &Palette, state: &mut super::state::UiState) {
         let mut save = false;
         group.row(
             Row::new(SAVE_LAYOUT)
-                .description("The open panes, their order and widths, under a name."),
+                .icon(Icon::Save)
+                .description("Saves the open panes under a name."),
             |ui| {
                 let label = if replacing { "Replace" } else { "Save" };
                 save = ui
@@ -2302,7 +2198,9 @@ fn about(ui: &mut Ui, theme: &Palette, gl_summary: &str) {
         group.row(Row::new(GRAPHICS).description(gl_summary), |_| {});
         super::credits::project(group, theme);
         group.row(
-            Row::new(NDI_ABOUT).description(strobe_output::ndi::TRADEMARK),
+            Row::new(NDI_ABOUT)
+                .icon(Icon::Info)
+                .description(strobe_output::ndi::TRADEMARK),
             |ui| {
                 super::credits::link(ui, theme, "ndi.video", "https://ndi.video");
             },

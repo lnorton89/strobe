@@ -103,11 +103,12 @@ pub fn show(ui: &mut Ui, theme: &Palette, panel: &mut LanPanel<'_>, actions: &mu
             actions.push(Action::SetLanRemote(on));
         }
         let mut desktop_enabled = panel.desktop_enabled;
-        let mut row = Row::new(DESKTOP).enabled(view.running).description(
-            "Strobes you approve operate this whole window, editor and file saves included, but \
-             not pairing or network settings. One at a time. Switching it off ends every \
-             desktop pairing.",
-        );
+        let mut row = Row::new(DESKTOP)
+            .icon(Icon::Output)
+            .enabled(view.running)
+            .description(
+                "Lets a paired Strobe use this whole window, except pairing and network settings.",
+            );
         if !view.running {
             row = row.note("Let others connect first.", theme.text_muted);
         } else if view.venue {
@@ -362,7 +363,9 @@ fn paired(ui: &mut Ui, theme: &Palette, panel: &LanPanel<'_>, actions: &mut Vec<
             });
         }
         group.row(
-            Row::new(REVOKE_ALL).description("Every device must pair again."),
+            Row::new(REVOKE_ALL)
+                .icon(Icon::Reset)
+                .description("Every device must pair again."),
             |ui| {
                 if widgets::button(ui, theme, Some(Icon::Reset), "Revoke all").clicked() {
                     actions.push(Action::RevokeAllRemoteClients);
@@ -508,9 +511,9 @@ pub fn control(
             }
         }
         let note = panel.controller.note();
-        let mut row = Row::new(HOST).description(
-            "For a Strobe that is not listed: its address, and the port if it is not 47812.",
-        );
+        let mut row = Row::new(HOST)
+            .icon(Icon::Search)
+            .description("Add the port if it is not 47812.");
         if !note.is_empty() {
             row = row.note(&note, theme.text_muted);
         }
@@ -531,18 +534,16 @@ pub fn control(
             }
         });
         group.toggle(
-            Row::new(USE_TRUST).description(
-                "For an unattended show machine: Connect proves a trust file instead of asking, \
-                 and keeps trying again after a drop until you press Disconnect.",
-            ),
+            Row::new(USE_TRUST)
+                .icon(Icon::Check)
+                .description("Connects without asking, and reconnects after a drop."),
             &mut panel.controller.use_trust,
         );
         if panel.controller.use_trust {
             group.wide_row(
-                Row::new(TRUST_FILE).description(
-                    "The host must have been started with the same file (strobe --remote \
-                     --allow-desktop-control --remote-trust FILE). Only the file's path is \
-                     remembered, never its contents.",
+                Row::new(TRUST_FILE).icon(Icon::Folder).description(
+                    "Start the other Strobe with the same file: strobe --remote \
+                     --allow-desktop-control --remote-trust FILE",
                 ),
                 |ui| {
                     if widgets::browse_button(ui, theme, picking) {
@@ -568,10 +569,10 @@ pub fn control(
 pub fn network(ui: &mut Ui, theme: &Palette, panel: &mut LanPanel<'_>) {
     let running = panel.view.running;
     form::group(ui, theme, "Network", |group| {
-        let mut row = Row::new(ADDRESS).enabled(!running).description(
-            "An IP address of this computer. Empty uses its LAN address; 0.0.0.0 listens on \
-             every interface. A public address is refused.",
-        );
+        let mut row = Row::new(ADDRESS)
+            .icon(Icon::Mapping)
+            .enabled(!running)
+            .description("Empty uses the LAN address; 0.0.0.0 uses every network.");
         if running {
             row = row.note(
                 "Switch Let others connect off to change it.",

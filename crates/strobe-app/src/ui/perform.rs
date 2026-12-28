@@ -305,7 +305,7 @@ pub fn preview_in(
     output_menu(&response, area, model, actions);
     ui.painter().rect_filled(
         area,
-        CornerRadius::same(theme::RADIUS),
+        CornerRadius::same(theme::radius()),
         theme::rgb(theme.app),
     );
 

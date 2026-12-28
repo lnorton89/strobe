@@ -64,6 +64,35 @@ pub enum Mode {
     Light,
 }
 
+/// How round a theme's corners are (D1365). With the surfaces and the text it
+/// is what makes two themes look unlike each other, not only recoloured.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Corners {
+    /// Hard corners.
+    Square,
+    /// Slightly rounded.
+    #[default]
+    Soft,
+    /// Clearly rounded.
+    Round,
+}
+
+impl Corners {
+    /// Every choice, in the order the picker lists them.
+    pub const ALL: [Self; 3] = [Self::Square, Self::Soft, Self::Round];
+
+    /// The words in the picker.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Square => "Square",
+            Self::Soft => "Soft",
+            Self::Round => "Round",
+        }
+    }
+}
+
 /// What a theme file states.
 ///
 /// Thirteen colours and a number; see the module docs on why that is the
@@ -77,6 +106,9 @@ pub struct ThemeSpec {
     /// Which way the surface ramp runs.
     #[serde(default)]
     pub mode: Mode,
+    /// How round its corners are.
+    #[serde(default)]
+    pub corners: Corners,
 
     /// Behind everything. The window's own background.
     pub app: String,
@@ -139,6 +171,8 @@ pub struct Palette {
     pub name: String,
     /// Dark or light.
     pub mode: Mode,
+    /// How round the corners are.
+    pub corners: Corners,
 
     /// The window background.
     pub app: Rgb,
@@ -207,6 +241,23 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// The selected-row fill: the accent knocked back into the panel, more so
+    /// for an accent so close to the text (white, in a dark theme) that no
+    /// text would read on it.
+    pub(crate) fn selection_fill(accent: Rgb, panel: Rgb, mode: Mode) -> Rgb {
+        /// How much of the panel is in it, the first that reads.
+        const SHARES: [f32; 5] = [0.80, 0.84, 0.88, 0.92, 0.96];
+        let text = match mode {
+            Mode::Dark => Rgb::new(255, 255, 255),
+            Mode::Light => Rgb::new(0, 0, 0),
+        };
+        SHARES
+            .into_iter()
+            .map(|share| accent.lerp(panel, share))
+            .find(|fill| text.contrast(*fill) >= 7.1)
+            .unwrap_or(panel)
+    }
+
     /// Derives a full palette from what a theme file stated.
     ///
     /// Returns `None` if any stated colour fails to parse — a theme with
@@ -240,7 +291,7 @@ impl Palette {
             Mode::Light => Rgb::new(0, 0, 0),
         };
 
-        let selection = accent.lerp(panel, 0.80);
+        let selection = Self::selection_fill(accent, panel, spec.mode);
 
         let control = match &spec.control {
             Some(text) => Rgb::parse(text)?,
@@ -257,6 +308,7 @@ impl Palette {
             id: spec.id.clone(),
             name: spec.name.clone(),
             mode: spec.mode,
+            corners: spec.corners,
             app,
             panel,
             raised,
@@ -360,6 +412,9 @@ impl Palette {
 pub struct Catalog {
     /// The themes, in catalog order. Never empty — see [`Catalog::load`].
     themes: Vec<Palette>,
+    /// What each of them was derived from, in the same order, for
+    /// [`Catalog::customise`].
+    specs: Vec<ThemeSpec>,
     /// Theme files that were found but could not be used, as
     /// `(source, reason)`. Surfaced in the settings page rather than
     /// swallowed: a theme that silently does not appear is
@@ -387,6 +442,7 @@ impl Catalog {
     pub fn load() -> Self {
         let mut catalog = Self {
             themes: Vec::new(),
+            specs: Vec::new(),
             problems: Vec::new(),
         };
         catalog.absorb("built-in", BUILT_IN);
@@ -447,9 +503,34 @@ impl Catalog {
                     if let Some(slot) = self.themes.get_mut(existing) {
                         *slot = palette;
                     }
+                    if let Some(slot) = self.specs.get_mut(existing) {
+                        *slot = spec;
+                    }
                 }
-                None => self.themes.push(palette),
+                None => {
+                    self.themes.push(palette);
+                    self.specs.push(spec);
+                }
             }
+        }
+    }
+
+    /// Lays the operator's changes over the theme `id` (D1366), in place of
+    /// any laid over it before. A default tweak gives the theme as shipped.
+    pub fn customise(&mut self, id: &str, tweak: &crate::theme_tweak::ThemeTweak) {
+        let Some(index) = self.specs.iter().position(|spec| spec.id == id) else {
+            return;
+        };
+        let (Some(spec), Some(theme)) = (self.specs.get(index), self.themes.get_mut(index)) else {
+            return;
+        };
+        let made = if tweak.is_default() {
+            Palette::derive(spec)
+        } else {
+            tweak.over(spec).as_ref().and_then(Palette::derive)
+        };
+        if let Some(made) = made {
+            *theme = made;
         }
     }
 
@@ -509,6 +590,7 @@ pub fn fallback() -> &'static Palette {
             id: "fallback".to_string(),
             name: "Fallback".to_string(),
             mode: Mode::Dark,
+            corners: Corners::Soft,
             app: "#0b0d12".to_string(),
             panel: "#12151d".to_string(),
             raised: "#1b1f2a".to_string(),
@@ -530,6 +612,7 @@ pub fn fallback() -> &'static Palette {
             id: "fallback".to_string(),
             name: "Fallback".to_string(),
             mode: Mode::Dark,
+            corners: Corners::Soft,
             app: Rgb::new(11, 13, 18),
             panel: Rgb::new(18, 21, 29),
             raised: Rgb::new(27, 31, 42),
@@ -617,6 +700,7 @@ mod tests {
         // not be able to make the build fail — or, worse, pass.
         let mut catalog = Catalog {
             themes: Vec::new(),
+            specs: Vec::new(),
             problems: Vec::new(),
         };
         catalog.absorb("built-in", BUILT_IN);
@@ -636,6 +720,112 @@ mod tests {
             "the catalog should ship more than a token theme, found {}",
             catalog.themes().len()
         );
+    }
+
+    /// Every shipped theme as it is, then with its settings at their ends and
+    /// between, with each accent offered and the two no theme would choose.
+    fn customised() -> Vec<(String, Palette)> {
+        use crate::theme_tweak::{ACCENTS, ThemeTweak};
+        let mut catalog = catalog();
+        let ids: Vec<String> = catalog.specs.iter().map(|spec| spec.id.clone()).collect();
+        let accents: Vec<Option<String>> = std::iter::once(None)
+            .chain(ACCENTS.into_iter().map(|accent| Some(accent.to_hex())))
+            .chain([Some("#000000".to_string()), Some("#ffffff".to_string())])
+            .collect();
+        let mut made = Vec::new();
+        for id in &ids {
+            for accent in &accents {
+                for (tint, brightness, contrast) in [
+                    (0.0, 0.0, 0.0),
+                    (1.0, 0.0, 0.0),
+                    (0.0, 1.0, 0.0),
+                    (0.0, -1.0, 0.0),
+                    (0.5, 0.4, 0.5),
+                    (1.0, 1.0, 1.0),
+                    (1.0, -1.0, 1.0),
+                ] {
+                    let tweak = ThemeTweak {
+                        accent: accent.clone(),
+                        tint,
+                        brightness,
+                        contrast,
+                        corners: None,
+                    };
+                    catalog.customise(id, &tweak);
+                    made.push((format!("{id} {tweak:?}"), catalog.get(Some(id)).clone()));
+                }
+            }
+        }
+        made
+    }
+
+    #[test]
+    fn a_customised_theme_is_still_readable() {
+        for (name, theme) in customised() {
+            for surface in theme.surfaces().into_iter().chain([theme.selection]) {
+                let text = theme.text.contrast(surface);
+                assert!(text >= TEXT_CONTRAST, "{name}: text is {text:.2}:1");
+                for colour in [theme.text_muted, theme.text_faint] {
+                    let ratio = colour.contrast(surface);
+                    assert!(ratio >= SECONDARY_CONTRAST, "{name}: muted is {ratio:.2}:1");
+                }
+            }
+            for surface in theme.surfaces() {
+                let ring = theme.accent.contrast(surface);
+                assert!(ring >= 3.0, "{name}: the focus ring is {ring:.2}:1");
+            }
+            let on_accent = theme.text_on_accent.contrast(theme.accent);
+            assert!(on_accent >= 4.4, "{name}: on the accent {on_accent:.2}:1");
+            for pair in theme.surfaces().windows(2) {
+                assert!(
+                    matches!(pair, [a, b] if a.contrast(*b) >= LAYER_SEPARATION),
+                    "{name}: two surfaces run together: {pair:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tweak_shows_and_undoing_it_gives_the_theme_back() {
+        use crate::theme_tweak::ThemeTweak;
+        let mut catalog = catalog();
+        let shipped = catalog.get(Some("graphite")).clone();
+        let tweak = ThemeTweak {
+            accent: Some("#ff6ec7".to_string()),
+            tint: 0.6,
+            corners: Some(Corners::Round),
+            ..ThemeTweak::default()
+        };
+        catalog.customise("graphite", &tweak);
+        let made = catalog.get(Some("graphite"));
+        assert_ne!(made.accent, shipped.accent, "the accent");
+        assert_ne!(made.panel, shipped.panel, "the tint");
+        assert_eq!(made.corners, Corners::Round, "the corners");
+        assert_eq!(made.name, shipped.name, "it is the same theme");
+        catalog.customise("graphite", &ThemeTweak::default());
+        let back = catalog.get(Some("graphite"));
+        assert_eq!(back.panel, shipped.panel, "reset");
+        catalog.customise("no-such-theme", &tweak);
+    }
+
+    #[test]
+    fn the_themes_differ_in_more_than_their_accents() {
+        let catalog = catalog();
+        let light = catalog
+            .themes()
+            .iter()
+            .filter(|theme| theme.mode == Mode::Light)
+            .count();
+        assert!(light >= 3, "more than one light theme: {light}");
+        for corners in Corners::ALL {
+            assert!(
+                catalog
+                    .themes()
+                    .iter()
+                    .any(|theme| theme.corners == corners),
+                "some theme has {corners:?} corners"
+            );
+        }
     }
 
     #[test]
@@ -907,6 +1097,7 @@ mod tests {
     fn a_theme_with_a_bad_colour_is_reported_rather_than_rendered() {
         let mut catalog = Catalog {
             themes: Vec::new(),
+            specs: Vec::new(),
             problems: Vec::new(),
         };
         catalog.absorb(
@@ -995,6 +1186,7 @@ mod tests {
     fn the_optional_fields_default_the_way_the_docs_claim() -> Result<()> {
         let mut catalog = Catalog {
             themes: Vec::new(),
+            specs: Vec::new(),
             problems: Vec::new(),
         };
         catalog.absorb(

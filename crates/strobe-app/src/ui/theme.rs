@@ -38,7 +38,7 @@
 //! the rail, the panes' headings and the transport strip form one column.
 
 use crate::color::Rgb;
-use crate::palette::{Mode, Palette};
+use crate::palette::{Corners, Mode, Palette};
 use egui::{Color32, CornerRadius, Margin, Stroke, TextStyle, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -61,11 +61,73 @@ pub const SPACE_LG: f32 = 20.0;
 /// content starts on the same column.
 pub const PAD: f32 = SPACE_MD;
 
-/// The corner radius on cards, chips and buttons.
-pub const RADIUS: u8 = 5;
+impl Corners {
+    /// The corner radius on cards, chips and buttons.
+    #[must_use]
+    pub const fn radius(self) -> u8 {
+        match self {
+            Self::Square => 0,
+            Self::Soft => 5,
+            Self::Round => 10,
+        }
+    }
 
-/// The corner radius on a large surface: a modal, a drawer.
-pub const RADIUS_LG: u8 = 8;
+    /// The corner radius on a large surface: a modal, a drawer.
+    #[must_use]
+    pub const fn radius_lg(self) -> u8 {
+        match self {
+            Self::Square => 0,
+            Self::Soft => 8,
+            Self::Round => 16,
+        }
+    }
+
+    /// The corner radius of a scene card and the preview card: M3's medium
+    /// shape, 12 dp, where the theme is not square.
+    #[must_use]
+    pub const fn radius_card(self) -> u8 {
+        match self {
+            Self::Square => 0,
+            Self::Soft => 12,
+            Self::Round => 20,
+        }
+    }
+
+    /// A value bar's corner radius: a step under the buttons', so a column
+    /// of rows reads as rows.
+    #[must_use]
+    pub const fn radius_bar(self) -> u8 {
+        match self {
+            Self::Square => 0,
+            Self::Soft => 4,
+            Self::Round => 8,
+        }
+    }
+}
+
+/// The corner radius on cards, chips and buttons, in the theme in force.
+#[must_use]
+pub fn radius() -> u8 {
+    CORNERS.with(Cell::get).radius()
+}
+
+/// The corner radius on a large surface, in the theme in force.
+#[must_use]
+pub fn radius_lg() -> u8 {
+    CORNERS.with(Cell::get).radius_lg()
+}
+
+/// The corner radius of a scene card, in the theme in force.
+#[must_use]
+pub fn radius_card() -> u8 {
+    CORNERS.with(Cell::get).radius_card()
+}
+
+/// The corner radius of a value bar, in the theme in force.
+#[must_use]
+pub fn radius_bar() -> u8 {
+    CORNERS.with(Cell::get).radius_bar()
+}
 
 /// How tightly the control window is packed (UI_DESIGN section 21, D220).
 /// One setting for the whole window, never chosen widget by widget.
@@ -189,6 +251,8 @@ impl Density {
 thread_local! {
     /// The density in force; set with the theme by [`apply`].
     static DENSITY: Cell<Density> = const { Cell::new(Density::Comfortable) };
+    /// The corners of the theme in force (D1365).
+    static CORNERS: Cell<Corners> = const { Cell::new(Corners::Soft) };
 }
 
 /// The density in force.
@@ -310,6 +374,7 @@ thread_local! {
 pub fn apply(ctx: &egui::Context, theme: &Palette, density: Density) {
     ACTIVE.with(|active| active.replace(Rc::new(theme.clone())));
     DENSITY.with(|cell| cell.set(density));
+    CORNERS.with(|cell| cell.set(theme.corners));
     super::m3::install(ctx, theme, density);
 
     // egui keeps a separate `Style` for light and dark and picks between
@@ -440,7 +505,7 @@ pub fn card(theme: &Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(rgb(theme.panel))
         .stroke(Stroke::new(1.0, rgb(theme.border)))
-        .corner_radius(CornerRadius::same(RADIUS))
+        .corner_radius(CornerRadius::same(theme.corners.radius()))
         .inner_margin(margin(SPACE_MD))
 }
 
@@ -455,8 +520,8 @@ fn visuals(theme: &Palette) -> egui::Visuals {
     visuals.panel_fill = rgb(theme.panel);
     visuals.window_fill = rgb(theme.raised);
     visuals.window_stroke = Stroke::new(1.0, rgb(theme.border));
-    visuals.window_corner_radius = CornerRadius::same(RADIUS_LG);
-    visuals.menu_corner_radius = CornerRadius::same(RADIUS);
+    visuals.window_corner_radius = CornerRadius::same(theme.corners.radius_lg());
+    visuals.menu_corner_radius = CornerRadius::same(theme.corners.radius());
     visuals.faint_bg_color = rgb(theme.raised);
     visuals.extreme_bg_color = rgb(theme.app);
     visuals.code.bg_color = rgb(theme.raised);
@@ -496,7 +561,7 @@ fn visuals(theme: &Palette) -> egui::Visuals {
         state.bg_fill = rgb(control);
         state.bg_stroke = Stroke::new(1.0, rgb(theme.border));
         state.fg_stroke = Stroke::new(1.0, rgb(theme.text));
-        state.corner_radius = CornerRadius::same(RADIUS);
+        state.corner_radius = CornerRadius::same(theme.corners.radius());
         // No expansion on hover: egui's default grows a widget by a pixel,
         // which nudges its neighbours.
         state.expansion = 0.0;

@@ -74,10 +74,10 @@ pub fn show(
             (Icon::Info, "Off", theme.text_muted)
         };
         let mut on = view.enabled;
-        let row = Row::new(CONTROL).status(icon, word, colour).description(
-            "Switch the projectors on and off over the network: PJLink, with Panasonic's \
-             NTCONTROL when PJLink fails. Status is read every 30 s while this is on.",
-        );
+        let row = Row::new(CONTROL)
+            .icon(Icon::Output)
+            .status(icon, word, colour)
+            .description("Uses PJLink, or NTCONTROL on Panasonic.");
         if group.toggle(row, &mut on).changed() {
             actions.push(Action::SetProjectorControl(on));
         }
@@ -239,10 +239,8 @@ fn web(ui: &mut Ui, theme: &Palette, panel: &ProjectorPanel<'_>, actions: &mut V
             .enabled(view.enabled)
             .status(icon, word, colour)
             .description(
-                "A page with On and Off for each projector, for a phone on the venue Wi-Fi or \
-                 the tailnet. It listens only on the Tailscale or Wi-Fi address, and asks \
-                 for the page's password (under Connections). Plain HTTP: never forward its \
-                 port.",
+                "A web page for phones on the venue Wi-Fi or Tailscale. Do not forward its port \
+                 to the internet.",
             );
         if !view.enabled {
             row = row.note("Turn projector control on first.", theme.text_muted);
@@ -256,10 +254,7 @@ fn web(ui: &mut Ui, theme: &Palette, panel: &ProjectorPanel<'_>, actions: &mut V
             group.row(
                 Row::new("Address")
                     .status(Icon::Check, url, theme.success)
-                    .description(
-                        "Open it on a phone and sign in with the page's password; the phone \
-                         stays signed in until the password changes.",
-                    ),
+                    .description("Sign in with the page's password."),
                 |ui| {
                     if widgets::button(ui, theme, Some(Icon::Copy), "Copy link").clicked() {
                         ui.ctx().copy_text(url.clone());
@@ -332,7 +327,9 @@ fn connections(
             form.remove(index);
         }
         group.row(
-            Row::new(ADD).description("A projector on the projector network, by its address."),
+            Row::new(ADD)
+                .icon(Icon::Plus)
+                .description("By its network address."),
             |ui| {
                 if widgets::button(ui, theme, Some(Icon::Plus), "Add").clicked() {
                     form.add();
@@ -340,10 +337,9 @@ fn connections(
             },
         );
         group.row(
-            Row::new(LISTEN).description(
-                "Auto: the Tailscale address when Tailscale is up, else the Wi-Fi address. \
-                 The port is the page's.",
-            ),
+            Row::new(LISTEN)
+                .icon(Icon::Mapping)
+                .description("Auto uses Tailscale when it is up, else Wi-Fi."),
             |ui| {
                 form::field(ui, theme, "Port", &mut form.port, "8780", 56.0);
                 let segments: [Segment<'_>; 3] = [
@@ -363,10 +359,9 @@ fn connections(
                 }
             },
         );
-        let mut password_row = Row::new(PASSWORD).description(
-            "What a phone types to open the web page, at least 8 characters for a new one. \
-             Changing it signs every phone out.",
-        );
+        let mut password_row = Row::new(PASSWORD)
+            .icon(Icon::Keyboard)
+            .description("At least 8 characters. Changing it signs every phone out.");
         let warnings = warnings.join(" ");
         if !warnings.is_empty() {
             password_row = password_row.note(&warnings, theme.warning);
@@ -385,16 +380,22 @@ fn connections(
         } else {
             path
         };
-        group.row(Row::new(SAVE).enabled(dirty).description(saved), |ui| {
-            ui.add_enabled_ui(dirty, |ui| {
-                if widgets::primary_button(ui, theme, "Save").clicked() {
-                    actions.push(Action::SaveProjectors);
-                }
-                if widgets::button(ui, theme, None, "Revert").clicked() {
-                    actions.push(Action::RevertProjectors);
-                }
-            });
-        });
+        group.row(
+            Row::new(SAVE)
+                .icon(Icon::Save)
+                .enabled(dirty)
+                .description(saved),
+            |ui| {
+                ui.add_enabled_ui(dirty, |ui| {
+                    if widgets::primary_button(ui, theme, "Save").clicked() {
+                        actions.push(Action::SaveProjectors);
+                    }
+                    if widgets::button(ui, theme, None, "Revert").clicked() {
+                        actions.push(Action::RevertProjectors);
+                    }
+                });
+            },
+        );
     });
 }
 
@@ -403,7 +404,7 @@ fn edit_unit(ui: &mut Ui, theme: &Palette, unit: &mut crate::projectors::DraftUn
     form::inset(ui, theme, |inset| {
         let projector = &mut unit.projector;
         inset.row(
-            Row::new("Name").description("What the page and this list call it."),
+            Row::new("Name").description("Shown here and on the page."),
             |ui| {
                 form::field(
                     ui,
@@ -416,8 +417,7 @@ fn edit_unit(ui: &mut Ui, theme: &Palette, unit: &mut crate::projectors::DraftUn
             },
         );
         inset.row(
-            Row::new("Key")
-                .description("Letters, digits or _: the web API's and pj's name for it."),
+            Row::new("Key").description("Used by the web API. Letters, digits or _."),
             |ui| {
                 form::field(
                     ui,
@@ -429,19 +429,16 @@ fn edit_unit(ui: &mut Ui, theme: &Palette, unit: &mut crate::projectors::DraftUn
                 );
             },
         );
-        inset.row(
-            Row::new("Address").description("Its IP on the projector network."),
-            |ui| {
-                form::field(
-                    ui,
-                    theme,
-                    "Projector address",
-                    &mut projector.ip,
-                    "192.168.50.10",
-                    FIELD,
-                );
-            },
-        );
+        inset.row(Row::new("Address").description("Its IP address."), |ui| {
+            form::field(
+                ui,
+                theme,
+                "Projector address",
+                &mut projector.ip,
+                "192.168.50.10",
+                FIELD,
+            );
+        });
         inset.row(
             Row::new("PJLink password")
                 .description("Empty for none. Some units ask for one even with it shown off."),
@@ -457,8 +454,7 @@ fn edit_unit(ui: &mut Ui, theme: &Palette, unit: &mut crate::projectors::DraftUn
         );
         let mut fallback = projector.ntcontrol_fallback();
         let row = Row::new("NTCONTROL fallback").description(
-            "Panasonic only: when PJLink fails on this unit, switch it over Panasonic's own \
-             protocol with the web interface's user and password.",
+            "Panasonic only. Uses the web interface's user and password when PJLink fails.",
         );
         if inset.toggle(row, &mut fallback).changed() {
             projector.fallback = if fallback {

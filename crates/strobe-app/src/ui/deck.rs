@@ -82,7 +82,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
             egui::Frame::new()
                 .fill(theme::rgb(theme.raised))
                 .stroke(Stroke::new(1.0, theme::rgb(theme.info)))
-                .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+                .corner_radius(CornerRadius::same(theme::radius_lg()))
                 .inner_margin(theme::margin(SPACE_SM)),
         )
         .show(ui, |ui| {

@@ -382,7 +382,7 @@ fn placeholder(ui: &mut Ui, theme: &Palette, text: &str) {
     let painter = ui.painter();
     painter.rect_stroke(
         rect.shrink(1.0),
-        CornerRadius::same(theme::RADIUS),
+        CornerRadius::same(theme::radius()),
         Stroke::new(1.0, theme::rgb(theme.border)),
         StrokeKind::Inside,
     );
@@ -418,12 +418,12 @@ fn frame(
     let painter = ui.painter();
     painter.rect_filled(
         rect,
-        CornerRadius::same(theme::RADIUS),
+        CornerRadius::same(theme::radius()),
         theme::rgb(theme.raised),
     );
     painter.rect_stroke(
         rect,
-        CornerRadius::same(theme::RADIUS),
+        CornerRadius::same(theme::radius()),
         Stroke::new(1.0, theme::rgb(theme.border)),
         StrokeKind::Inside,
     );
@@ -432,8 +432,8 @@ fn frame(
         painter.rect_filled(
             band,
             CornerRadius {
-                nw: theme::RADIUS,
-                ne: theme::RADIUS,
+                nw: theme::radius(),
+                ne: theme::radius(),
                 sw: 0,
                 se: 0,
             },

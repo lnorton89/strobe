@@ -78,6 +78,22 @@ pub fn symbol(icon: Icon) -> (&'static str, char) {
         Icon::Keyboard => ("keyboard", ms::ICON_KEYBOARD),
         Icon::Hold => ("lock_clock", ms::ICON_LOCK_CLOCK),
         Icon::Chat => ("chat", ms::ICON_CHAT),
+        Icon::Tap => ("touch_app", ms::ICON_TOUCH_APP),
+        Icon::Sidebar => ("dock_to_right", ms::ICON_DOCK_TO_RIGHT),
+        Icon::Pin => ("keep", ms::ICON_KEEP),
+        Icon::Moon => ("dark_mode", ms::ICON_DARK_MODE),
+        Icon::Sun => ("light_mode", ms::ICON_LIGHT_MODE),
+        Icon::Edit => ("edit", ms::ICON_EDIT),
+        Icon::Delete => ("delete", ms::ICON_DELETE),
+        Icon::Save => ("save", ms::ICON_SAVE),
+        Icon::Layout => ("dashboard", ms::ICON_DASHBOARD),
+        Icon::Motion => ("animation", ms::ICON_ANIMATION),
+        Icon::TextSize => ("format_size", ms::ICON_FORMAT_SIZE),
+        Icon::Density => ("density_medium", ms::ICON_DENSITY_MEDIUM),
+        Icon::Minus => ("remove", ms::ICON_REMOVE),
+        Icon::Tempo => ("speed", ms::ICON_SPEED),
+        Icon::BeatOne => ("looks_one", ms::ICON_LOOKS_ONE),
+        Icon::Contrast => ("contrast", ms::ICON_CONTRAST),
     }
 }
 

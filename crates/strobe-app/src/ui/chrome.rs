@@ -551,7 +551,7 @@ fn readout(
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let fill = widgets::hover_fill(ui, response.id, response.hovered(), theme.app, theme.hover);
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), fill);
+    painter.rect_filled(rect, CornerRadius::same(theme::radius()), fill);
     icons::paint(
         painter,
         Rect::from_center_size(
@@ -577,7 +577,7 @@ fn readout(
         egui::Role::Button,
         if text.is_empty() { tooltip } else { text },
         None,
-        CornerRadius::same(theme::RADIUS),
+        CornerRadius::same(theme::radius()),
     );
     Some(response.on_hover_text(tooltip))
 }

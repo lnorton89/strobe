@@ -203,7 +203,7 @@ pub fn draw(ctx: &Context, theme: &Palette, model: &mut Model<'_>, actions: &mut
             egui::Frame::new()
                 .fill(theme::rgb(theme.raised))
                 .stroke(egui::Stroke::new(1.0, theme::rgb(theme.border)))
-                .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+                .corner_radius(CornerRadius::same(theme::radius_lg()))
                 .inner_margin(theme::margin(SPACE_MD))
                 .shadow(egui::epaint::Shadow {
                     offset: [0, 8],
@@ -354,8 +354,11 @@ fn rows(
         );
         if active || response.hovered() {
             let fill = if active { theme.selection } else { theme.hover };
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(theme::RADIUS_LG), theme::rgb(fill));
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(theme::radius_lg()),
+                theme::rgb(fill),
+            );
         }
         let text = if item.unavailable.is_some() {
             theme.text_faint

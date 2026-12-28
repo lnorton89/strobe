@@ -80,7 +80,7 @@ fn card_frame(
     egui::Frame::new()
         .fill(theme::rgb(theme.raised))
         .stroke(egui::Stroke::new(1.0, theme::rgb(theme.border)))
-        .corner_radius(CornerRadius::same(theme::RADIUS))
+        .corner_radius(CornerRadius::same(theme::radius()))
         .inner_margin(theme::margin(SPACE_SM))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

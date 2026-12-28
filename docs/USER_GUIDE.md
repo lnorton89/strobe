@@ -397,6 +397,17 @@ recording device.
   cannot hear. Use it for a show with
   no microphone.
 
+## How the window looks
+
+**Settings > Appearance** has seventeen themes, dark and light. Rest the pointer
+on one to see the window in it, and click to keep it. *Customise* changes the
+chosen theme's accent, background tint, brightness, text contrast and corners.
+Each theme keeps its own changes, and *Reset this theme* takes them off. To write
+a theme of your own, put a `.toml` file in `themes\` in Strobe's data folder; the
+shipped ones in `crates/strobe-app/assets/themes.toml` show the format.
+
+The same page has the interface size, density and reduced motion.
+
 ## The output
 
 - **In a VR headset** (experimental, only in a build you make yourself

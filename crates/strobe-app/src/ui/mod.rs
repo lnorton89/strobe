@@ -61,6 +61,7 @@
 //! resize handle that does nothing.
 
 pub mod ai;
+pub mod appearance;
 pub mod assistant;
 pub mod audio;
 pub mod band_window;
@@ -128,7 +129,8 @@ mod tests {
     /// is where colours are made. `motion` is not here either: it is the
     /// one module allowed to animate. `icon` holds the painting of the
     /// geometry and `state` has no drawing at all.
-    const DRAWING_MODULES: [(&str, &str); 27] = [
+    const DRAWING_MODULES: [(&str, &str); 28] = [
+        ("appearance", include_str!("appearance.rs")),
         ("deck", include_str!("deck.rs")),
         ("tags", include_str!("tags.rs")),
         ("audio", include_str!("audio.rs")),

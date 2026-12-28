@@ -635,6 +635,14 @@ Theme requirements:
 - control rail separated from background;
 - status colours distinguishable without relying on hue alone.
 
+A theme also states its corners (D1365). The operator picks one from cards that
+show the window in it under the pointer, and can change its accent, tint,
+brightness, contrast and corners; the requirements above hold for whatever they
+choose (D1366).
+
+**Words in Settings.** One short sentence under a title, and only where the title
+leaves a question (D1369).
+
 **Typeface.** Text is Google Sans Flex, Regular and Medium, with tabular
 digits so a counting number holds still; code is Consolas and icons are
 Material Symbols (D1250, `ui::fonts`).

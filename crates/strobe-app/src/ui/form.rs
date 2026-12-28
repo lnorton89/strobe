@@ -41,7 +41,7 @@
 
 use super::controls;
 use super::motion;
-use super::theme::{self, RADIUS_LG, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS};
+use super::theme::{self, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS};
 use super::widgets;
 use crate::color::Rgb;
 use crate::icon::Icon;
@@ -83,6 +83,9 @@ const WIDE_SHARE: f32 = 0.6;
 /// The most of a row's width the words give up to a control that spills out
 /// of its column.
 const MOST_FOR_CONTROL: f32 = 0.7;
+
+/// A row's icon, in points.
+const ROW_ICON: f32 = 18.0;
 
 /// A switch's track.
 const SWITCH: Vec2 = Vec2::new(52.0, 32.0);
@@ -154,7 +157,38 @@ pub fn page<R>(
     lede: Option<&str>,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    let width = ui.available_width().min(MAX_WIDTH);
+    page_within(ui, theme, title, lede, MAX_WIDTH, false, add)
+}
+
+/// [`page`] for a page made of [`group`]s: with `columns`, and room for two,
+/// they go side by side, each new one under the shorter column (D1369).
+pub fn page_of_groups<R>(
+    ui: &mut Ui,
+    theme: &Palette,
+    title: &str,
+    lede: &str,
+    columns: bool,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let room = ui.available_width();
+    if !columns || room < COLUMN_MIN * 2.0 + SPACE_LG {
+        return page(ui, theme, title, Some(lede), add);
+    }
+    let widest = MAX_WIDTH * 2.0 + SPACE_LG;
+    page_within(ui, theme, title, Some(lede), widest, true, add)
+}
+
+/// A page no wider than `widest`, its groups in two `columns` or one.
+fn page_within<R>(
+    ui: &mut Ui,
+    theme: &Palette,
+    title: &str,
+    lede: Option<&str>,
+    widest: f32,
+    columns: bool,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let width = ui.available_width().min(widest);
     ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
         ui.set_width(width);
         if !title.is_empty() {
@@ -170,9 +204,102 @@ pub fn page<R>(
             }
             description(ui, lede, theme.text_muted);
         }
-        add(ui)
+        let before = COLUMNS.replace(columns.then(|| {
+            let top = ui.cursor().top();
+            Columns {
+                page: ui.scope_id().with(title),
+                left: ui.cursor().left(),
+                width: (width - SPACE_LG) / 2.0,
+                bottoms: [top; 2],
+                cursor: top,
+            }
+        }));
+        let result = add(ui);
+        COLUMNS.set(before);
+        result
     })
     .inner
+}
+
+/// The narrowest a column of groups gets when there are two.
+const COLUMN_MIN: f32 = 500.0;
+
+/// Two columns of groups being filled.
+#[derive(Clone, Copy)]
+struct Columns {
+    page: egui::Id,
+    left: f32,
+    width: f32,
+    /// Where the next group in each column starts.
+    bottoms: [f32; 2],
+    /// Where the page's own cursor was left.
+    cursor: f32,
+}
+
+thread_local! {
+    /// The page's columns while its groups are added.
+    static COLUMNS: std::cell::Cell<Option<Columns>> = const { std::cell::Cell::new(None) };
+}
+
+/// Places a group in the page's columns, or where `ui` is without them.
+/// `wide` takes both.
+fn placed<R>(ui: &mut Ui, heading: &str, wide: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+    // Taken: a group inside this one is laid out in it.
+    let Some(mut columns) = COLUMNS.take() else {
+        return add(ui);
+    };
+    let now = ui.cursor().top();
+    // Something else was drawn since (a banner): both go on under it.
+    if now > columns.cursor + SPACE_LG {
+        columns.bottoms = [now; 2];
+    }
+    let [left, right] = columns.bottoms;
+    let key = columns.page.with(("column", heading));
+    let (column, top, width) = if wide {
+        (0, left.max(right), columns.width * 2.0 + SPACE_LG)
+    } else {
+        // Where it was put first, or a group that opens a row would send the
+        // ones after it across.
+        let column = ui
+            .data(|data| data.get_temp::<usize>(key))
+            .unwrap_or_else(|| {
+                let column = usize::from(right < left);
+                ui.data_mut(|data| data.insert_temp(key, column));
+                column
+            });
+        let top = if column == 0 { left } else { right };
+        (column, top, columns.width)
+    };
+    let x = columns.left + column as f32 * (columns.width + SPACE_LG);
+    let area = Rect::from_min_max(
+        egui::pos2(x, top),
+        egui::pos2(x + width, ui.max_rect().bottom().max(top)),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(heading)
+            .max_rect(area)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    let result = add(&mut child);
+    let bottom = child.min_rect().bottom() + ui.spacing().item_spacing.y;
+    if wide {
+        columns.bottoms = [bottom; 2];
+    } else if let Some(end) = columns.bottoms.get_mut(column) {
+        *end = bottom;
+    }
+    let [left, right] = columns.bottoms;
+    let end = left.max(right).max(now);
+    ui.allocate_rect(
+        Rect::from_min_max(
+            egui::pos2(columns.left, now),
+            egui::pos2(columns.left + columns.width * 2.0 + SPACE_LG, end),
+        ),
+        Sense::hover(),
+    );
+    columns.cursor = ui.cursor().top();
+    COLUMNS.set(Some(columns));
+    result
 }
 
 /// A wrapped line of description text in `colour`.
@@ -192,6 +319,7 @@ fn description(ui: &mut Ui, text: &str, colour: Rgb) {
 #[derive(Clone, Copy, Debug)]
 pub struct Row<'a> {
     title: &'a str,
+    icon: Option<Icon>,
     description: Option<&'a str>,
     status: Option<(Icon, &'a str, Rgb)>,
     note: Option<(&'a str, Rgb)>,
@@ -205,6 +333,7 @@ impl<'a> Row<'a> {
     pub const fn new(title: &'a str) -> Self {
         Self {
             title,
+            icon: None,
             description: None,
             status: None,
             note: None,
@@ -228,6 +357,13 @@ impl<'a> Row<'a> {
     #[must_use]
     pub const fn stacked(mut self) -> Self {
         self.stacked = true;
+        self
+    }
+
+    /// An icon before the words, for the eye to find the row by (D1369).
+    #[must_use]
+    pub const fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
         self
     }
 
@@ -259,6 +395,28 @@ impl<'a> Row<'a> {
 
     /// Draws the words in a column `ui` has already sized.
     fn show(&self, ui: &mut Ui, theme: &Palette) {
+        let Some(icon) = self.icon else {
+            return self.words(ui, theme);
+        };
+        ui.horizontal_top(|ui| {
+            super::cache::spacing_x(ui, SPACE_MD);
+            // Centred on the title's line.
+            let line = ui
+                .text_style_height(&egui::TextStyle::Body)
+                .max(ui.spacing().interact_size.y);
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(ROW_ICON, line), Sense::hover());
+            super::icon::paint(
+                ui.painter(),
+                Rect::from_center_size(rect.center(), Vec2::splat(ROW_ICON)),
+                icon,
+                theme::rgb(theme.text_muted),
+            );
+            ui.vertical(|ui| self.words(ui, theme));
+        });
+    }
+
+    /// The title, the chip and the lines under them.
+    fn words(&self, ui: &mut Ui, theme: &Palette) {
         // The row's own layout zeroes the horizontal gap; the title and its
         // chip need one.
         super::cache::spacing(ui, Vec2::new(SPACE_SM, SPACE_XS / 2.0), None);
@@ -289,6 +447,26 @@ pub fn group<R>(
     heading: &str,
     add: impl FnOnce(&mut Group<'_>) -> R,
 ) -> R {
+    placed(ui, heading, false, |ui| card(ui, theme, heading, add))
+}
+
+/// [`group`] across both columns of a [`page_of_groups`].
+pub fn wide_group<R>(
+    ui: &mut Ui,
+    theme: &Palette,
+    heading: &str,
+    add: impl FnOnce(&mut Group<'_>) -> R,
+) -> R {
+    placed(ui, heading, true, |ui| card(ui, theme, heading, add))
+}
+
+/// The heading and the card.
+fn card<R>(
+    ui: &mut Ui,
+    theme: &Palette,
+    heading: &str,
+    add: impl FnOnce(&mut Group<'_>) -> R,
+) -> R {
     ui.add_space(SPACE_LG);
     let title = ui.label(
         egui::RichText::new(heading)
@@ -302,7 +480,7 @@ pub fn group<R>(
         let alpha = (lit * 60.0).round().clamp(0.0, 255.0) as u8;
         ui.painter().rect_filled(
             title.rect.expand2(Vec2::new(SPACE_MD, 2.0)),
-            theme::RADIUS,
+            theme::radius(),
             theme::translucent(theme.accent, alpha),
         );
     }
@@ -310,7 +488,7 @@ pub fn group<R>(
     egui::Frame::new()
         .fill(theme::rgb(theme.raised))
         .stroke(Stroke::new(1.0, theme::rgb(theme.border)))
-        .corner_radius(egui::CornerRadius::same(RADIUS_LG))
+        .corner_radius(egui::CornerRadius::same(theme::radius_lg()))
         .inner_margin(theme::margin_xy(SPACE_MD, 0.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -328,7 +506,7 @@ pub fn inset<R>(ui: &mut Ui, theme: &Palette, add: impl FnOnce(&mut Group<'_>) -
     egui::Frame::new()
         .fill(theme::rgb(theme.panel))
         .stroke(Stroke::new(1.0, theme::rgb(theme.border)))
-        .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+        .corner_radius(egui::CornerRadius::same(theme::radius()))
         .inner_margin(theme::margin_xy(SPACE_MD, 0.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

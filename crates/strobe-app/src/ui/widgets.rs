@@ -40,7 +40,7 @@
 
 use super::icon as icons;
 use super::motion;
-use super::theme::{self, RADIUS, SELECTION_BAR, SPACE_MD, SPACE_SM, SPACE_XS};
+use super::theme::{self, SELECTION_BAR, SPACE_MD, SPACE_SM, SPACE_XS};
 use crate::color::Rgb;
 use crate::icon::Icon;
 use crate::palette::Palette;
@@ -436,7 +436,7 @@ pub fn nav_item_sized(
         egui::Role::Tab,
         label,
         Some(active),
-        CornerRadius::same(RADIUS),
+        CornerRadius::same(theme::radius()),
     );
     response
 }
@@ -612,10 +612,10 @@ pub fn blackout_button(ui: &mut Ui, theme: &Palette, on: bool, tooltip: &str) ->
     let lifted = if on { theme.danger } else { theme.raised };
     let fill = hover_fill(ui, response.id, response.hovered(), rest, lifted);
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(RADIUS), fill);
+    painter.rect_filled(rect, CornerRadius::same(theme::radius()), fill);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(RADIUS),
+        CornerRadius::same(theme::radius()),
         Stroke::new(if on { 2.0 } else { 1.5 }, theme::rgb(theme.danger)),
         StrokeKind::Inside,
     );
@@ -645,7 +645,7 @@ pub fn blackout_button(ui: &mut Ui, theme: &Palette, on: bool, tooltip: &str) ->
         egui::Role::Button,
         "Blackout",
         Some(on),
-        CornerRadius::same(RADIUS),
+        CornerRadius::same(theme::radius()),
     );
     super::help::hovered(response, tooltip)
 }
@@ -954,7 +954,7 @@ pub fn keycap(ui: &mut Ui, theme: &Palette, text: &str, colour: Rgb) -> Response
     egui::Frame::new()
         .fill(theme::rgb(theme.app))
         .stroke(Stroke::new(1.0, theme::rgb(theme.border_strong)))
-        .corner_radius(CornerRadius::same(RADIUS))
+        .corner_radius(CornerRadius::same(theme::radius()))
         .inner_margin(theme::margin_xy(SPACE_SM, SPACE_XS / 2.0))
         .show(ui, |ui| {
             ui.label(
@@ -1042,7 +1042,7 @@ pub fn status_chip_over(
 /// reads on any picture (a bare outlined button washed out on a bright one).
 pub fn chip_button_over(ui: &mut Ui, icon: Icon, text: &str, color: Rgb, plate: Rgb) -> Response {
     let response = chip_over(ui, icon, text, color, Some(plate), Sense::click());
-    focus_ring(ui, &response, CornerRadius::same(RADIUS));
+    focus_ring(ui, &response, CornerRadius::same(theme::radius()));
     in_view(response).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1071,7 +1071,7 @@ fn chip_over(
     if let Some(plate) = plate {
         painter.rect_filled(
             rect,
-            CornerRadius::same(RADIUS),
+            CornerRadius::same(theme::radius()),
             theme::translucent(plate, 224),
         );
     }
@@ -1082,7 +1082,7 @@ fn chip_over(
     };
     painter.rect_filled(
         rect,
-        CornerRadius::same(RADIUS),
+        CornerRadius::same(theme::radius()),
         theme::translucent(color, tint),
     );
     icons::paint(
@@ -1414,7 +1414,7 @@ fn banner_in(
     egui::Frame::new()
         .fill(theme::translucent(colour, 28))
         .stroke(Stroke::new(1.0, theme::rgb(colour)))
-        .corner_radius(CornerRadius::same(RADIUS))
+        .corner_radius(CornerRadius::same(theme::radius()))
         .inner_margin(theme::margin_xy(SPACE_SM, SPACE_XS))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

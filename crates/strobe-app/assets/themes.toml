@@ -18,6 +18,9 @@
 # it comes forward; in a light theme it goes the other way, which is why
 # `mode` is stated rather than guessed.
 #
+# `corners` is `square`, `soft` (the default) or `round`, and shapes every card,
+# button and value bar (D1365).
+#
 # `rainbow_span` is how many degrees of hue the series ramp covers, centred on
 # the accent. Strobe indexes scene identity colours into it.
 #
@@ -172,3 +175,204 @@ danger = "#b3213a"
 warning = "#7d5205"
 success = "#1a6b3c"
 rainbow_span = 250
+
+# Mid greys and orange, like a lighting desk or an audio workstation: easier
+# than black beside other bright windows.
+[[theme]]
+id = "studio"
+name = "Studio"
+mode = "dark"
+corners = "square"
+app = "#232323"
+panel = "#2d2d2d"
+raised = "#383838"
+hover = "#444444"
+border = "#555555"
+accent = "#ff9d3c"
+text = "#f7f7f7"
+text_muted = "#cdcdcd"
+danger = "#ff9a9a"
+warning = "#ffc14d"
+success = "#86dc8c"
+info = "#8cc8ff"
+rainbow_span = 200
+
+# A green phosphor screen: every word is green, and nothing is rounded.
+[[theme]]
+id = "terminal"
+name = "Terminal"
+mode = "dark"
+corners = "square"
+app = "#000200"
+panel = "#071007"
+raised = "#0d1b0d"
+hover = "#152a15"
+border = "#1f4a1f"
+accent = "#39ff6a"
+text = "#b8ffc4"
+text_muted = "#6fc47f"
+danger = "#ff7a6b"
+warning = "#ffc83d"
+success = "#39ff6a"
+info = "#5fe0c8"
+rainbow_span = 120
+
+# White lines on drafting blue, with a yellow accent.
+[[theme]]
+id = "blueprint"
+name = "Blueprint"
+mode = "dark"
+corners = "square"
+app = "#0a2447"
+panel = "#0e2d58"
+raised = "#14386b"
+hover = "#1b447f"
+border = "#3c6aa8"
+accent = "#ffd34d"
+text = "#f4f8ff"
+text_muted = "#c0d3ee"
+danger = "#ffa3ab"
+warning = "#ffb765"
+success = "#8be8b0"
+info = "#9fd0ff"
+rainbow_span = 260
+
+# Violet surfaces and hot pink.
+[[theme]]
+id = "synthwave"
+name = "Synthwave"
+mode = "dark"
+corners = "round"
+app = "#150a26"
+panel = "#1e1035"
+raised = "#2a1848"
+hover = "#38215e"
+border = "#553587"
+accent = "#ff6ec7"
+text = "#fdf2ff"
+text_muted = "#c9b3e2"
+danger = "#ff8a80"
+warning = "#ffb84d"
+success = "#5cf0b0"
+info = "#5ce1ff"
+rainbow_span = 280
+
+# Red only, for a blacked-out booth: it leaves night vision alone.
+[[theme]]
+id = "darkroom"
+name = "Darkroom"
+mode = "dark"
+corners = "soft"
+app = "#040000"
+panel = "#1c0606"
+raised = "#2a0a0a"
+hover = "#3b1010"
+border = "#5a1c1c"
+accent = "#ff5a45"
+text = "#ffc9bf"
+text_muted = "#d98a7e"
+danger = "#ff8f7a"
+warning = "#ffab66"
+success = "#e0b070"
+info = "#ff9f8a"
+rainbow_span = 70
+
+# Soft blue-greys, lighter than the other dark themes.
+[[theme]]
+id = "fjord"
+name = "Fjord"
+mode = "dark"
+corners = "round"
+app = "#252c38"
+panel = "#2d3543"
+raised = "#364050"
+hover = "#414c5f"
+border = "#526078"
+accent = "#8fd3e8"
+text = "#f5f8fc"
+text_muted = "#cdd6e4"
+danger = "#ffa8ae"
+warning = "#f5c97a"
+success = "#a9dc9c"
+info = "#a5c8f5"
+rainbow_span = 220
+
+# Deep greens with cream text.
+[[theme]]
+id = "forest"
+name = "Forest"
+mode = "dark"
+corners = "round"
+app = "#0c1510"
+panel = "#122019"
+raised = "#1a2d23"
+hover = "#243c2f"
+border = "#35543f"
+accent = "#c8e06a"
+text = "#f3f1e2"
+text_muted = "#b0bfa8"
+danger = "#ff8a78"
+warning = "#f2b84b"
+success = "#74d68f"
+info = "#7fd0c4"
+rainbow_span = 180
+
+# Ink on warm paper.
+[[theme]]
+id = "paper"
+name = "Paper"
+mode = "light"
+corners = "soft"
+app = "#f6efe0"
+panel = "#fbf6ea"
+raised = "#f0e7d3"
+hover = "#e5d9bf"
+border = "#cdbd9b"
+accent = "#96361a"
+text = "#2a2117"
+text_muted = "#5e4f3b"
+danger = "#a51d2d"
+warning = "#744c00"
+success = "#2c622b"
+info = "#1f5a80"
+rainbow_span = 200
+
+# Pale pink and rounded.
+[[theme]]
+id = "blossom"
+name = "Blossom"
+mode = "light"
+corners = "round"
+app = "#fbeaf1"
+panel = "#fff5f9"
+raised = "#f7e0ea"
+hover = "#efcfde"
+border = "#dba9c1"
+accent = "#a81c63"
+text = "#2e101f"
+text_muted = "#6a4257"
+danger = "#a8202a"
+warning = "#784800"
+success = "#1f6440"
+info = "#6b3fa0"
+rainbow_span = 240
+
+# Flat greys with hard corners: a light theme that does not glare.
+[[theme]]
+id = "concrete"
+name = "Concrete"
+mode = "light"
+corners = "square"
+app = "#d9d9d6"
+panel = "#e4e4e1"
+raised = "#d2d2ce"
+hover = "#c3c3be"
+border = "#96968f"
+accent = "#1d3fc4"
+text = "#101010"
+text_muted = "#3f3f3c"
+danger = "#981424"
+warning = "#5e3c00"
+success = "#114f2a"
+info = "#0b4f73"
+rainbow_span = 200
