@@ -1,7 +1,7 @@
 // ============================================================================
 // Module:       build (build script)
-// Description:  Captures the git commit, dirty flag, target and profile (by
-//               name, `release-fast` as well as `release`) so
+// Description:  Captures the git commit, dirty flag, target, profile (by
+//               name, `release-fast` as well as `release`) and channel so
 //               every log and crash report says exactly which build it is.
 //
 // Dependencies: std::process (git), cargo's build-script environment
@@ -13,7 +13,8 @@
 //! git (a source tarball) or no `git` binary is not an error: the hash is
 //! `unknown` and the build is reported as clean. `STROBE_GIT_HASH` in the
 //! environment overrides the lookup, for release pipelines that build from
-//! an exported tree.
+//! an exported tree. `STROBE_CHANNEL` names the kind of build that is not a
+//! release, such as `nightly-20261227` (D1370); unset, there is none.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -29,6 +30,7 @@ fn git(args: &[&str]) -> Option<String> {
 
 fn main() {
     println!("cargo:rerun-if-env-changed=STROBE_GIT_HASH");
+    println!("cargo:rerun-if-env-changed=STROBE_CHANNEL");
     println!("cargo:rerun-if-changed=build.rs");
 
     let hash = std::env::var("STROBE_GIT_HASH")
@@ -70,6 +72,19 @@ fn main() {
         std::env::var("TARGET").unwrap_or_else(|_| "unknown".to_string())
     );
     println!("cargo:rustc-env=STROBE_BUILD_PROFILE={}", profile());
+    println!("cargo:rustc-env=STROBE_BUILD_CHANNEL={}", channel());
+}
+
+/// `STROBE_CHANNEL`, or nothing: the name is printed on one line of every
+/// log and crash report, so only letters, digits, `-` and `.` are taken.
+fn channel() -> String {
+    let named = std::env::var("STROBE_CHANNEL").unwrap_or_default();
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.');
+    if named.chars().all(plain) {
+        return named;
+    }
+    println!("cargo:warning=STROBE_CHANNEL is not a plain name and is ignored");
+    String::new()
 }
 
 /// The cargo profile by name: `release`, `release-fast`, `release-thin`,

@@ -68,6 +68,12 @@ which backend proved a claim.
   Aurora reference frames were refreshed from CI and the sandbox generation test
   bakes out Silicon Atlas controls. Next: tune by eye and ear with real music.
 
+- **Nightly builds (D1370, 2026-12-27).** A pre-release of `master`'s newest
+  commit that CI passed on, each night something that ships changed, with a list of
+  what changed since the last nightly and the last release, linked to pull requests
+  and commits. The changelog and release notes link theirs too. Built and tested
+  here with a stand-in for GitHub; the workflow has not run yet (R-26).
+
 - **Pause and step (D1342, D1343, 2026-12-24).** P stops a scene that runs by
   itself on its frame (time, script, audio uniforms and feedback), O draws the
   next one, and an Editor reload while paused comes back at the same instant.

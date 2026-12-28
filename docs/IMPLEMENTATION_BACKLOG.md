@@ -232,6 +232,21 @@
 - **Work:** none left.
 - **Acceptance:** `restart::tests` with a preview open and a scene in preparation: the words name both, and "is skipped" is said only of a scene that is.
 
+### R-26 The first nightly, and what a nightly leaves out
+- **Status:** Built (D1370), never run on GitHub. The tag ruleset is imported (2026-12-27).
+- **Priority and effort:** P2, S.
+- **Evidence:** the pick, publish and prune scripts ran here against a stand-in for `gh`. actionlint and shellcheck have not read them. `carryover.rs` looks for `strobe-v*` folders, so scenes saved in a nightly's folder are not offered to a later version; `diag.rs`'s version row leaves the channel out; `strobe_conventions`' workflow checks do not read `.github/actions`.
+- **Work:** run **Nightly** by hand from `master`, and check the pre-release, its tag's commit and that "Latest" did not move; then the three gaps above.
+- **Acceptance:** two nightlies published by the schedule, the second listing only what changed since the first, and the next release built through the shared action.
+- **Dependencies:** the merge, then the first run.
+
+### R-27 A game controller test that depends on timing
+- **Status:** Open.
+- **Priority and effort:** P3, S.
+- **Evidence:** `strobe-io`'s `hub::tests::switching_pads_off_lets_go_of_them_and_stops_the_driver` failed once in a full workspace run on Windows (2026-12-27) and passed 28 repeats. It expects the let-go to be the first event, and `Status(OscStopped)` came before it.
+- **Work:** have the test look at the pads' events alone.
+- **Acceptance:** the test passes with an `OscStopped` waiting in the queue.
+
 ## Epic U — Performer UI and app workflows
 
 ### U-01 Command palette and command discovery

@@ -95,6 +95,7 @@ Environment variables this crate reads (the full table is in
 
 | Variable | Effect |
 |---|---|
+| `STROBE_CHANNEL` | Read when Strobe is built: names a build that is not a release, such as `nightly-20261227` (D1370). It follows the version wherever that is shown. |
 | `STROBE_LOG` | Log filter; default `info` in release, `debug` in debug builds. Noisy third-party targets are capped at `warn` unless named. The HTTP client (`ureq`, `ureq_proto`) never logs at `trace`, whatever is asked: its trace lines are each request as sent, API keys included (D1197). |
 | `STROBE_LOG_STDERR=1` | Mirror log lines to stderr (debug builds do anyway). |
 | `STROBE_DIAG_DIR` | Replace the base directory for logs, crash reports and the monitor socket. |

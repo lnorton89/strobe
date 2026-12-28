@@ -255,9 +255,9 @@ In this order:
    Automation finds every control by its name. The harness does not do this, and tests
    of the parts did not find that v0.7.0's **Copy them here** copied nothing
    (D1202). If either fails, reject the job or leave it:
-   the release stays a draft. Publishing the release also runs
-   `.github/workflows/deploy-site.yml`, which rebuilds the website so it
-   names the new release, and deploys it once the `site` environment holds
+   the release stays a draft. After `publish`, the workflow starts
+   `.github/workflows/deploy-site.yml` (D1370), which rebuilds the website so
+   it names the new release, and deploys it once the `site` environment holds
    its Cloudflare secrets (D863).
 7. Once master has something the release does not, write the website's "In
    the next release" list: the headings under `<!-- @next-release -->` in
@@ -286,6 +286,31 @@ In this order:
    next version's file, say near the top of them that it was never published,
    and start again at step 1. The next version's changelog and
    notes then reach back to the last release people could download (D1217).
+
+### Nightly builds
+
+`.github/workflows/nightly.yml` builds `master` every night and publishes it
+as a pre-release named for its date and commit, `nightly-20261227-b2d247a2`
+(D1370). There is nothing to do by hand:
+
+- It takes the newest commit CI passed on, and builds, packages and checks it
+  with the steps a release uses. Nobody approves it and no real GPU runs it
+  first, and its notes say so.
+- A night is skipped when nothing that ships changed: only Markdown, `docs/`,
+  `site/` or the workflows. The run's summary gives the reason. **Run
+  workflow** with *force* builds anyway.
+- The notes are `cargo xtask nightly-notes`: the changes since the nightly
+  before it, then everything since the last release, each with its pull request
+  and commit. They come from the commit subjects, so a squashed pull request's
+  title is what people read.
+- The newest fourteen are kept. A nightly's tag never moves, and an older
+  one's is deleted with its release.
+- "Latest" stays the last release. The website, the README's link and
+  `strobe --check-for-updates` never name a nightly.
+
+The build says which one it is in Settings > About, the log and every crash
+report: `0.7.1 nightly-20261227 (b2d247a28fff, release, …)`. The number is the
+last release's, since the version moves only when a release is made.
 
 For the first tag, [`docs/RELEASE_PLAN.md`](docs/RELEASE_PLAN.md)
 sequences this order around the checks the workflow has never exercised,

@@ -4,6 +4,9 @@ name: Deploy site
 # Cloudflare with wrangler, so a deploy needs no developer machine (D863,
 # backlog W-03). It runs when a release is published (the site names the
 # latest release at build time, D557) and on demand from the Actions tab.
+# release.yml starts it by hand too, once it has published: GitHub raises no
+# event for what a workflow's own token does, so the trigger below hears only
+# a release that a person publishes (D1370).
 #
 # The credentials are two secrets of the GitHub environment `site`:
 # CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID. Without them the run

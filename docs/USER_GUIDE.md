@@ -38,6 +38,18 @@ you build Strobe from source ([BUILDING.md](BUILDING.md), "Linux"; settings and 
 Direct3D 11. Strobe picks one by itself; see
 *Graphics* below.
 
+### Nightly builds
+
+A nightly is Strobe as it is on `master`, for trying a fix before its release.
+They are on the [releases page](https://github.com/lnorton89/strobe/releases),
+marked *Pre-release* and named `nightly-<date>-<commit>`. Each lists what changed
+since the nightly before, and since the last release, with links to the pull
+requests and commits.
+
+Nobody tries a nightly on a real machine first, so do not take one to a show. It
+uses the same settings as the release you have. Only the newest fourteen are kept.
+*Settings > About* says which build you are running.
+
 ### Updating to a new version
 
 A release unzips into a folder named for its version, so a new one lands
