@@ -8361,7 +8361,8 @@ fn every_reaction_drawing_opens_a_menu_on_a_narrow_card() -> Result<()> {
     each_drawing_opens_a_menu(NARROW)
 }
 
-/// Clicks the drawing in everything a reaction can do, with each button.
+/// Clicks the drawing in everything a reaction can do, with each button,
+/// but an event's press, which has nothing to choose.
 fn each_drawing_opens_a_menu(size: (f32, f32)) -> Result<()> {
     const CURVES: &[&str] = &["Linear", "Exponential", "Logarithmic"];
     const STEPS: &[&str] = &["Ramp", "Exponential", "Logarithmic", "Triangle", "Sine"];
@@ -8376,7 +8377,6 @@ fn each_drawing_opens_a_menu(size: (f32, f32)) -> Result<()> {
         ("Speed", "LFO", "Both ways", WAVES),
         ("FLASH", "Bass", "Press", CURVES),
         ("FLASH", "Bass", "Press when loud", CURVES),
-        ("FLASH", "Beat", "Press", CURVES),
         ("FLASH", "LFO", "One way", WAVES),
     ];
     for (line, when, does, offered) in modes {
@@ -8419,6 +8419,67 @@ fn each_drawing_opens_a_menu(size: (f32, f32)) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// An event presses a button whatever the curve, so none is offered and none
+/// is drawn, not even one chosen while a band pressed it (D1371).
+#[test]
+fn an_event_that_presses_a_button_offers_no_curve() -> Result<()> {
+    use strobe_scene::control::react::Curve;
+    let mut window = Drive::new();
+    window.scenario.panes = &[Pane::Controls];
+    window.show("FLASH")?;
+    window.right_click("FLASH")?;
+    window.click("React to the music")?;
+    window.settle();
+    let drawing = |window: &Drive| -> Result<egui::Pos2> {
+        window
+            .named("Shape of the movement")?
+            .ok_or_else(|| anyhow::anyhow!("no drawing"))
+    };
+    let straight = fall_drawn(&window)?;
+    window.then(click_at(drawing(&window)?));
+    window.click("Exponential")?;
+    window.settle();
+    assert_ne!(fall_drawn(&window)?, straight, "a band's press is bent");
+
+    window.choose("When", "Beat")?;
+    window.settle();
+    assert_eq!(fall_drawn(&window)?, straight, "an event's is not");
+    let right: fn(egui::Pos2) -> Vec<Vec<egui::Event>> = right_click_at;
+    for (click, events) in [("right", right), ("plain", click_at)] {
+        window.then(events(drawing(&window)?));
+        let items = menu_items(&window)?;
+        assert!(items.is_empty(), "a {click} click opened {items:?}");
+    }
+
+    window.choose("When", "Bass")?;
+    window.settle();
+    assert_eq!(
+        window.drawn()?.reactions.first().map(|(_, r)| r.curve),
+        Some(Curve::Exponential),
+        "the band's curve was kept"
+    );
+    Ok(())
+}
+
+/// How high the drawing of a rise and fall is at each of its points.
+fn fall_drawn(window: &Drive) -> Result<Vec<f32>> {
+    let drawn = window.drawn()?;
+    let line = drawn.shapes.iter().find_map(|clipped| {
+        if let egui::Shape::Path(path) = &clipped.shape {
+            (path.points.len() == 31).then_some(path)
+        } else {
+            None
+        }
+    });
+    let line = line.ok_or_else(|| anyhow::anyhow!("no rise and fall is drawn"))?;
+    let floor = line.points.first().map_or(0.0, |point| point.y);
+    Ok(line
+        .points
+        .iter()
+        .map(|at| (floor - at.y).round())
+        .collect())
 }
 
 /// A window whose reaction card has no room for the drawing beside its lists.

@@ -320,8 +320,8 @@ with the bass at once, and its settings open under the row:
 - The drawing beside them shows the movement, with a dot where it is now;
   click it to choose another shape, or for *Fall back* and *Follow* how the
   control answers: *Linear*, *Exponential* (small sounds move it less) or
-  *Logarithmic* (small sounds move it more). *Try it*
-  shows a drop without waiting for one.
+  *Logarithmic* (small sounds move it more). A button an event presses has
+  nothing to choose there. *Try it* shows a drop without waiting for one.
 
 Under them are the settings of what you chose:
 

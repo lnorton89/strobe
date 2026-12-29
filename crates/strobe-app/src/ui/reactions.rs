@@ -503,7 +503,7 @@ fn sentence_line(
             .height();
         if beside {
             let size = egui::vec2(ui.available_width(), lines.max(height));
-            drawing(ui, theme, reaction, (now, whole.1), size);
+            drawing(ui, theme, reaction, (kind, now, whole.1), size);
         }
     });
     if !beside {
@@ -511,7 +511,7 @@ fn sentence_line(
             ui,
             theme,
             reaction,
-            (now, whole.1),
+            (kind, now, whole.1),
             egui::vec2(ui.available_width(), height),
         );
     }
@@ -722,26 +722,36 @@ fn cells<T>(ui: &mut Ui, items: &[T], mut draw: impl FnMut(&mut Ui, &T)) {
 /// The movement as a line, and a dot where it is now. An envelope and a
 /// level have no place in a turn, so their dot is where the line is as high.
 ///
-/// A click on it always offers something: the shapes of an LFO or of
-/// stepping along, and the response curves of everything else (D1371).
+/// A click on it offers the shapes of an LFO or of stepping along, and the
+/// response curves where they change something ([`bends`], D1371). An event's
+/// press of a button has neither, so its drawing is only a picture.
 fn drawing(
     ui: &mut Ui,
     theme: &Palette,
     reaction: &mut Reaction,
-    (now, whole): (Now, f32),
+    (kind, now, whole): (ControlKind, Now, f32),
     size: egui::Vec2,
 ) {
     let offered = shapes(reaction);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    if offered.is_empty() {
-        curve_menu(&response, reaction);
+    let bends = bends(kind, reaction);
+    let opens = bends || !offered.is_empty();
+    let (sense, role) = if opens {
+        (egui::Sense::click(), egui::Role::Button)
     } else {
+        (egui::Sense::hover(), egui::Role::Image)
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    if bends {
+        curve_menu(&response, reaction);
+    } else if opens {
         shape_menu(&response, reaction, offered, whole);
     }
+    // One kept from another source is not drawn where it does nothing.
+    let curve = if bends { reaction.curve } else { Curve::Linear };
     widgets::accessible(
         ui,
         &response,
-        egui::Role::Button,
+        role,
         "Shape of the movement",
         None,
         egui::CornerRadius::same(theme::radius()),
@@ -793,30 +803,44 @@ fn drawing(
         let line = (0..=32_u8)
             .map(|i| {
                 let x = f32::from(i) / 32.0;
-                at(x, reaction.curve.at(x))
+                at(x, curve.at(x))
             })
             .collect();
         painter.add(egui::Shape::line(line, quiet));
         // The runtime reports the shaped value; invert only for the dot.
-        at(reaction.curve.input(now.value), now.value)
+        at(curve.input(now.value), now.value)
     } else {
         // 24 points down the fall, as steep as the curve makes it.
         let line = (0..=30_u8)
             .map(|i| {
                 let x = f32::from(i) / 30.0;
-                at(x, envelope(reaction.curve, x))
+                at(x, envelope(curve, x))
             })
             .collect();
         painter.add(egui::Shape::line(line, quiet));
-        at(envelope_place(reaction.curve, now.value), now.value)
+        at(envelope_place(curve, now.value), now.value)
     };
     painter.circle_filled(dot, 3.5, theme::rgb(theme.accent));
     if response.has_focus() {
         // Again, over the drawing's own ground.
         widgets::focus_ring(ui, &response, egui::CornerRadius::same(theme::radius()));
     }
-    // Hung on the drawing for its tooltip; the menu above is the answer.
-    let _ = response.on_hover_text("Click to choose the shape");
+    if opens {
+        // Hung on the drawing for its tooltip; the menu above is the answer.
+        let _ = response.on_hover_text("Click to choose the shape");
+    }
+}
+
+/// Whether the response curve of `reaction` changes what it does to a control
+/// of `kind`. An event presses a button outright: it has no strength to bend.
+fn bends(kind: ControlKind, reaction: &Reaction) -> bool {
+    let button = matches!(kind, ControlKind::Bang(_));
+    reaction.step.is_none()
+        && match reaction.source {
+            Source::Band { .. } => true,
+            Source::Event { .. } => !button,
+            Source::Lfo { .. } => false,
+        }
 }
 
 /// The share of the drawing's width a hit or an event is shown rising over.
