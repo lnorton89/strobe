@@ -13,8 +13,8 @@
 //! reaction that is seen at once (each bass hit, half the range) and opens
 //! this editor under the row, so the row stays in sight, moving, while its
 //! numbers are set, and can still be dragged. The editor is one card that
-//! reads as a sentence (D1359): *When* something happens, *Do* something,
-//! with a small drawing of the movement and where it is now, and under it
+//! says what the control reacts to and what it moves with (D1359), with a
+//! small drawing of the movement and where it is now, and under it
 //! only the settings that choice has. Everything in it is a cell in the
 //! controls' own grammar ([`super::controls`]), as many to a line as fit.
 //!
@@ -428,7 +428,7 @@ impl Does {
     /// is for one that `wraps` (D1372), and stays offered where it is in use.
     fn offered(reaction: &Reaction, kind: ControlKind, wraps: bool) -> Vec<Self> {
         let mut all = match reaction.source {
-            Source::Band { .. } => vec![Self::FallBack, Self::StepAlong, Self::Follow],
+            Source::Band { .. } => vec![Self::FallBack, Self::Follow, Self::StepAlong],
             Source::Event { .. } => vec![Self::FallBack, Self::StepAlong],
             Source::Lfo { .. } => vec![Self::OneWay, Self::BothWays],
         };
@@ -438,15 +438,11 @@ impl Does {
         all
     }
 
-    /// Its name on a control of `kind`: a button is only ever pressed.
-    const fn name(self, kind: ControlKind) -> &'static str {
-        let button = matches!(kind, ControlKind::Bang(_));
+    const fn name(self) -> &'static str {
         match self {
-            Self::FallBack if button => "Press",
-            Self::Follow if button => "Press when loud",
-            Self::FallBack => "Fall back",
+            Self::FallBack => "Each hit",
             Self::StepAlong => "Step along",
-            Self::Follow => "Follow",
+            Self::Follow => "Loudness",
             Self::OneWay => "One way",
             Self::BothWays => "Both ways",
         }
@@ -482,8 +478,9 @@ fn sentence_line(
         Part::When => when_cell(ui, theme, reaction, scale),
         Part::Does => does_cell(ui, theme, reaction, (kind, whole), scale),
     };
+    let shown = !falls_back(reaction) || bends(kind, reaction);
     let room = ui.available_width() - DRAWING - SPACE_XS;
-    let beside = room >= CELL;
+    let beside = shown && room >= CELL;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = SPACE_XS;
         let width = if beside { room } else { ui.available_width() };
@@ -506,7 +503,7 @@ fn sentence_line(
             drawing(ui, theme, reaction, (kind, now, whole.1), size);
         }
     });
-    if !beside {
+    if shown && !beside {
         drawing(
             ui,
             theme,
@@ -526,7 +523,7 @@ fn when_cell(ui: &mut Ui, theme: &Palette, reaction: &mut Reaction, scale: Scale
         ui,
         theme,
         (
-            "When",
+            "React to",
             "A band of the sound, something that happens in the music, or an LFO, which is a \
              steady movement of its own. The bands are the same the scenes hear, after \
              Reactivity and the audio delay; Window is your own, set in Settings, Audio. Bars \
@@ -572,16 +569,24 @@ fn does_cell(
     scale: Scale,
 ) {
     let all = Does::offered(reaction, kind, hue);
-    let names: Vec<&str> = all.iter().map(|does| does.name(kind)).collect();
+    let names: Vec<&str> = all.iter().map(|does| does.name()).collect();
     let now = Does::of(reaction);
+    let words = if matches!(reaction.source, Source::Lfo { .. }) {
+        (
+            "Swings",
+            "Away from your value and back, or to both sides of it",
+        )
+    } else {
+        (
+            "Moves with",
+            "Each hit in the band, or how loud the band is. Step along pushes it one step \
+             further each time, and it stays there",
+        )
+    };
     let Some(does) = pick(
         ui,
         theme,
-        (
-            "Do",
-            "Fall back moves it and lets it return to your value. Step along pushes it one step \
-             further each time, and it stays there. Follow keeps it as far as the band is loud",
-        ),
+        words,
         &names,
         all.iter().position(|does| *does == now),
         scale,
@@ -719,12 +724,13 @@ fn cells<T>(ui: &mut Ui, items: &[T], mut draw: impl FnMut(&mut Ui, &T)) {
     }
 }
 
-/// The movement as a line, and a dot where it is now. An envelope and a
-/// level have no place in a turn, so their dot is where the line is as high.
+/// The movement as a line, and a dot where it is now. A level has no place
+/// in a turn, so its dot is where the line is as high. Each hit has no line:
+/// only the name of its response curve, to click on (D1359).
 ///
 /// A click on it offers the shapes of an LFO or of stepping along, and the
 /// response curves where they change something ([`bends`], D1371). An event's
-/// press of a button has neither, so its drawing is only a picture.
+/// press of a button has neither, and nothing is shown for it.
 fn drawing(
     ui: &mut Ui,
     theme: &Palette,
@@ -732,6 +738,12 @@ fn drawing(
     (kind, now, whole): (ControlKind, Now, f32),
     size: egui::Vec2,
 ) {
+    if falls_back(reaction) {
+        if bends(kind, reaction) {
+            curve_button(ui, theme, reaction, size);
+        }
+        return;
+    }
     let offered = shapes(reaction);
     let bends = bends(kind, reaction);
     let opens = bends || !offered.is_empty();
@@ -792,13 +804,7 @@ fn drawing(
             now.value
         };
         at(now.place, height)
-    } else if matches!(
-        reaction.source,
-        Source::Band {
-            follow: Follow::Level,
-            ..
-        }
-    ) {
+    } else {
         // Response curve: horizontal is the smoothed input, vertical its output.
         let line = (0..=32_u8)
             .map(|i| {
@@ -809,16 +815,6 @@ fn drawing(
         painter.add(egui::Shape::line(line, quiet));
         // The runtime reports the shaped value; invert only for the dot.
         at(curve.input(now.value), now.value)
-    } else {
-        // 24 points down the fall, as steep as the curve makes it.
-        let line = (0..=30_u8)
-            .map(|i| {
-                let x = f32::from(i) / 30.0;
-                at(x, envelope(curve, x))
-            })
-            .collect();
-        painter.add(egui::Shape::line(line, quiet));
-        at(envelope_place(curve, now.value), now.value)
     };
     painter.circle_filled(dot, 3.5, theme::rgb(theme.accent));
     if response.has_focus() {
@@ -843,23 +839,58 @@ fn bends(kind: ControlKind, reaction: &Reaction) -> bool {
         }
 }
 
-/// The share of the drawing's width a hit or an event is shown rising over.
-const RISE: f32 = 0.2;
-
-/// How high the drawing of a reaction that falls back is at `x`, `0..1`: up
-/// over [`RISE`], then down as the release falls, through `curve`.
-fn envelope(curve: Curve, x: f32) -> f32 {
-    curve.at(if x < RISE {
-        x / RISE
-    } else {
-        (-4.0 * (x - RISE) / (1.0 - RISE)).exp()
-    })
+/// Whether `reaction` moves the control and lets it go again (*Each hit*).
+fn falls_back(reaction: &Reaction) -> bool {
+    reaction.step.is_none()
+        && match reaction.source {
+            Source::Band { follow, .. } => follow == Follow::Hits,
+            Source::Event { .. } => true,
+            Source::Lfo { .. } => false,
+        }
 }
 
-/// Where on its way down [`envelope`] is as high as `value`.
-fn envelope_place(curve: Curve, value: f32) -> f32 {
-    let fallen = -curve.input(value).clamp(0.018, 1.0).ln() / 4.0;
-    RISE + (1.0 - RISE) * fallen
+/// The response curves, and what each is called.
+const CURVES: [(Curve, &str); 3] = [
+    (Curve::Linear, "Linear"),
+    (Curve::Exponential, "Exponential"),
+    (Curve::Logarithmic, "Logarithmic"),
+];
+
+/// The name of the response curve, in the drawing's place. A click on it
+/// offers the others.
+fn curve_button(ui: &mut Ui, theme: &Palette, reaction: &mut Reaction, size: egui::Vec2) {
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let radius = egui::CornerRadius::same(theme::radius());
+    curve_menu(&response, reaction);
+    let painter = ui.painter_at(rect);
+    painter.rect(
+        rect,
+        radius,
+        theme::rgb(theme.app),
+        egui::Stroke::new(1.0, theme::rgb(theme.border_strong)),
+        egui::StrokeKind::Inside,
+    );
+    let name = CURVES
+        .iter()
+        .find(|(curve, _)| *curve == reaction.curve)
+        .map_or("", |(_, name)| *name);
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        name,
+        egui::TextStyle::Small.resolve(ui.style()),
+        theme::rgb(theme.text),
+    );
+    widgets::accessible(
+        ui,
+        &response,
+        egui::Role::Button,
+        "Response curve",
+        None,
+        radius,
+    );
+    // Hung on the button for its tooltip; the menu above is the answer.
+    let _ = response.on_hover_text("Click to choose the response curve");
 }
 
 /// The drawing's menu, on a click, Enter or a right click.
@@ -874,11 +905,7 @@ fn drawing_menu(response: &egui::Response, add: impl FnOnce(&mut Ui)) {
 /// The drawing's menu where nothing is moved along: how the reaction answers.
 fn curve_menu(response: &egui::Response, reaction: &mut Reaction) {
     drawing_menu(response, |ui| {
-        for (curve, name) in [
-            (Curve::Linear, "Linear"),
-            (Curve::Exponential, "Exponential"),
-            (Curve::Logarithmic, "Logarithmic"),
-        ] {
+        for (curve, name) in CURVES {
             let mark = (reaction.curve == curve).then_some(Icon::Check);
             if widgets::menu_item(ui, mark, name, true).clicked() {
                 reaction.curve = curve;
@@ -1323,21 +1350,40 @@ mod tests {
     }
 
     #[test]
-    fn a_fall_back_is_drawn_rising_and_falling_in_every_curve() {
-        for curve in [Curve::Linear, Curve::Exponential, Curve::Logarithmic] {
-            assert!(envelope(curve, 0.0) < 0.001, "{curve:?} starts at rest");
-            assert!(envelope(curve, RISE) > 0.999, "{curve:?} gets to the top");
-            for x in [0.3, 0.5, 0.8] {
-                let y = envelope(curve, x);
-                assert!(y < envelope(curve, x - 0.1), "{curve:?} falls at {x}");
-                let place = envelope_place(curve, y);
-                assert!((place - x).abs() < 0.001, "{curve:?}'s dot is on it at {x}");
-            }
-        }
-        // Linear is the drawing as it was before there were curves.
-        let before = (-4.0_f32 * 0.5).exp();
-        let now = envelope(Curve::Linear, 0.6);
-        assert!((now - before).abs() < 0.000_01, "{now} was {before}");
+    fn step_along_is_last_after_each_hit_and_loudness() {
+        let mut reaction = Reaction {
+            source: Source::Band {
+                band: Band::Bass,
+                follow: Follow::Hits,
+            },
+            attack: 0.0,
+            release: 0.0,
+            amount: 0.5,
+            axes: Axes::Both,
+            curve: Curve::Linear,
+            step: None,
+        };
+        let kind = ControlKind::Slider(strobe_scene::control::Mode::Plain);
+        let names = |reaction: &Reaction| -> Vec<&'static str> {
+            Does::offered(reaction, kind, true)
+                .into_iter()
+                .map(Does::name)
+                .collect()
+        };
+        assert_eq!(
+            names(&reaction),
+            ["Each hit", "Loudness", "Step along"],
+            "Lawrence's words first, stepping along third"
+        );
+        reaction.source = Source::Band {
+            band: Band::Bass,
+            follow: Follow::Level,
+        };
+        assert_eq!(
+            names(&reaction),
+            ["Each hit", "Loudness", "Step along"],
+            "the list keeps its order whatever it does now"
+        );
     }
 
     #[test]

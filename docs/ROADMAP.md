@@ -22,8 +22,9 @@ which backend proved a claim.
 Reaction cards offer linear, exponential and logarithmic response curves for
 Follow, hits and events, including on narrow cards; existing reactions stay
 linear, and a button an event presses is offered none (D1371). *Step along* is
-offered only on controls that wrap, by name (D1372). Next: verify the
-interaction on the owner's live setup.
+offered only on controls that wrap, by name (D1372), third after *Each hit* and
+*Loudness*. *Each hit* has a button for its curve and no drawing (D1359). Next:
+verify the interaction on the owner's live setup.
 
 | Area | What exists | Verified on |
 |---|---|---|

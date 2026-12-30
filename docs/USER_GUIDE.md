@@ -309,19 +309,21 @@ Right-click any control, on its row or on its card along the bottom, and
 choose **React to the music**. It starts moving
 with the bass at once, and its settings open under the row:
 
-- **When**: a band of the sound (all of it, bass, mid, mid-high, high, or a window
+- **React to**: a band of the sound (all of it, bass, mid, mid-high, high, or a window
   of your own, below); an event (beat, downbeat, drop, breakdown, new song); or an
   *LFO*, a steady movement of its own.
-- **Do**: *Fall back* moves the control and lets it return to your value. *Step
-  along* pushes it one step further each time, and it stays there; it is offered
-  for a hue, which looks the same at both ends of its range. *Follow* keeps
-  it as far as the band is loud. An LFO moves *One way* from your value or *Both
-  ways*.
+- **Moves with**: *Each hit* moves the control and lets it return to your value.
+  *Loudness* keeps it as far as the band is loud. *Step along* pushes it one step
+  further each time, and it stays there; it is offered for a hue, which looks the
+  same at both ends of its range. For an LFO this is **Swings**: *One way* from
+  your value or *Both ways*.
 - The drawing beside them shows the movement, with a dot where it is now;
-  click it to choose another shape, or for *Fall back* and *Follow* how the
-  control answers: *Linear*, *Exponential* (small sounds move it less) or
-  *Logarithmic* (small sounds move it more). A button an event presses has
-  nothing to choose there. *Try it* shows a drop without waiting for one.
+  click it to choose another shape, or for *Loudness* how the control answers:
+  *Linear*, *Exponential* (small sounds move it less) or *Logarithmic* (small
+  sounds move it more). *Each hit* has no drawing: a button there says which of
+  the three it uses, and a click on it offers the others. A button an event
+  presses has nothing to choose there. *Try it* shows a drop without waiting
+  for one.
 
 Under them are the settings of what you chose:
 
@@ -351,7 +353,7 @@ Master, Reactivity and Audio speed.
 
 **A band of your own.** *Settings > Audio > Frequency window* shows the sound now.
 Drag an edge, or the lit part whole, or press *Sub*, *Kick*, *Snare*, *Vocal* or
-*Hats*; then set a control's *When* to *Window*. There is one window for the whole
+*Hats*; then set a control's *React to* to *Window*. There is one window for the whole
 app, kept across restarts, and it changes nothing else a scene hears. A preset
 remembers that a control follows the window, not where the window was. Its two
 edges can be mapped to faders, and the five picks to keys, buttons and pads.
