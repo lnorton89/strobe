@@ -10,8 +10,8 @@ it (D1284).
   ureq with rustls (on aws-lc-rs, D867). No Strobe crate and no graphics
   crate. `--no-default-features` builds the types and the trait without C,
   which is how the Windows cross-check from Linux builds it.
-- **Depended on by:** `strobe-forge` (its `llm` feature forwards to `net`).
-  The app's shader assistant is to link it.
+- **Depended on by:** `strobe-forge` (its `llm` feature forwards to `net`) and
+  `strobe-app`, for the Editor's assistant (D1355).
 - **Does not:** read an environment variable, print, keep a key anywhere but
   in memory, or draw.
 
@@ -19,13 +19,13 @@ it (D1284).
 
 | Item | What |
 |---|---|
-| `connect(Config)` | An `Author` for a `Provider`, a key, a model and an optional base URL. |
+| `connect(Config)` | (`net`) An `Author` for a `Provider`, a key, a model and an optional base URL. |
 | `Author` | One append-only conversation: `start(system)`, `send(turn, cancel, on_update)`, `usage`. |
 | `Update` | What a running turn reports: the answer's text as it streams, progress, and a retry wait. |
 | `CancelToken` | Stops a turn while it waits, streams or backs off; the result is `Error::Cancelled`. |
 | `Error` | `Auth`, `Insecure`, `RateLimited`, `Refused`, `Truncated`, `Network`, `Cancelled`, `Other`; each a sentence for a person. |
 | `ApiKey` | A key whose `Debug` shows nothing. |
-| `list_models` | The ids a key or a server offers, for a picker. |
+| `list_models` | (`net`) The ids a key or a server offers, for a picker. |
 
 ## Providers
 

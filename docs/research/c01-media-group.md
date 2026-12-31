@@ -5,7 +5,7 @@
 
 Backlog [C-01](../IMPLEMENTATION_BACKLOG.md#c-01-finish-meta-controls) is
 built to Synesthesia's stage for the tone controls, the mirrors, Limit
-Colors, Transition and Fit or Fill ([c01-meta-stage.md](c01-meta-stage.md),
+Colors, Transition and Fit or Fill ([c01-meta-stage.md](../archive/c01-meta-stage.md),
 [D578](../decisions/D578.md)). Four things are left:
 
 1. Reactivity's and Audio Speed's ranges, which no panel the T480 session

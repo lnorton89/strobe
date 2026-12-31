@@ -3,9 +3,9 @@
 Strobe is a Synesthesia-style VJ engine in Rust: a GL renderer for
 audio-reactive GLSL scenes, with an OpenGL 3.3 floor.
 
-Start with [`CLAUDE.md`](CLAUDE.md), which covers the commands, the
-rules the build enforces, and the map of planning docs. Then read
-[`docs/ROADMAP.md`](docs/ROADMAP.md) to see what's in flight.
+Start with [`CLAUDE.md`](CLAUDE.md), the hub: what every session needs, and
+one line on each page, so you open the one your task is about. The rules in
+full are [below](#rules-the-codebase-enforces).
 
 ## Reporting bugs
 
@@ -74,9 +74,9 @@ CI's jobs run the very same lanes, `cargo --locked xtask ci --strict
 <lanes>`, so the commands are written once, in `crates/xtask/src/ci.rs`
 (D533): `fmt`, `lint` (the workflows and scripts: actionlint and
 shellcheck on Linux, PSScriptAnalyzer on Windows), `check` (clippy; on
-Linux also five crates without their default features, the browser
+Linux also six crates without their default features, the browser
 engine for wasm32, rustdoc and the Windows cross-check), `test`, `deny`,
-`generated` (the changelog, icon and credits checks),
+`generated` (the changelog, release-notes, icon and credits checks),
 `render` (Linux: the app on Xvfb, the scene library in both dialects and
 the corpus gate), `build` (Windows: the optimised binaries), `package`
 (Windows: the release zip, unpacked and checked) and `site` (the website:
@@ -133,7 +133,123 @@ Lints and `crates/strobe-conventions` fail the build for:
   an action not pinned to a full commit SHA with a version comment, or a
   workflow with no top-level `permissions:`.
 
+### The rules in detail
+
+These are inherited from the owner's `rustaman` project. How each check works,
+and how to fix a failure, is in
+[`crates/strobe-conventions`](crates/strobe-conventions/README.md).
+
+#### Every source file opens with the header banner
+
+A ruled block naming `Module:`, `Description:` and `Dependencies:`,
+then a blank line, then the `//!` docs. `Module:` must match the file's
+path: `crates/strobe-scene/src/control/kind.rs` is
+`strobe_scene::control::kind`, a `lib.rs` is
+`strobe_scene (library crate root)`, a `main.rs` is
+`strobe_bench (binary crate root)`, and `tests/x.rs` is
+`x (integration test)`. Copy an existing header and fix all three
+fields. The banner is plain `//`; the reasoning belongs in the `//!`
+block below it.
+
+#### No `unwrap`, `expect`, `panic!`, `todo!`, `unreachable!`, not even in tests
+
+These are denied workspace-wide. Use `?`, `let … else`, or an explicit
+fallback. Tests return `anyhow::Result<()>`, and every `assert!` carries
+a message. Release builds use `panic = "abort"`, and the output window
+is on a projector.
+
+#### `unsafe` lives only in `crates/strobe-gfx/src/gl/` (and `strobe-diag/src/native.rs`, and strobe-output's two Spout files)
+
+- One named, private, **safe** function per unsafe operation. The
+  `unsafe` block holds that one call and nothing else.
+- Every block gets a `// SAFETY:` comment stating the actual reasoning.
+  For GL calls that is the current-context invariant (`Gl` is built only
+  by `gl::context` right after making a context current, and `Gl` is
+  `!Send`) plus, for pointer-taking calls, the checked slice length.
+- Every GL object has an owning type with a `Drop` (`Program`, `Texture`,
+  `Framebuffer`, `VertexArray`, `Shader`); nothing outside `gl/` stores a
+  raw handle. `strobe_conventions::gl_objects` checks it.
+- No `pub unsafe fn`, and no unsafe in tests.
+  `strobe_conventions::unsafe_boundary` fails the build otherwise.
+- The compiler enforces it too: `unsafe_code` is denied workspace-wide,
+  and the allowed modules say so with `#[expect(unsafe_code)]` (D541).
+
+Need a new GL call? Add a leaf wrapper in `gl/mod.rs` next to its
+siblings. Don't reach for `glow` from anywhere else.
+
+The other places are `crates/strobe-diag/src/native.rs` (the crash
+handler's callback, decision D41, Windows' power request that keeps a
+fullscreen show awake, D556, and the reduced-motion query, D715) and
+`crates/strobe-output/src/spout.rs` and `spout_receive.rs` (the Spout
+library's vtable, D571), under the same leaf rules. Debug logging and
+crash reports are described in
+[`docs/DEBUGGING.md`](docs/DEBUGGING.md); use `log::` macros, not
+`println!`, and `strobe_diag::failure::report` for anything a person
+should see.
+
+#### `allow` is denied; use `#[expect(lint, reason = "…")]`
+
+#### `wildcard_enum_match_arm` is denied
+
+Name every variant. That's what catches a new control type silently
+rendering nothing.
+
+#### Constants live with what they govern
+
+There is no `constants.rs`. Use a function-local `const` first, then a
+module-private one, then `pub` in the module that owns the concept.
+
+#### Per-frame paths do not allocate or query the driver
+
+Uniform locations and sampler units are resolved at link time
+(`player::build_program`). Capabilities are decided once (`caps`). If a
+draw path needs a fact, cache it when the scene loads. Never call
+`glGet*` in the frame loop. Every state-query leaf in `gl/` starts with
+`self.count_query();` (`strobe_conventions::driver_queries` fails the
+build otherwise), and `render.rs`'s `a_playing_scene_asks_the_driver_nothing`
+asserts `Gl::state_queries` stays still while a scene plays (D497).
+
+#### A socket that waits is `strobe-net`'s
+
+A std socket with `set_read_timeout` loses data on Windows when the timeout
+runs out as something arrives (D1143). Use `strobe_net::TimedStream` or
+`TimedUdp` and `set_wait`; `strobe_conventions::timed_reads` fails the build
+for `set_read_timeout` anywhere else outside tests (D1159).
+
+#### The crate graph keeps its layers
+
+`strobe_conventions::architecture` walks the resolved graph (`Cargo.lock`'s
+edges, with `cargo metadata` for the workspace's own) and fails
+when a crate reaches one its layer must not: the scene model a GPU, a
+subsystem the renderer, the renderer an importer, anything the app
+(D541). Move the code to a lower crate rather than adding the edge.
+
+#### Docs links and decision numbers are checked
+
+A relative link in the Markdown must resolve, and a cited `D<n>` must have
+its file, `docs/decisions/D<n>.md`, whose heading names the same number
+(`strobe_conventions::docs`). One file per decision, so branches don't
+collide (D531); take the next number after the highest on master and open
+PRs. Every crate's
+`build.rs` carries the header banner too, as `build (build script)`.
+
+#### A test that binds every interface asks first
+
+Tests bind loopback only. The few that must bind every interface
+(`0.0.0.0`) skip unless `STROBE_TEST_LAN=1`, which CI sets: on Windows
+such a bind makes the firewall prompt once per test binary and worktree
+(D503). A new test that needs one checks the variable the same way.
+
+#### Line endings
+
+`.gitattributes` sets them: LF everywhere, Windows included.
+
 ## Writing docs
+
+Update the page that owns the topic in the same change as the code (D1375).
+Correct what is no longer true rather than adding a note under it; git keeps the
+old text. A decision that overturns an older one is named at the top of the
+older file too.
 
 Reader-facing pages (the README, `docs/FEATURES.md`, `docs/GETTING_STARTED.md`,
 `docs/USER_GUIDE.md`, `docs/COMPATIBILITY.md`, `docs/DEBUGGING.md`, this file and
@@ -312,7 +428,7 @@ The build says which one it is in Settings > About, the log and every crash
 report: `0.7.1 nightly-20261227 (b2d247a28fff, release, …)`. The number is the
 last release's, since the version moves only when a release is made.
 
-For the first tag, [`docs/RELEASE_PLAN.md`](docs/RELEASE_PLAN.md)
+For the first tag, [`docs/archive/RELEASE_PLAN.md`](docs/archive/RELEASE_PLAN.md)
 sequences this order around the checks the workflow has never exercised,
 including a dry run on a throwaway tag before the real one exists.
 

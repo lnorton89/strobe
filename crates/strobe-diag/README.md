@@ -37,7 +37,7 @@ and the `--diagnose` system report.
 
 | Item | What |
 |---|---|
-| `init()` -> `Session` | Starts the clock, installs the logger and panic hook, logs the build, and starts a background system probe. `Session::log_file` is the session log path, if it could be opened. |
+| `init()`, `init_as(Role)` -> `Session` | `init` is the show; `Role::Helper(name)` is a helper run, with a log of its own and no crash pruning or system probe. Starts the clock, installs the logger and panic hook, logs the build, and starts a background system probe. `Session::log_file` is the session log path, if it could be opened. |
 | `logger` | The `log` backend. `recent_lines(n)`, `records_written()` (one atomic load, so a UI can tell when to refresh), `flush(timeout)`. Keeps the newest 10 session logs and a 2000-line ring. |
 | `filter::Filter` | `STROBE_LOG` parsing: `debug`, `strobe_gfx=trace,warn`, most specific directive wins. |
 | `context` | Session facts every report includes: `set`, `get`, `note_frame`, `note_pass`, and keys such as `GL_RENDERER`, `GL_BACKEND` and `SCENE`. |
@@ -95,7 +95,7 @@ Environment variables this crate reads (the full table is in
 
 | Variable | Effect |
 |---|---|
-| `STROBE_CHANNEL` | Read when Strobe is built: names a build that is not a release, such as `nightly-20261227` (D1370). It follows the version wherever that is shown. |
+| `STROBE_CHANNEL` | Read when Strobe is built: names a build that is not a release, such as `nightly-20261227` (D1370). It follows the version in the line that names the build; the `--diagnose` report does not show it yet (backlog R-26). |
 | `STROBE_LOG` | Log filter; default `info` in release, `debug` in debug builds. Noisy third-party targets are capped at `warn` unless named. The HTTP client (`ureq`, `ureq_proto`) never logs at `trace`, whatever is asked: its trace lines are each request as sent, API keys included (D1197). |
 | `STROBE_LOG_STDERR=1` | Mirror log lines to stderr (debug builds do anyway). |
 | `STROBE_DIAG_DIR` | Replace the base directory for logs, crash reports and the monitor socket. |

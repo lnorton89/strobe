@@ -23,7 +23,9 @@ Settings > Projectors.
   strike;
 - a unit configured with `"fallback": "ntcontrol"` tries NTCONTROL when
   PJLink is unusable on it (a wrong password, an unsupported command, a
-  refused or silent port), never on ERR3.
+  refused or silent port), never on ERR3;
+- switching the web page off takes back a command still waiting: it is not sent
+  (D1199).
 
 ## Modules
 
@@ -60,8 +62,8 @@ configuration error. Installing it as a service is
 `md-5` for the authentication digest (the same RustCrypto `digest` 0.11 as
 `sha1` and `sha2` in the tree, so it adds one crate), `serde_json` for the
 config and the API, `sha2` for the page's session cookie, `jiff` for the log's local
-time, `clap` for the CLI, and `strobe-diag` for the data directory and the
-service's log. No HTTP framework, no async runtime.
+time, `clap` for the CLI, `strobe-net` for its sockets (D1143), and `strobe-diag`
+for the data directory and the service's log. No HTTP framework, no async runtime.
 
 ## Status and known gaps
 

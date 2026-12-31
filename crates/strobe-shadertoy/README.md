@@ -50,7 +50,7 @@ The scene format gained a few keys for imports, documented in
 | `ShaderId::parse` | Accepts a bare id, a `/view/` or `/embed/` URL (with or without a scheme), or an API URL, with query and fragment tolerated |
 | `Shader::from_json` | Reads the API's `{"Shader": …}` wrapper or a bare `{info, renderpass}` export. An API `{"Error": …}` reply is a typed error |
 | `convert(&Shader, &Options) -> Converted` | Plans the passes, binds the channels, rewrites the dialect, and generates the shim and `scene.json` |
-| `write(&Converted, library, replace)` | Writes the scene folder into a hidden staging folder, then renames it into place in one step |
+| `write(&Converted, library, replace)` | Writes the scene folder into a hidden staging folder, then renames it into place. Replacing a scene carries the person's own files over, sets the old folder aside, moves the new one in, and puts the old one back if that fails |
 | `convert::Warning` | A lossy conversion, such as a video input bound to black, a missing texture or cube face, or a keyboard with no key feed |
 | `convert::ConvertError` | Something that cannot be converted, naming the pass and channel |
 | `dialect`, `glsl` | The token-level rewrites (D94), and the lossless tokenizer, re-exported from `strobe_scene::glsl`, where the browser build can reach it (D558) |
@@ -94,8 +94,9 @@ How Shadertoy maps onto the scene:
   none or when a `const` reads it (backlog I-09). `iChannel0`–`3` are `#define`d to the
   real samplers, so passing a sampler as a function parameter works.
 - **Buffers:** buffers run A to D whatever order the JSON lists them in.
-  Each is a float, double-buffered pass, and reading a later buffer gives
-  its previous frame, as on Shadertoy.
+  Each is a float pass. One read by itself or by an earlier buffer is also
+  double-buffered, which gives its previous frame, as on Shadertoy, and
+  32-bit unless `--half-precision` is given (D935).
 - **Audio:** `music`, `musicstream` and `mic` inputs sample a live 512x2
   audio texture with Shadertoy's layout (`strobe_ShadertoyAudio`).
 - **Cube maps (D553):** a `cubemap` input is a scene `CUBEMAPS` entry,
@@ -165,7 +166,7 @@ STROBE_REQUIRE_HEADLESS_GL=1 cargo test -p strobe-shadertoy   # fail instead of 
   `strobe-scene`'s typed pass writes it out when the scene is assembled,
   on every dialect (D199).
 - **Output rules (D95).** The output is byte-identical for the same input,
-  and the write is atomic.
+  and a scene is never left half written.
 
 ## Status and known gaps
 
@@ -204,8 +205,6 @@ IDs given here; a gap with no ID is by design, with its decision named.
   pass is kept (`KEEP_ON_RESIZE`), while the `st_frame` pass beside it
   restarts with the buffers it feeds, so `iFrame` is back at 0 when they
   were wiped (D495).
-- An import's feedback buffers ask for 32-bit floats (D935); what that costs
-  on the T480 is not recorded (backlog I-10).
 - **Verified so far:** all eleven fixtures render on llvmpipe in both
   dialects, and the first nine on the T480 (Task 11) and TORNADO (T1),
   native and ANGLE.

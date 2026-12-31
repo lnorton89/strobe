@@ -29,7 +29,7 @@ loop ticks.
 |---|---|
 | `Playlist`, `Section`, `Cue`, `CueSettings` | The authored model. Every inheritable field is an `Option`. `SceneRef`, `TransitionSpec` / `TransitionKind` (cut, crossfade, fade-through-black, custom shader), `AdvanceMode`, `LoopMode`, `WallClockAnchor`, `ShuffleSpec`. |
 | `DurationSpec` | The duration grammar: `90s`, `1:30`, `3m`, `1h30m`, `32 bars`, `rand(2m, 4m)`. |
-| `resolve()`, `ResolvedCue`, `identity()`, `distinct_scenes()` | Flatten cue, section, playlist and built-in defaults (180 s, timer, 2 s crossfade) into cues with nothing optional but the palette, where none named keeps the one in force (D1272); `distinct_scenes` is the list to precompile (enabled cues, first-use order). |
+| `resolve()`, `ResolvedCue`, `identity()`, `distinct_scenes()` | Flatten cue, section, playlist and built-in defaults (180 s, timer, 2 s crossfade) into cues whose timing and transition are always decided; a preset, a media source, recorded moves and a palette stay optional, and no palette keeps the one in force (D1272); `distinct_scenes` is the list to precompile (enabled cues, first-use order). |
 | `inspect::summarize`, `set`, `reset`, `Field`, `Source`, `Shared` | The authoring view (D714): each field a cue card edits is overridden or inherited from a named level, a selection's fields are shared or mixed, and one field is set or reset on many cues at once, all or nothing. |
 | `parse::parse`, `write::to_toml`, `file::load` / `save` | The TOML format. Errors carry line, column and the offending text, and unknown keys are errors. Saving over an existing file keeps its comments and layout where the content still matches (`merge::keep_layout`, D231). |
 | `CueMoves`, `Lane`, `moves::Thinner` | The control moves recorded into a cue (D1300): a lane of timed points per control, in seconds or beats, its value at a time, and the thinning of a hand's samples to a few points as they arrive. |
@@ -155,8 +155,8 @@ IDs given here; a gap with no ID is by design, with its decision named.
   otherwise, which counts bars from the grid's origin (D75, D233). The app
   calls `clock.audio_event()` for drops and breakdowns (D226) and song
   changes (D237; heard once a frame by the app's `song` module, D489),
-  tested on synthetic audio and not yet on real music (backlog P-01, P-02,
-  M-05). Its bar lines come from the analyser's own beat grid (D1128): a
+  measured on one real track (D1231 to D1233) and not yet on real sets
+  (backlog P-01, P-02, M-05). Its bar lines come from the analyser's own beat grid (D1128): a
   grid that steps back is waited out, never counted twice.
 - `[shuffle]` supplies the seed for `rand(a, b)` durations and generator
   defaults; it does not reorder authored cues at run time (D73).

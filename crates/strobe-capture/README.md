@@ -1,7 +1,7 @@
 # strobe-capture
 
 Webcams for `syn_Media` (backlog M-04, D528). It lists the cameras the
-system sees, opens one by name at 720p, reads its pictures on a thread of
+system sees, opens one by name as near 720p as it offers, reads its pictures on a thread of
 its own, converts each to RGBA and hands it to a `Sink`. A watchdog covers a
 read that never returns, and the camera is reopened by name when it comes
 back. It never touches GL.
@@ -27,7 +27,7 @@ back. It never touches GL.
 | `Sink` | `buffer`, `put(Picture)`, `failed(&Failure)` once per outage, `recovered`, and `wanted`, which stops the threads when it says no; `kind` names the source in logs and failures (`camera` unless the host says otherwise, D575). |
 | `Picture` | RGBA8, bottom row first (GL's order), with the time it was read. |
 | `Cause`, `Failure` | Why a camera shows nothing (not found, unplugged, stalled, in use, blocked, unreadable, unsupported) and the action line a person reads. |
-| `format::pick`, `Offer`, `PixelFormat` | Which of a camera's formats to ask for: 720p30 uncompressed first. |
+| `format::pick`, `Offer`, `PixelFormat` | Which of a camera's formats to ask for: the size nearest 720p, then uncompressed before compressed, then the rate nearest 30. |
 | `convert::to_rgba` | YUY2, NV12, MJPEG, grey, RGB and BGR (a camera's), and RGBA and BGRA (Spout's and NDI's, D575) to RGBA, flipped, into a reused buffer. |
 | `Backend`, `Stream`, `Timing`, `start_with` | The seam the tests use: a fake camera and short times. |
 

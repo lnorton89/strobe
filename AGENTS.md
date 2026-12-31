@@ -1,7 +1,7 @@
 # Strobe agent instructions
 
-Read [`CLAUDE.md`](CLAUDE.md) first. It holds the commands, the rules
-the build enforces, and the map of planning docs.
+Read [`CLAUDE.md`](CLAUDE.md) first. It is the hub: what every session
+needs, and one line on each page. Open the one your task is about.
 
 Before you finish a piece of work:
 

@@ -53,7 +53,8 @@ docs/BENCHMARKS.md. No allocation and no `glGet*` per frame. Otherwise "n/a". --
 - [ ] `docs/STATUS_AUDIT.md` (ticked only with evidence; hardware items left unticked)
 - [ ] Crate README "Status and known gaps" (each gap names `backlog X-NN`, `Qnn` or "by design")
 - [ ] `docs/COMPATIBILITY.md` (Synesthesia or Shadertoy behaviour changed)
-- [ ] `docs/decisions/D<n>.md` and its line in `docs/DECISIONS.md`
+- [ ] `docs/decisions/D<n>.md`, and a note at the top of any decision it overturns
+- [ ] The page that owns the topic, and `docs/USER_GUIDE.md` for a setting
 - [ ] None needed, because:
 
 ## Risks and what is left

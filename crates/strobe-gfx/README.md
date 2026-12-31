@@ -34,7 +34,7 @@ adaptive render scale.
 
 ## The unsafe boundary
 
-This rule comes from [`CLAUDE.md`](../../CLAUDE.md) and is checked by
+This rule comes from [`CONTRIBUTING.md`](../../CONTRIBUTING.md) and is checked by
 `strobe-conventions`:
 
 - `unsafe` lives only in `crates/strobe-gfx/src/gl/` (the other permitted places are `crates/strobe-diag/src/native.rs` and
@@ -216,7 +216,7 @@ IDs given here; a gap with no ID is by design, with its decision named.
   `09-sdf-cathedral` at full render scale. Adaptive resolution avoids it and
   context recovery (D66) is built. T480 Task 8 ran it on real WGL with
   injected losses: a native rebuild, the ANGLE fail-over and the give-up.
-  A real driver reset has now been seen: the RX 580 recovers on both backends and restarts a frozen native show (D983, D984); the T480 rebuilds on ANGLE, but on native GL a hang in the playing scene with the output hidden stops the show with no error, and the fix (#403) is not merged (backlog R-07). The cause of the first T480 failure was never confirmed.
+  A real driver reset has now been seen: the RX 580 recovers on both backends and restarts a frozen native show (D983, D984); the T480 rebuilds on ANGLE, and on native GL a silent loss is noticed too, whether or not a frame is drawn, and a context that cannot be rebuilt restarts Strobe (D1170). A hang recovers there with the output shown, hidden or minimised; what is left is in backlog R-07. The cause of the first T480 failure was never confirmed.
 - Cube maps load (D185) and `syn_Media` shows a still or an image sequence
   (D186), verified on llvmpipe in both dialects and, for media per cue and
   by hand, on the T480 (Tasks 26 and 27). A webcam shows through `live`

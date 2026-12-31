@@ -1,23 +1,23 @@
 # Release plan: v0.1.0, the first tag
 
-[↑ Docs index](README.md)
+[↑ Docs index](../README.md)
 
 > **Historical.** This sequenced the first tag around checks the release
 > workflow had never run. Later releases follow the order in
-> [CONTRIBUTING.md](../CONTRIBUTING.md) ("Releasing"); the open steps here
+> [CONTRIBUTING.md](../../CONTRIBUTING.md) ("Releasing"); the open steps here
 > (5 and on) are tracked as R-03 and R-04 in
-> [IMPLEMENTATION_BACKLOG.md](IMPLEMENTATION_BACKLOG.md).
+> [IMPLEMENTATION_BACKLOG.md](../IMPLEMENTATION_BACKLOG.md).
 
 **Scope.** A first, *internal* tag of Strobe for the owner and a small set of
 testers on the T480 and TORNADO. It is not a "release-ready" claim: the
 validation that stays open (below) is recorded as known limitations, not
 closed. The full product-facing bar is gate **G6** in
-[IMPLEMENTATION_BACKLOG.md](IMPLEMENTATION_BACKLOG.md); this plan exists to put
+[IMPLEMENTATION_BACKLOG.md](../IMPLEMENTATION_BACKLOG.md); this plan exists to put
 a real archive in a tester's hands and to prove the release machinery on a tag
 for the first time.
 
 This plan does not replace the release order in
-[CONTRIBUTING.md](../CONTRIBUTING.md) ("Releasing"). It sequences that order
+[CONTRIBUTING.md](../../CONTRIBUTING.md) ("Releasing"). It sequences that order
 around the checks the first tag has never exercised.
 
 _Last updated: 2026-10-14. **v0.1.0 is cut and published.** Steps 0-3 and the
@@ -32,8 +32,8 @@ publish are done; steps 4 and 5 await a clean machine and the T480._
 | `[workspace.package] version` | `0.1.0` — the tagged version. No bump was needed (see step 2). |
 | `CHANGELOG.md` | Generated: 318 entries under `[0.1.0]`, `Unreleased` empty. |
 | `release.yml` | Ran end to end for the first time: draft, Windows build and publish all green (run 38495718734). Q12 is resolved. |
-| Decision record | [DECISIONS.md](DECISIONS.md) D270. |
-| Code signing | None. Attested build provenance is the supply-chain proof, and SmartScreen will warn on a fresh download ([USER_GUIDE.md](USER_GUIDE.md)). |
+| Decision record | [DECISIONS.md](../DECISIONS.md) D270. |
+| Code signing | None. Attested build provenance is the supply-chain proof, and SmartScreen will warn on a fresh download ([USER_GUIDE.md](../USER_GUIDE.md)). |
 
 ## Definition of done
 
@@ -154,7 +154,7 @@ the published archive from its own folder, against a fresh
 Three bugs found here are fixed on master: the screenshot hang without a
 painted desktop, the invisible fatal-error box, and the all-black bench.
 
-*Evidence:* [hardware/MINIPC.md](hardware/MINIPC.md).
+*Evidence:* [hardware/MINIPC.md](../hardware/MINIPC.md).
 
 ### 5. Crash symbolication from the released archive (R-04) — **done on the v0.2.0 archive (T480 Task 50, 2026-10-27)**
 
@@ -163,11 +163,11 @@ painted desktop, the invisible fatal-error box, and the all-black bench.
 - [x] `cargo xtask symbolicate` with the `-symbols.zip`'s PDB names functions and
   `file:line`: `strobe_app::fault::recurse()` at `fault.rs:170` and `:173`.
 - [x] Audit the report text: no secret, token, API key or path leaks
-  ([DEBUGGING.md](DEBUGGING.md)). None found; the T480 has no paired remote
+  ([DEBUGGING.md](../DEBUGGING.md)). None found; the T480 has no paired remote
   or trust file, so R-04 keeps that audit open on a machine that does.
 
 *Accept:* a symbolic thread from the *downloaded* archive, recorded in
-[hardware/T480.md](hardware/T480.md).
+[hardware/T480.md](../hardware/T480.md).
 
 ### 6. Docs and release notes for testers — partially done
 
@@ -178,8 +178,8 @@ painted desktop, the invisible fatal-error box, and the all-black bench.
   in the published release body, which is the right place: `CHANGELOG.md` is
   generated and its released sections are rewritten, so prose does not survive
   there.
-- [ ] Check [USER_GUIDE.md](USER_GUIDE.md)'s install steps against the actual
-  archive, and that [BUG_REPORTING.md](BUG_REPORTING.md) and the issue forms ask
+- [ ] Check [USER_GUIDE.md](../USER_GUIDE.md)'s install steps against the actual
+  archive, and that [BUG_REPORTING.md](../BUG_REPORTING.md) and the issue forms ask
   for what a binary-only tester can provide (no debugger, no Cargo).
 
 ### 7. Publish and hand off — published, hand-off pending
@@ -191,8 +191,8 @@ painted desktop, the invisible fatal-error box, and the all-black bench.
 
 ## Not blocking v0.1.0 — recorded as known limitations
 
-Each of these is open in [STATUS_AUDIT.md](STATUS_AUDIT.md) or
-[IMPLEMENTATION_BACKLOG.md](IMPLEMENTATION_BACKLOG.md), and each is named in
+Each of these is open in [STATUS_AUDIT.md](../STATUS_AUDIT.md) or
+[IMPLEMENTATION_BACKLOG.md](../IMPLEMENTATION_BACKLOG.md), and each is named in
 the published release's "Known limitations" section.
 
 | Item | Backlog | Why it can wait |
@@ -208,14 +208,14 @@ the published release's "Known limitations" section.
 
 ## Evidence recorded
 
-- **R-05** closed in [IMPLEMENTATION_BACKLOG.md](IMPLEMENTATION_BACKLOG.md),
+- **R-05** closed in [IMPLEMENTATION_BACKLOG.md](../IMPLEMENTATION_BACKLOG.md),
   with the archive hash, checksums and attestation output.
-- **Q12 resolved** in [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) (as R14).
-- [ROADMAP.md](ROADMAP.md) item 9 ticked; Phase 0's "a tagged release has not
+- **Q12 resolved** in [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md) (as R14).
+- [ROADMAP.md](../ROADMAP.md) item 9 ticked; Phase 0's "a tagged release has not
   been run" corrected.
-- The P2 release bullet in [STATUS_AUDIT.md](STATUS_AUDIT.md) ticked with the
+- The P2 release bullet in [STATUS_AUDIT.md](../STATUS_AUDIT.md) ticked with the
   same evidence.
-- **[DECISIONS.md](DECISIONS.md) D270** for the choices this release made
+- **[DECISIONS.md](../DECISIONS.md) D270** for the choices this release made
   (publish now as `latest` with the open work named, no version bump, the
   section written before the tag, the mirror instead of a fork).
 

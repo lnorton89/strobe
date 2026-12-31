@@ -51,7 +51,8 @@ wasm-bindgen --target web --no-typescript --out-dir site/public/generated/engine
   on the app's 64x36 asynchronous readback (D162); WebGL2 cannot map a
   buffer, so the read is `getBufferSubData` once the fence has signalled.
   Presets are `presets/<name>.json` text, captured and applied by
-  `strobe_scene::preset` with the scene channel only.
+  `strobe_scene::preset` with the scene and meta controls, and the picture
+  behind `syn_Media` (D841).
 - **Generate controls runs between frames** (D558). The app measures in a
   worker process; a tab has one context and no such worker, so the page takes
   one `strobe_autocontrol::Job` step per animation frame and the scene keeps

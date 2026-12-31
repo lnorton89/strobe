@@ -552,9 +552,9 @@ The dates, builds and every table are in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.
 
 ## The engineering
 
-A Cargo workspace of twenty crates with enforced layers: **only the app knows
+A Cargo workspace of 22 crates with enforced layers: **only the app knows
 about everything, only `strobe-gfx` touches the GPU, and everything that can be
-tested without a GPU is.** About 280,000 lines of Rust and over 3,300 test functions.
+tested without a GPU is.** About 370,000 lines of Rust and over 4,300 test functions.
 
 ```mermaid
 flowchart TD
@@ -597,7 +597,7 @@ scene-from-image checker), `strobe-web` (the website's sandbox),
 | [`strobe-diag`](crates/strobe-diag/README.md) | Logging, structured failures, the panic hook and out-of-process crash capture |
 | [`strobe-app`](crates/strobe-app/README.md) | The `strobe` binary, the frame loop and the egui UI |
 
-The rest (`strobe-ssf-lib`, `strobe-net`, `strobe-projector`, `strobe-capture`, `strobe-forge`,
+The rest (`strobe-ssf-lib`, `strobe-net`, `strobe-projector`, `strobe-capture`, `strobe-forge`, `strobe-llm`,
 `strobe-web`, `strobe-bench`, `strobe-conventions`, `xtask`) are in
 [ARCHITECTURE.md](docs/ARCHITECTURE.md#crate-guide).
 
@@ -627,8 +627,8 @@ build and Playwright). `cargo xtask ci` runs the same commands locally, and a
 docs-only change runs just the conventions tests.
 
 **The decision log.** Every non-obvious choice is a file in
-[`docs/decisions/`](docs/decisions/), over 600 of them, numbered up to
-[D1030](docs/decisions/D1030.md), with the context, the choice, why and what would
+[`docs/decisions/`](docs/decisions/), over 800 of them, with the main ones listed
+by topic in [`DECISIONS.md`](docs/DECISIONS.md), each with the context, the choice, why and what would
 reopen it. Some of the more interesting:
 
 - **[D1](docs/decisions/D1.md): native GL through glow, not wgpu.** naga's GLSL frontend

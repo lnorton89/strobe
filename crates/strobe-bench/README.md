@@ -58,6 +58,8 @@ Every flag is defined in the clap `Cli`:
 | `--readback` | off | Instead of benchmarking, check the `textureFinalPass` readback on this context (latency, cost, a busy GPU, a resize, a lost context). Writes `readback.md` (D245). |
 | `--set NAME=VALUE` | none | Override a scene control for the run, in its own units (repeatable; a dropdown takes its index, a colour `r:g:b`): `--set steps=0 --set light_taps=0`. A scene without the control is left alone, with a warning. |
 | `--picture-load` | off | Instead of benchmarking, play a cheap scene while a scene naming a 4096-square JPEG loads behind it, once in bands (`stage_pictures`) and once whole in `finish`, and time each frame. Writes `picture-load.md` (G-10). |
+| `--decode-delay <frames>`, `--present`, `--warm-up`, `--decode-low-priority` | off | With `--picture-load`: delay the decode, end frames with the window's swap as the app does, time the driver's first-use work apart, or decode at below-normal priority (Windows) (G-10). |
+| `--cache` | off | Instead of benchmarking, load the library twice with the on-disk program cache, cold then warm, and report each total. Writes `cache.md` (G-14). |
 | `--floor` | off | Instead of benchmarking, time what a frame costs before any scene work, with a one-colour scene: the driver round trip, the audio textures' upload, the picture's size and the per-frame `glFinish`, as rows and a split. Writes `floor.md` (G-16, D933). |
 | `--post` | off | Instead of benchmarking, time the output post stage (the meta controls) at `--size`: skipped at neutral, invert alone, a palette alone, every pixel control at once, and with a palette as well. Writes `post.md` (C-01). |
 | `--deck <scene>` with `--stage <scene>` and `--mix` (0.5) | Instead of benchmarking, time the staged deck at `--size`: the live scene alone against it plus the staged scene and the compositor's mix, then the same in each blend mode. Writes `deck.md` (U-32, U-33, U-36). |
@@ -65,10 +67,11 @@ Every flag is defined in the clap `Cli`:
 | `--api desktop\|gles` | unset | Dialect for headless (desktop by default). In window mode the backend decides, and a contradiction with `--gl` is an error (D72). |
 | `--full` | off | RGBA32F instead of the default RGBA16F for `FLOAT` passes. |
 | `--shared` | off | One shared program per scene with a `PASSINDEX` uniform, instead of one specialised program per pass. |
+| `--sequence` | off | Save every timed frame as `sequence/<scene>/NNNNNN.png` under `--out`, 1/60 s apart. |
 | `--filter <text>` | none | Only scenes whose folder name contains the text. |
 | `--out <dir>` | `target/bench` | Output folder: `<scene>.png`, `contact-sheet.png`, `results.md`; or the one report a mode writes (`probe.md`, `post.md`, `share.md`, `readback.md`). |
 
-`--probe`, `--floor`, `--picture-load`, `--post`, `--deck`, `--share` and `--readback` are modes: at most one at a time.
+`--probe`, `--floor`, `--picture-load`, `--post`, `--deck`, `--share`, `--cache` and `--readback` are modes: at most one at a time.
 
 Environment: `STROBE_LOG` filters the renderer's log lines on stderr;
 `STROBE_GL_DEBUG=1` shows the driver's own messages; `STROBE_GL_TRACE=1` records
@@ -100,7 +103,10 @@ cargo run --release -p strobe-bench -- --size 640x360 --frames 10 --warmup 60
 cargo run --release -p strobe-bench -- --size 640x360 --frames 10 --warmup 60 --api gles
 ```
 
-Open `target/bench/contact-sheet.png` to check the visuals. On a machine with
+Open `target/bench/contact-sheet.png` to check the visuals. Frames are a pure
+function of time (fixed `dt`, synthetic 120 BPM audio), so two runs give
+identical images. `--api gles` compiles every scene in the GLSL ES dialect that
+the ANGLE path uses. On a machine with
 no GPU the context is llvmpipe: the timings are CPU rasterisation, but the
 ranking between scenes and the before/after delta of a change are meaningful.
 `cargo test -p strobe-bench` runs the unit tests: the argument parsing, the

@@ -198,7 +198,8 @@ In each crate README's "Status and known gaps", a bullet that says something
 is missing, unverified or still to do (the words are `GAP_PHRASES`) must
 name a backlog item (`backlog R-01`), an open question (`Q10`) or "by
 design" with its decision, and every backlog ID cited must be an item in
-`docs/IMPLEMENTATION_BACKLOG.md` (D490). Every crate README must also have the
+`docs/IMPLEMENTATION_BACKLOG.md` or in its ledger,
+`docs/ledger/IMPLEMENTATION_BACKLOG.md`, and in only one of them (D490, D1376). Every crate README must also have the
 section (D932): one without it passed this check vacuously.
 
 **Fix:** add the item's ID, or open one in the backlog first; a gap that is

@@ -9,8 +9,8 @@ whether it was approved and built; the decisions that came out of them are in
 
 | Page | Item | What it is |
 |---|---|---|
-| [angle-backends.md](angle-backends.md) | G-03 follow-up | ANGLE's other backends as Strobe's second backend. |
-| [c01-meta-stage.md](c01-meta-stage.md) | C-01 | The meta stage as Synesthesia draws it; approved and built (D578). |
+| [angle-backends.md](../archive/angle-backends.md) | G-03 follow-up | ANGLE's other backends as Strobe's second backend. |
+| [c01-meta-stage.md](../archive/c01-meta-stage.md) | C-01 | The meta stage as Synesthesia draws it; approved and built (D578). |
 | [c01-media-group.md](c01-media-group.md) | C-01, part two | The media group, Alpha Channel and the last ranges (proposal). |
 | [m04-webcam.md](m04-webcam.md) | M-04 | Webcam input behind `syn_Media`; built (D528 to D530). |
 | [m06-ndi-spout.md](m06-ndi-spout.md) | M-06 | NDI and Spout output. |

@@ -130,9 +130,10 @@ once reached; the scene that stands is still written (D937).
    report still goes (D1194).
 5. Every round is written to `<out>/rounds/<n>/` with its check in
    `check/`; the scene that stands is written to `<out>/` with
-   `forge-log.md`. Each of the two files is written beside its place and
-   moved into it, so a stopped run or a full disk leaves the scene that was
-   there, never part of one (D1194).
+   `forge-log.md`. Both files are written beside their places and synced
+   before either is moved in, so a full disk leaves the scene that was there and
+   neither file is ever half written (D1194). They are moved one after the other:
+   a failure between the two leaves the new first file with the old second one.
 
 `--provider` picks who answers (D600): `anthropic` (the default, the Messages
 API), `openai` (Chat Completions, default model `gpt-5`) or `google`

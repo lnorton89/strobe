@@ -73,6 +73,69 @@ cargo xtask package-check <zip> --symbols <zip>  # unpack outside the checkout a
 cargo xtask rc --zip <zip> --symbols <zip>    # the release-candidate harness for the T480: draw, crash, symbolicate, evidence.json
 ```
 
+### The commands behind the lanes
+
+The same work without `xtask`, and the other commands a change needs:
+
+```bash
+cargo xtask ci [lanes] [--strict]                         # what CI runs, as lanes (D533); `doctor` lists what can run here
+cargo xtask changelog [--check | --release vX.Y.Z]       # CHANGELOG.md is generated; never hand-edit it
+cargo xtask nightly-notes --to <commit> [--from <commit>]  # what changed in a nightly, as its release page says it (D1370)
+cargo xtask bench -- --size 1280x720                      # strobe-bench in release; args forwarded
+cargo xtask corpus -- --library <dir>                     # load+compile+render every scene (scripts too), both dialects
+cargo xtask symbolicate <crash.dmp>                       # minidump -> stack with function names and file:line
+cargo run --profile release-fast -p strobe-forge -- check <scene> --reference <photo>   # frames, gates, timing, controls (D562)
+cargo xtask brand [--check]                               # icon PNGs + .ico from assets/brand/*.svg
+cargo xtask credits [--check]                             # THIRD_PARTY.md (About's credits) from git + Cargo.lock (D491)
+cargo xtask decisions                                     # docs/DECISIONS_BY_AREA.md, the decisions by crate; not committed (D539, D851)
+cargo xtask rc --zip <zip> --symbols <symbols.zip>        # release-candidate harness on a real Windows machine (D537)
+cargo run --profile release-fast -p strobe-app            # optimised and incremental: iterate with this, not --release (D487)
+cargo test --workspace --all-features                     # everything
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo fmt --all -- --check
+cargo clippy -p strobe-io --no-default-features --all-targets -- -D warnings   # Linux; the build with MIDI off
+cargo clippy -p strobe-llm --no-default-features --all-targets -- -D warnings    # the LLM types without their HTTP client
+cargo clippy -p strobe-forge --no-default-features --all-targets -- -D warnings  # the forge without its LLM client
+cargo clippy -p strobe-web -p strobe-gfx --no-default-features --target wasm32-unknown-unknown -- -D warnings   # Linux; the browser engine (D544, D552)
+cargo clippy --workspace --exclude strobe-script --exclude strobe-app --exclude strobe-shadertoy --exclude strobe-forge --exclude strobe-llm --all-targets --all-features --target x86_64-pc-windows-msvc -- -D warnings
+cargo clippy -p strobe-shadertoy -p strobe-forge -p strobe-llm --no-default-features --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+cargo run --release -p strobe-bench -- --size 1280x720     # benchmark + frames
+```
+
+All of these pass on `master`, and CI enforces them. A warning is
+a build failure. CI's jobs run `cargo --locked xtask ci --strict <lanes>`,
+so `cargo xtask ci` runs the same commands: the lanes `fmt`, `lint`
+(actionlint and shellcheck on Linux, PSScriptAnalyzer on Windows, D541),
+`check` (clippy; on Linux also `strobe-io`, `strobe-audio`,
+`strobe-shadertoy`, `strobe-llm`, `strobe-forge` and `strobe-output` without their
+default features, `strobe-web` and `strobe-gfx` for wasm32, rustdoc and the Windows
+cross-check), `test`, `deny`, `generated`
+(changelog, release notes, brand, credits), `render` (Linux: Xvfb, the scene
+library and the corpus gate, D534), `build` (Windows: the optimised
+binaries), `package` (Windows: the release zip, unpacked and checked,
+D537) and `site` (the website: lint, types, unit tests, the static build
+with its wasm engine, then the Playwright suite as an `e2e` step and the
+`/play` smoke test on its own, D552, D863), with each host's
+policy in `crates/xtask/src/ci.rs` (D533). On Linux and Windows CI runs
+`test` in jobs of its own, dealt over two runners each with
+`test --nextest --shard N/OF` (D1361).
+`conventions` runs the conventions tests alone, which is all a docs-only
+pull request runs (D531). A
+step that does not apply here says `n/a`; one whose tool is missing says
+`MISSING` and makes the run "partial", and `--strict` fails it. A dependency that arrives or leaves, or a new
+contributor, needs `cargo xtask credits` and the regenerated
+`THIRD_PARTY.md` committed.
+
+The Windows cross-check excludes `strobe-script`, and `strobe-app` with
+it because the app depends on the script crate. `strobe-shadertoy`, `strobe-llm` and
+`strobe-forge` are checked separately without their `net` and `llm` features, whose TLS
+(`aws-lc-rs`, D867) also compiles C for MSVC (D110); `cargo xtask ci` runs both steps. QuickJS is C, and
+compiling it for MSVC needs the Windows SDK, so only a real Windows build
+checks those two for Windows: CI's `windows` job, or the T480. The app has
+little `#[cfg(windows)]` code of its own (`dialog.rs`, `link_helper.rs`); its
+other Windows branches are `cfg!` values, which every host type-checks. Keep it
+that way.
+
 Flags, from the clap definitions:
 
 - `ci`: lanes (any of `all`, `doctor`, `fmt`, `check`, `test`, `deny`,
@@ -121,8 +184,8 @@ the run "partial" and fails it under `--strict`: the Windows clippy when the
 x86_64-pc-windows-msvc`; `rust-toolchain.toml` lists the target), and
 `cargo-deny` when it is not installed (`cargo install cargo-deny --locked`).
 The Windows step is `n/a` on a host that is already that target. It excludes
-`strobe-script` and `strobe-app` (D63), and `strobe-shadertoy` and
-`strobe-forge`, which a second step checks without their TLS features (D110).
+`strobe-script` and `strobe-app` (D63), and `strobe-shadertoy`, `strobe-llm`
+and `strobe-forge`, which a second step checks without their TLS features (D110).
 A step that runs past its timeout is stopped with everything it started.
 
 `CHANGELOG.md` is generated: never edit it by hand. The release order is in

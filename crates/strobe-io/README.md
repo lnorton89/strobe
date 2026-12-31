@@ -13,7 +13,8 @@ test with no device.
 - **Depends on:** `strobe-scene` (for `ControlBank`, the script API's name
   matching and presets), `rosc` (OSC 1.0), `midir` (behind the `midi` feature,
   on by default), `gilrs` (behind `gamepad`, on by default; Windows and macOS
-  only, D1320), `serde`, `serde_json`, `thiserror`, `log`.
+  only, D1320), `strobe-net` for its
+  sockets (D1143), `serde`, `serde_json`, `thiserror`, `log`.
 - **Depended on by:** `strobe-app`, whose `remote` module owns the workers and
   drains them once per scene frame ([`ARCHITECTURE.md`](../../docs/ARCHITECTURE.md),
   frame step 1b).
@@ -28,7 +29,7 @@ test with no device.
 
 | Item | What |
 |---|---|
-| `message::parse`, `MidiMessage`, `device_key` | Raw MIDI bytes into note on/off, CC, pitch bend, program change; everything else (clock, sysex, aftertouch, channel-mode controllers, malformed) is `None`. `device_key` strips ALSA's `20:0` and WinMM's `2- ` so a device keeps its name across a replug. |
+| `message::parse`, `MidiMessage`, `device_key` | Raw MIDI bytes into note on/off, CC, pitch bend, program change; everything else (clock, sysex, aftertouch, channel-mode controllers, malformed) is `None`. `device_key` strips ALSA's `20:0` and WinMM's `2- ` so a device keeps its name across a replug. MIDI clock is read apart from this, through `Hub::midi_clock()` (P-20). |
 | `osc::decode`, `osc::nesting_ok`, `osc::builtin_target` | A datagram into messages, bounded (bundle depth 4, 256 messages, 8 arguments); the built-in `/strobe/...` address space and Synesthesia's aliases. |
 | `gamepad`, `pad_worker` | `PadAxis`, `PadButton`, the dead zone and the mode of a stick (D1321, D1322); the worker that owns gilrs behind the `Driver` trait, and keeps a pad's name across a replug (D1323). |
 | `Hub` | `start(&midi, &osc, &pads)`, `start_with` (a pad driver of the caller's, for tests), `set_osc`, `set_midi`, `set_pads`, `rescan_midi`, `drain(max, &mut events)`. Three threads, one bounded queue, `try_send` so a driver callback never blocks (D171). |

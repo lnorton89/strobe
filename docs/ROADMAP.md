@@ -8,7 +8,8 @@ in [decisions/](decisions/), the evidence-based gap list in
 [STATUS_AUDIT.md](STATUS_AUDIT.md), and real-hardware results in
 [hardware/T480.md](hardware/T480.md). There is no "last updated"
 summary line: every branch edited it, so every merge conflicted there
-(D531). `git log docs/ROADMAP.md` is this file's history.
+(D531). `git log docs/ROADMAP.md` is this file's history, and merged work is in
+its [ledger](ledger/ROADMAP.md).
 
 ## Now
 
@@ -51,23 +52,13 @@ interaction on the owner's live setup.
 
 ### In flight
 
+Work with something left that no backlog item holds. When an entry has nothing
+left, or the backlog holds the rest, move it to the
+[ledger](ledger/ROADMAP.md) in the same change (D1376).
+
 - **Where the tempo comes from (D1364, 2026-12-27).** Auto, Tap, Manual and MIDI,
   with steps, in the transport strip and in Settings; a tap no longer holds until
   a restart. By tests. Next: with live music.
-
-- **Controls and output on one screen (D1368, 2026-12-27).** Side by side, or the
-  output in a corner, and either kept on top. Measured on Windows 11 at 2560x1440.
-  Next: other desktops (U-43).
-
-- **A sidebar that collapses, and interface settings (D1367, 2026-12-27).** The
-  sidebar shows icons alone when asked and opens under the pointer. A clock, the
-  help bar, tooltips, the view Strobe opens on and whether it starts maximised
-  are settings. By tests and screenshots.
-
-- **Themes and the Settings layout (D1365, D1366, D1369, 2026-12-27).** From the
-  owner's list. Ten more themes, cards that show the window in a theme under the
-  pointer, and controls to change each. Settings has two columns, icons and
-  shorter words. By tests and screenshots.
 
 - **A show run from one screen (D1356, D1357, 2026-12-27).** A right click on the
   live preview keeps the output above every other window, and the controls beside
@@ -97,38 +88,6 @@ interaction on the owner's live setup.
   Aurora reference frames were refreshed from CI and the sandbox generation test
   bakes out Silicon Atlas controls. Next: tune by eye and ear with real music.
 
-- **Nightly builds (D1370, 2026-12-27).** A pre-release of `master`'s newest
-  commit that CI passed on, each night something that ships changed, with a list of
-  what changed since the last nightly and the last release, linked to pull requests
-  and commits. The changelog and release notes link theirs too. Built and tested
-  here with a stand-in for GitHub; the workflow has not run yet (R-26).
-
-- **Pause and step (D1342, D1343, 2026-12-24).** P stops a scene that runs by
-  itself on its frame (time, script, audio uniforms and feedback), O draws the
-  next one, and an Editor reload while paused comes back at the same instant.
-  A playlist keeps Hold. By tests on headless Mesa; the T480 check is U-38.
-- **One set of LLM clients for the forge and the app (D1284 to D1286,
-  2026-12-24).** The forge's Anthropic, OpenAI and Google clients are now
-  `strobe-llm`, with streamed text to a callback, cancel, typed errors,
-  OpenRouter, Ollama and custom-server presets and model lists. The forge
-  behaves as before. Tested on Linux against loopback mock servers. Left: real
-  servers (I-07, I-17) and the app's chat panel that will use it.
-- **Palettes (D1270 to D1273, D1345 to D1347, 2026-12-24).** The whole output in up to five
-  colours: ten built in, the operator's own, or five taken out of a picture.
-  A step of Strobe's own after Limit Colors, which is unchanged; off it costs
-  nothing. Presets and cues name one, Palette Amount maps and reacts like any
-  control, and `next_palette` steps through them. They fade with the picture, the
-  phone page chooses one, and their colours are changed in the picker, seen on
-  the output as they are. Left: timings on an old Intel GPU (U-37).
-- **A suggested reaction is accepted with one click (D1348, 2026-12-24)** in the
-  review of generated controls (U-35).
-- **On Windows Strobe listens to what the computer plays unless another input is
-  chosen (D1340, 2026-12-23).**
-- **Audio that follows the music and nothing else (D1227 to D1233, 2026-12-23).** No
-  made-up beat with no input or in a quiet room; quiet parts stay quieter than the drop;
-  beats 17 ms sooner; the bar line learned from where sections begin; a stop before the
-  drop told from a new song; and settings for all of it, saved. Measured on one real track
-  and cuts of it besides the 24 generated ones. Left: more real music (P-01, P-02, M-05).
 - **The operating-system sweep (D1290 to D1293, 2026-12-23).** A shutdown or a
   log-off of Windows saves and closes like any exit; a fullscreen output whose
   projector goes leaves the operator's screen and returns with it; saves wait for
@@ -139,220 +98,22 @@ interaction on the owner's live setup.
   refused, windows rebuilt after a lost context come back where they were last
   up, and a folder Explorer cannot open is said. Not checked: two monitors, or
   two scales, on a real desk.
-- **A sweep of every setting (D1260 to D1268, 2026-12-23).** The render scale,
-  adaptive resolution, the output's monitor, the browser listener and the Remote
-  page's fields are kept across a restart; a flag no longer ends up in the saved
-  settings; the interface size survives a lost graphics context; two copies
-  running at once, a failed save and a newer build's keys lose nothing. Four
-  tests hold every new setting to being saved and findable. By tests and real
-  runs on Windows.
-- **A frequency window of one's own (D1330 to D1332, 2026-12-24).** A sixth band
-  the operator sets over the live spectrum, or with five quick picks, for controls
-  to react to. No uniform changes. Its edges are saved, and can be mapped. Left:
-  real music, and the window in place of a scene's own bands (U-35).
-- **Game controllers (D1320 to D1324, 2026-12-23).** Xbox, PlayStation and
-  Switch pads are a control source beside MIDI and OSC, learned the same way. A
-  stick pushes a control and leaves it where it is let go, or follows if asked;
-  a trigger follows; buttons do what MIDI pads do. A pad pulled out stops what it
-  was moving, and works again when it is back. Tested with a scripted pad.
-  Left: a real one, Linux, and use while another program is in front (P-31).
-- **The website's sandbox hears another tab (D1280, 2026-12-23).** In Chrome and
-  Edge on a computer, `/play` takes the sound of a browser tab, so music playing
-  there moves the scene. The picture is stopped at once, and nothing leaves the
-  page. Not deployed. Left: the browser's own picker by hand (W-12).
-- **Blend modes for the staged deck (D1325 to D1327, 2026-12-23).** The staged
-  scene can be laid over the live one with Screen, Add, Multiply or Mask as well
-  as mixed, over a running playlist too, from the strip, a mapped controller or
-  `/strobe/deck/mode`; the choice is saved. Changing it compiles nothing and Mix
-  costs what it did. Left: the cost on the T480, and a real controller (U-36).
-- **Any control reacts (D1219 to D1224, 2026-12-23).** Right-click a control and
-  it moves with a band, an event (beat, downbeat, drop, breakdown, new song) or an LFO, with
-  attack, release and amount, round the value the operator set, which nothing
-  else ever sees move. A hit or an event can also push it one step along and leave
-  it there, a hue a little further round on each beat (D1358, D1359, 2026-12-27,
-  lnorton89/strobe#470). Saved in presets. Forty reacting controls cost 0.8
-  microseconds a frame on the RX 580 desktop and none costs nothing. Verified there with
-  synthetic audio through the real window, and in both GL dialects on Mesa.
-  Left: a listen with real music, the remotes, a reaction per cue (U-35).
-- **A cue replays recorded control moves (D1300 to D1308, 2026-12-23).** *Record
-  moves* on the Playlist page, or its command on a key, a pad or OSC, records
-  what the operator does with the controls into the cue that is playing; the cue
-  makes the same moves each time, in beats when it counts them. A touched
-  control is the operator's until the cue ends, a reaction pushes round the
-  replayed value, and a crash resumes in the middle of a sweep. By tests, on
-  headless GL too, and over OSC in the real window on the RX 580 desktop. Left:
-  a run with a real controller and music, and a timeline editor (P-32).
+
 - **AI provider settings (D1354).** *Settings > AI* takes a provider, model,
   address, token budget and the person's own API key, kept in the system's
   credential store, with List models and Test connection. Tested against
   loopback servers, and the Windows 10 Credential Manager round trip with a
   throwaway value; no real provider or key has been used, and the Keychain and
-  Secret Service are untried. The Editor assistant (below) uses it.
-- **Pinned code in the Editor (D1328, D1329, U-39).** Several parts of a
-  scene's code can be pinned, by button or Ctrl+Shift+P, and the code has line
-  numbers. This is what the planned assistant will refer to. Verified headless
-  on Mesa only; not yet tried on Windows.
-- **The Editor assistant's engine (D1355, U-40, 2026-12-26).** A conversation
-  with a model on a worker thread, the prompts, a search-and-replace reply
-  format, and a proposal that changes the tabs only when accepted, with undo.
-  By tests with a scripted model; no real provider yet.
-- **The Editor assistant's chat panel (D1360, U-40, 2026-12-27).** A side tab
-  beside the code: pins go with a message, the reply streams, and its edits are
-  a diff to accept or discard, with Pause at its head. By tests with a scripted
-  model and headless pictures; not yet used in a real window or with a real
-  model.
-- **Small open items (D1179 to D1181, 2026-12-22).** An anchored show that plays
-  once starts again every day (P-28); an NDI sender goes black on its next frame
-  and a slow one is no longer two of its own frames late (M-13); a scene's script
-  on the website cannot send the page a message, and the host's are measured
-  (W-11); a 14-bit fader's second controller counts as taken (P-30). By tests.
-- **Fixes from a review of every part (#377 to #410, D1141 to D1174,
-  2026-12-21 to 2026-12-22).** A show: an edit or a lost context no longer
-  changes blackout, hold, the staged scene or the cue; another playlist opens
-  at its first cue; a woken anchored show goes back to its schedule; bars keep
-  to the music across a tempo jump, a change of source and a MIDI clock.
-  Controllers and the network: held buttons are let go on unplug, a macro held
-  from a phone is always let go, timed reads on Windows lose no data, and a
-  projector is not commanded twice. Scenes and imports: a Replace keeps what a
-  person added, a deeply nested shader no longer ends Strobe, large passes
-  share one memory budget, a compile that never finishes sets its scene aside.
-  Logs, the support bundle, the website's content policy and its pages, and CI
-  have their fixes too. Checked by tests, and where a decision says so on an
-  RX 580; the backlog's entries say what still needs a machine or a person.
-- **The T480 on 2026-12-21 (#392, #399).** A four-hour soak over 116 scenes ran
-  with no context lost and flat memory (backlog P-03), the frame's floor is 0.5
-  to 1.1 ms (G-16), and the five scenes of D1151 and D1152 are 20 to 49% faster
-  there (BENCHMARKS.md, `hardware/T480.md`).
+  Secret Service are untried. The Editor assistant
+  ([ledger](ledger/ROADMAP.md#the-editor-assistants-engine)) uses it.
+
 - **A show walked through (D1153, D1154).** The staged deck's strip is under
   every view, the preview says OUTPUT HIDDEN while nobody sees the output, Back
   returns from a wrong scene, and a playlist can be built from a card's menu
   and saved through a dialog, which was driven on Windows through cancel, a
   folder with no write access, an existing file and names with no ending or
   another (D1172). A person has still to see that it opens in front of Strobe.
-- **A show wakes a display that is off (D1167).** Windows composes at a third
-  to a half of the refresh rate while the display is off, which the
-  keep-awake request does not change. A windowed playlist, and a show run
-  from a phone or another computer, now hold the request too. Verified on the T480
-  (R-23): woken 2.5 s after it was found off, then 60.0 fps.
-- **The rest of the UI items (D968 to D971).** Ctrl+Z undoes the controls
-  (the ring of five, a preset or fav recall, and with none left the scene a
-  hand load replaced); the active preset shows a dot and a Revert button
-  while the controls are off its look; Replace keeps the old file as
-  `.json.bak` (U-20). A setting brings back the old hand load, a fav slot of
-  another scene asks, the Browse dialog and the Recent list ask before they
-  replace a playlist, and the playlist being opened compiles behind the one
-  playing and takes over when ready (U-16, U-17). New playlist from the
-  favourites or from the search (U-23, U-31). A resume, a refused resume, a
-  skipped cue and a playlist nothing in which can play are said, and stay
-  until seen (U-24). The U-13 test now fails without its fix.
-- **Remote, the rest (backlog L-18, L-20, L-22; D965-D967).** Revoke and
-  stop run off the frame, and a phone's tap tempo is timed on the phone's
-  clock. A preview write that times out drops the picture and keeps the
-  session (the half-written frame is finished before anything else). A
-  drawn session's thread sleeps until a frame is published or a message
-  arrives, a controller's input method (CJK) composes in the host's field
-  with its candidate list at the host's caret, and the font atlas is
-  mipmapped on a coarser screen; the controller's worker waits on a wake
-  too (10 wake-ups a second idle). Not done: the two-machine run, and splitting presets and favourites from the
-  library message.
-- **Imports and `make` (backlog I-10, I-14, I-16; D935-D937).** An import's
-  feedback buffers ask for Shadertoy's 32-bit floats and two targets, and
-  other buffers for neither (a "Half-float buffers" switch in the import pane
-  keeps them half for a slow machine; on the T480 the 32-bit feedback buffer costs 0.4 to 1.0 ms, 23 to 37%). An
-  import that reads `iMouse` gets Shadertoy's held position and click pulse
-  and a Mouse pad and Click toggle that drive it. `strobe-forge make` retries
-  three times only what cannot have been billed (429, 503, 529 or never
-  connected, D1168), prints and logs the tokens billed, stops at
-  `--max-tokens`, clamps `--rounds` to 8 and refuses a non-empty `--out`
-  without `--overwrite`.
-- **The 2026-12-18 review's batches are merged (#251 to #282, D881-D974).**
-  The full app and UI review
-  ([reviews/REVIEW_2026-12-18.md](reviews/REVIEW_2026-12-18.md)) listed 97
-  backlog items; 79 are Done and 18 In progress, with what is left written in
-  each entry ([IMPLEMENTATION_BACKLOG.md](IMPLEMENTATION_BACKLOG.md), checked
-  against the code on 2026-12-18); none is untouched. Show
-  safety: Close, hand loads and imports ask before they end a show, a scene
-  that killed the process or the GPU is not reopened, warnings are counted
-  until seen, blackout shows in the title bar, and a shown output is paced when
-  vsync does not block (D881, D902). The playlist clock keeps a cue's +30 s,
-  blackout and hold across an edit or a restart (D887-D890). Outputs: a failed
-  Spout or NDI sender reopens, the pointer hides, and a test card is on Ctrl+T
-  (D891, D892, D964). Diagnostics: a frame-loop watchdog, a report for an
-  unexplained exit, helper logs apart, a support bundle and probes that run as
-  children with a deadline (D898-D900, D954-D956). The phone and desktop
-  remotes, the projector page, scene paths, scripts, import Replace, audio and
-  MIDI, the renderer, the website, the Controls, Mappings, Playlist and palette
-  panes and three heavy scenes each had a batch (D894, D904, D907-D974).
-  Open: the real-device checks listed in
-  [STATUS_AUDIT.md](STATUS_AUDIT.md). The 2026-12-20 sweep (below) has what is
-  Done, Built and Open item by item; the staged deck's U-33 and U-34 are Done
-  (#298, D975 to D977).
-- **Status sweep (2026-12-20).** Every backlog item that was not Done was
-  compared with its acceptance and the evidence of 2026-12-19 and 2026-12-20.
-  Newly Done: R-14 and R-16 (the T480's `--diagnose` names the native GL 3.3
-  context; its logs carry the system, hitch and memory fields), U-32 to U-34,
-  I-03 (133 scenes on the RX 580, #297, #302), I-06, P-08, G-12 and G-13 (scene
-  19 on the T480: 27.02 to 15.58 ms at 720p, #294). R-07 is Built and records
-  two machines: on the RX 580 a real TDR is recovered on both backends (#301:
-  ANGLE rebuilds in about 400 ms, native restarts the frozen show without the
-  scene that froze it); on the T480's UHD 620 no event 4101 is logged, native
-  recovers in place after 10 s and ANGLE rebuilds in about 550 ms, and the
-  playlist hand-on to the next cue was not observed there. R-19 and G-10 are Done (#309 is merged; the real app on
-  the T480 ran 63 picture cue changes with no hitch). Needs code: the features
-  M-04's overlay, M-06's sender list, G-07's Apple provider. The rest waits on
-  a machine, a device or a person; the backlog's execution queue lists them.
-- **Library prepared behind a show, and a reset while preparing (2026-12-20, D1115 to D1123, #348 to #354, #358).** G-15: a scene prepared behind a playing scene is finished in steps (D1117), allocates its mip chains with zero levels (D1118), and is built with one-texel targets and finals that are made at full size when it is shown (D1119, D1121); its files, folder stamp and presets are read on a worker (D1122). On the T480 the worst gap behind a show with the library cold went 229.9 to 81.0 to 63.3 ms (warm 59.5 and 44.8; BENCHMARKS.md, `hardware/T480.md`). The two cold gaps of about 50 ms that were left are closed by #354 (D1123): a scene's source text is built once and on the read worker, its programs are looked up in the cache a few a frame, and the link helper hands back the binary it wrote; the worst gap is now 37.4 ms cold and 33.1 ms warm, with none over 100 ms, at the price of about 6 s more to prepare the library cold (51.5 s against 45.5 s; `hardware/T480.md`). Since D1131 a prepared scene's binaries are read on the read worker, and G-15 is Built: a T480 thumbnail-pass log is owed. R-22: a loss blames a scene only when one could have caused it, with several nobody is blamed and scenes are prepared one at a time (D1115, D1116), and a scene set aside after a lost context is said to be, not to have failed to compile or hung the GPU (D1120); driven on the RX 580 and the T480.
-- **v0.7.1 released (2026-12-23, 927d51f3).** It holds everything since v0.6.0. v0.7.0 was tagged and
-  staged but never published: pressing **Copy them here** in its archive copied nothing (D1202,
-  D1217), and the bugs known by then were fixed before the next build (#433 to #437). v0.7.1's own
-  archives passed `cargo xtask rc` on the RX 580 desktop and on the T480, and in the unpacked
-  program the copy offer, saving a preset, closing with unsaved edits, a lost context and the start
-  after a killed run each did what they say. Ten minutes fullscreen on the T480 played 30 cues on
-  time. The public download is the file that was tested, byte for byte. Its one known wording fault,
-  in the notice after a copy, is fixed on master (#439).
-- **Release review of what draws, for v0.7.0 (2026-12-22, D1188, D1189).** The 22 scenes of
-  v0.6.0 draw the same frames, bit for bit, on today's renderer as on v0.6.0's: at 640x360,
-  1365x767, half scale and 1x1, in both dialects (Mesa llvmpipe); the library's own edits change
-  only the four VR scenes that moved work into smaller buffers (D1151, D1152). All 29 compile in
-  both dialects and draw at 4K. Fixed: a script that spends its frames in slow built-in calls is
-  paused like one that loops (D1188); a global named like a swizzle (`x`, `rgb`) has its
-  initializer moved into `main` again, which the array rule of #398 stopped and ANGLE refused;
-  Plasma Pulse passes the flash rule (D1189). A shader with one expression of 400,000 terms
-  overflows the stack inside Mesa's compiler; that is the driver's, and nothing here stops it.
-  One difference from v0.6.0 is left as it is: a mipmapped scene picture's smaller levels are
-  cut on the decoding thread since G-10 and no longer by `glGenerateMipmap`, and they differ from
-  the driver's by up to 3 steps in 255 (measured on an RX 580, whose own levels round down). Of
-  45 scenes of an installed Synesthesia library that draw without their scripts, 39 are
-  identical to v0.6.0 and the 6 that differ all read such a picture small.
-- **An update offers to bring your scenes along, and smaller losses closed (2026-12-22, D1202 to
-  D1204).** A new version started beside an older version's folder shows one notice with one
-  button and copies `user-scenes` and the presets on shipped scenes: copy only, nothing replaced,
-  links not followed, off the frame thread (`carryover`). The audio input chosen in Settings is
-  opened again at the next start. `ui.toml` and `show-control.json` saved as UTF-16 are read. A
-  close by Alt+F4, the taskbar or the system's title bar asks before unsaved Editor files or
-  playlist edits are lost. CONTRIBUTING says what to press when a release run is red only for a
-  macOS job that got no runner.
-- **The show-safety work of the week, looked at together (2026-12-22, D1182 to D1184).** R-07,
-  G-15: a scene that hangs in the preview is set aside and not the live one, which used to leave
-  the output black; a playlist opened while a thumbnail was half made could wait for it for ever; on
-  ANGLE going past scenes to the one wanted stopped the show for 0.8 s at each; a scene asked for with
-  the control window minimised was compiled on the frame thread; and an edit no longer puts an anchored
-  show behind. Driven on the RX 580 before and after. The T480 then found that a freeze with a
-  scene in the preview skipped the live scene: #432 brings the live one back and leaves the preview
-  closed, and a scene given up on ANGLE no longer holds the show. The T480 confirms both
-  (c27b291a, `hardware/T480.md`); the 0.3 s it left on ANGLE at a load is closed by #434.
-- **The T480 before v0.7.0 (2026-12-22, 67b4886b).** Ninety minutes over our 29 scenes at 2560x1440
-  held 57.5 to 57.8 fps with every cue within 0.03 s and no error; a first start on an empty folder and one on
-  v0.6.0's files were clean (`hardware/T480.md`).
-- **Release review of running a show (2026-12-22, D1191 to D1193).** Read for v0.7.0:
-  the playlist clock and its edits, controllers, the projector page. A fader mapped to the
-  staged deck picks the mix up instead of throwing the staged scene onto the output; a MIDI
-  device switched off drops its pick-ups, and the first value sent to a replugged one is no
-  longer lost (D1191). An edit to the live cue no longer sends the show to a twin of it
-  further down the set (D1192). An unreadable `projectors.json` is kept before a switch writes
-  a new one, a session that is over does not count as a wrong password, and the phone page
-  names the five-minute wait the power sequence keeps (D1193). Nothing here was tried on a
-  hardware controller or a projector.
+
 - **Release review of running a show, second round (2026-12-22, D1199 to D1201).** What the
   first round left, and the audio, the scene cache, macros and OSC feedback read. The projector
   page takes nothing from the moment it is switched off, and a power command waiting out a
@@ -365,114 +126,14 @@ interaction on the owner's live setup.
   show behind. Closing a playlist that compiles no longer stops the show there either, a feed or a headset
   counts as a picture everywhere, and a load survives a lost context (D1205). Driven on the RX 580 before and after. The rest is
   owed on the T480.
-- **New scenes behind a show, and a freeze with several (2026-12-23, D1210, D1211, #434).** G-15, R-25: a
-  scene new to ANGLE is left alone long enough before its first draw, scenes somebody asks for are read on a
-  worker, and a freeze with several scenes at the graphics card costs none of them its cue. The T480 confirms it on a busy
-  computer: no gap over 100 ms on ANGLE or native, worst 63.1 ms (`hardware/T480.md`). A playlist of ten new
-  scenes takes 26.9 s to its first cue there, with the show running on.
-- **The release review's suspicions about what draws, each settled (2026-12-22, D1207 to D1209).**
-  A Shadertoy re-import no longer takes a folder a person named for the earlier import, so a
-  hand-made copy is never offered for replacing or replaced. `#include` opens again on a volume
-  that cannot resolve a path (some RAM disks and network drives), where v0.6.0 opened it. The
-  log says when the GPU was late with NDI pictures and when reopening a sender held a frame.
-  Refuted: a Spout sender that resizes between the connect and the read (Spout checks again
-  before it writes), stale NDI pictures while a receiver stays, and a 400,000-term expression
-  on the RX 580 (its own driver and ANGLE's three backends compile it; only Mesa falls over,
-  R-24). Measured and left: a preset save is 2.7 ms on an NVMe SSD (C-17). Not measurable
-  here: how long the NDI runtime takes to open a sender (M-14).
-- **The three faults that review left in the backlog, fixed (2026-12-22, D1213 to D1216).** No
-  disk can hold a frame for a preset: a save, delete or rename shows at once and its file is
-  written by a writer thread, in order, before any reload or the quit, with a failure reported
-  (C-17). No NDI runtime can hold one either: senders are opened and closed on a thread of
-  their own, the row says "Opening", and one switched off or renamed meanwhile is closed
-  unused (M-14). On Linux a statement that chains more than 2,000 operations is a load error
-  with its line, where Mesa's compiler used to be killed for memory from 8,000 (R-24). And a
-  mistyped command line no longer logs that it was a fullscreen launch: the log says the true
-  reason there is no box, and a person at a shell gets the box (D1216).
-- **Upgrading from v0.6.0, checked with v0.6.0's own files (2026-12-22, D1185 to D1187).** The
-  files v0.6.0 writes are a fixture (`crates/strobe-app/tests/fixtures/v0.6.0/`) and `upgrade.rs`
-  loads each with today's code: no setting, mapping, cue, preset, projector or paired phone is
-  lost. `show-control.json`, `projectors.json` and `remote-clients.json` no longer fail on a
-  byte-order mark, the paired phones survive a key from a newer Strobe, a newer Strobe's
-  `ui.toml` keeps its version number through a save, and a second Strobe on the machine is no
-  longer told the first one died. The user guide says how to move `user-scenes` and presets to a
-  new version's folder, and what going back to v0.6.0 costs.
-- **A scene new to the machine no longer stops the show while the library is prepared
-  (2026-12-22, D1178).** G-15: a driver may finish a program at its first draw, up to 1.4 s on
-  an RX 580, 203 stalls on a first run. Behind a show that draw now waits: on ANGLE until the driver
-  has had time to finish by itself, on such a native driver for a free output, and the link helper
-  makes it for the next start. A scene somebody asks for there still pays for it once. The T480 has
-  no gap over 50 ms on either while the library is prepared, nor on ANGLE in the thumbnails. The crash
-  monitor no longer waits for its notice to be dismissed.
-- **The thumbnail pass no longer freezes the show (2026-12-22, D1177).** G-15: on
-  the T480 it froze the output for up to 35 s and reset the driver, because
-  steps were sized by a clock that does not see the GPU. Work behind a show
-  now waits until the GPU is done with the last step and is drawn in slices, the
-  browser's preview too. The T480 confirms it: no reset, and one or two gaps of
-  about 50 ms in a native pass. A thumbnail is made to a fixed piece of sound, so it no
-  longer depends on the moment.
-- **A GPU that stops without a word (2026-12-21, D1170).** R-07: with the output
-  window hidden, a real hang on the T480's native driver left the show dead for
-  good: no frame ran, and only a frame's end read the reset status. The event
-  loop now watches the GPU itself, takes 8 s without a finished frame as a loss,
-  and starts a replacement when no context can be rebuilt. Driven on the RX 580
-  with `STROBE_FAULT=stuck-gpu@N` and `silent-loss@N`; on the
-  T480 every real hang recovers (#403), and ten-minute runs with nothing wrong
-  raise no false alarm. A scene that hangs while it fades out is set aside and its
-  partner is not, and the operator is told of a recovery (#409, D1175). A
-  minimised output runs on as a hidden one does (#413, D1176).
-- **A hang while a scene plays, bars measured on generated music, and scene 29 (2026-12-20 to 2026-12-21, D1124 to D1127, #356, #357, #359 to #361).** R-07, R-22: a lost context with nothing else in flight is the playing scene's in a playlist too (the first loss counts against it, a second or a guilty one quarantines it), the first cue waits (at most 5 s, `SETTLE_HOLD`) for the fences of what was prepared before it, and a scene set aside while it played says so (D1125); the T480 ran a real hang of a scene's 1x1 prime and carried on (one loss, the scene quarantined at it, a 1.95 s freeze, recovery 1057 ms), and a control window that takes 100 ms or more to show after a reset is logged by name, the 500 ms there being Windows' (D1127). P-01, P-02: `strobe-audio`'s `tests/ground_truth.rs` scores the beat, downbeat and event detectors on 24 generated tracks with known beats; the bar estimate now reads the bass's rise into a beat, not its level, and gives itself up when the grid loses the music and its tempo wanders (D1124): every house, ramp, mid-bar, noise and sidechain case is confident and right, none is confidently wrong. Real music is still unmeasured, and the three items the corpus left (backlog P-24 to P-26) are Done (D1128 to D1130), corrected by D1155, with P-27 open. The library has 29 scenes: 29-cymatic-macro, slow-motion macro of water shaken into standing waves, with five looks and a crossfade between them (D854, D1126).
-- **The slowest library scenes, faster (2026-12-21, D1151, D1152).** G-16: scenes
-  19 to 22 and 29 do their repeated work once (sines turned on by a fixed angle,
-  motes listed for each 2x2 block, open air marched once for each 4x4 block, the
-  fringe read from a strip). On an RX 580 at 1080p they take 0.63 to 0.86 of the old
-  time, and on the T480 0.51 to 0.78 (BENCHMARKS.md).
-- **Docs, release hygiene and bench (2026-12-18, D932 to D934).** The user guide
-  describes the live preview and the self-reconnect and has a command-line
-  table; every crate README must have its gaps section; `docs/README.md`
-  indexes every document; the weekly job fails when the ANGLE pin is more than
-  six Chromium milestones behind (the pin is ANGLE built from Google's source at
-  M159 since #283 and #284, D972, D973) and the `v*` tag ruleset is applied
-  (ruleset 29959192, listed by `gh api`; the update notice is `strobe --check-for-updates`, #309);
-  `strobe-bench --floor` and `cargo xtask perfrun` measure where a slow
-  machine's time goes (R-19, G-16, D-08 to D-11).
-- **Playlist, MIDI and audio, the rest (2026-12-18, D941 to D943, D957 to
-  D960).** `hold_on` and `hold_off`; encoders, 14-bit faders, velocity and
-  pressure as mapping sources; Next during a crossfade keeps the mix instead
-  of popping; an unsaved playlist is autosaved 30 s after an edit and Save
-  keeps a `.bak`; a resume keeps the active scene's controls and outlives the
-  end by 10 s; a cue's note is on the card, beside NEXT and on the phone; a
-  MIDI clock can set the tempo; Settings > Audio picks the input channels and
-  an audio delay per device and refreshes the device list (P-11 to P-15, P-18
-  to P-23). Left: MIDI feedback for the new sources (declined, D959), and a
-  real controller (P-04).
+
 - **Interface size, fades, filters (2026-12-18, D947 to D950).** Settings >
   Appearance has an interface size of 80 to 150%; a hand load and the
   blackout can fade (off by default); the renderer line wraps and copies; the
   Controls filter has a Changed toggle and Ctrl+F; settings sliders are value
   bars; the library card shows NEXT (U-18, U-21, U-25, U-27, U-29, U-30).
   Left: a hand-load fade watched in a real window.
-- **Renderer, the rest (2026-12-18, D961 to D964).** Pictures upload in bands
-  under a frame budget, the 1D audio textures update in place, a restart frees
-  its old targets before it allocates, the import clock steps by `dt`, and the
-  test card has a key (G-10, G-12, C-16, I-13, M-11). The frame-gap figure
-  is measured (G-10, #299: 13 ms banded against 40 ms on the RX 580; the T480
-  has a first-use stall in the bench only, none in the real app); `reallocate`'s test is in CI
-  (G-12 is Done). Left: the card on a real projector.
-- **App-level leftovers (2026-12-18, D928 to D931).** Esc and a scene change
-  end an armed learn, Next and Previous follow the browser, "Play next" queues
-  a cue without cutting, several scenes go into a playlist, and a ring of five
-  control states gives Undo, Reset all and Randomise all (U-19, U-20, U-22,
-  U-23, U-31).
-- **Website batch 17 (2026-12-18, D951 to D953).** A shared link no longer
-  replaces the visitor's autosaved scene (W-06); a link and a stored scene are
-  bounded like an upload (W-05); the sandbox says when the engine stopped, holds
-  a scene that keeps losing the GPU or never finished compiling, and halves its
-  pixels when frames stay slow (W-07, W-10); a scene's script has no network and
-  the pages carry a content policy (W-08); the Worker, audio, title and deploy
-  loose ends (W-09). `wasm-opt` runs in CI through the pinned `binaryen` package. The Worker's
-  routes run in workerd under miniflare (#311, D1030). Still open: a
-  real-hardware check of the governor (W-10).
+
 - **Second live slot (2026-12-18, D974).** U-32: a scene staged in the preview is the
   staged deck under Perform's live picture, with a fader that mixes it into the
   output through the compositor, Take, Eject, and the `stage_next`,
@@ -486,6 +147,7 @@ interaction on the owner's live setup.
   (#298; the headless-GL tests ran in CI's Linux lane). The deck costs the
   staged scene's own frame plus the mix: T480 720p `09`+`05` +2.48 ms native,
   +3.07 ms ANGLE; RX 580 1080p +0.75 and +1.32 ms. An HD 4000 is not measured.
+
 - **Renderer batch 12 (2026-12-18, D938 to D940).** Compiled programs are kept
   on disk as driver binaries and fall back to source on any trouble (G-14: 5%
   of the cold load on the RX 580); the thumbnail pass runs in time-bounded
@@ -494,48 +156,7 @@ interaction on the owner's live setup.
   their own wrap and filter, and the Shadertoy importer uses them (I-15). Still
   to measure on the T480: the cache's warm total and a `perf:` log through a
   thumbnail pass.
-- **After v0.6.0: the code work that needs no device (2026-12-11).**
-  A playlist's precompile and the launch prerender compile in the
-  background where the driver can, so ANGLE-D3D11 no longer freezes the
-  output while a show loads: on the RX 580 desktop the worst gap fell from
-  1.7-2.9 s to under 50 ms (D859, G-08), and on the T480's UHD 620 from
-  2.6 s to about 0.1 s (2026-12-17, which also passed v0.6.0's archives
-  through `cargo xtask rc` and the forge's two dialects on ANGLE, I-07). An immersive VR scene's eye
-  players compile beside its load and show its `syn_Media` (D860, M-08).
-  Selects are named by their row's title for screen readers (D861, U-10).
-  The website's whole Playwright suite runs in CI, and a workflow deploys
-  the site once a Cloudflare token is added to the `site` environment
-  (D863, W-03). The forge streams every provider's answer with an idle
-  deadline (D864, I-07). The macro cards take the rows' value bar and its
-  gestures, and the rail is gone (D862, U-11). The steady-frame allocation
-  test runs in a process of its own, because egui's debug id map is shared
-  by every test (D865). Two CI-only races are fixed, the forge's loopback
-  stream test and the activity feed's merge specs (D866, D868). The HTTP
-  client's TLS (Shadertoy import and the forge) runs on aws-lc-rs as ureq 3.6
-  chose, with `ring` gone from the shipping build (D867, 2026-12-16).
-- **Auto-controls, the phone's feedback and two UI sweeps (2026-12-17,
-  D872-D876, D880).** The auto-control engine types a script's uniforms from
-  the script's own value and from how the scene's GLSL uses the name (D872),
-  and measures a scene's own noise from four renders, refusing one whose
-  renders disagree (D875). The phone page's result toast lays over the top
-  bar, not over the controls (D873). The UI sweeps centred inline symbols,
-  made screenshots pointer-free and kept words and icons apart in the rail
-  (D876), then outlined dropdowns like fields, gave a row's words the room
-  its control leaves and spanned the macro strip across the bar (D880).
-- **v0.6.0 released (2026-12-11).** A review of the 74 commits since v0.5.1
-  by area found no release blockers; its findings were fixed before the tag:
-  the LAN remote lets go of every held pad when it stops or rebinds, and a
-  proxied phone is rate-limited on its own connection rather than the
-  proxy's address (D856); the drop folder is checked off the UI thread and
-  ignores JSON that is not a Shadertoy export, a `pow` in a `#define` read
-  by a `const` compiles on ES, and VR retries back off (D857); macro cards
-  are id scopes and a typed value is bound to its scene (D858). Its own
-  archives passed `cargo xtask rc` behind the approval gate on the RX 580 desktop
-  (RX 580) and, from the public download, on the mini PC (Vega 3), with
-  `lose-context@60` recovering on native and ANGLE on both
-  ([hardware/AMD.md](hardware/AMD.md),
-  [hardware/MINIPC.md](hardware/MINIPC.md)). Not run: a playlist
-  play-through, audio replug, fullscreen and back.
+
 - **Phone remote as an app (2026-12-09, D763-D767, L-06).** The phone page
   became a mobile-first app that never scrolls: Show (output preview, now
   and next, transport, blackout), Cues (jump to a playlist cue), Scenes
@@ -547,46 +168,7 @@ interaction on the owner's live setup.
   running Strobe. Checked in a desktop browser at phone size against a
   local host and against the venue mini-PC's older build; not yet on a real
   phone, and the preview's cost on the T480 is not measured.
-- **The R-04 and R-09 review findings are fixed (2026-12-10, D810-D813).**
-  The native crash path asks for the dump first and sends its notes after,
-  allocating nothing; reports are renamed into place whole; reports carry
-  the pass being drawn; `package-check` and `rc` check a release against
-  its own tag; the lint lane, staging folders and scratch folders fail or
-  clean up instead of passing silently. Tested on Linux, including real
-  crashes; the Windows crash path waits for CI's Windows job and the next
-  `cargo xtask rc`.
-- **Experimental VR output, built only on request (2026-11-29, D760-D762,
-  M-08).** `cargo build -p strobe-app --features vr` adds
-  `--vr screen|dome|sphere|immersive`, through OpenXR (SteamVR's OpenGL
-  binding, on the app's own WGL context).
-  - **Screen, dome and sphere:** the show's picture is hung on a curved
-    screen, a tilted fisheye dome or a mirrored sphere, one ray-cast pass
-    per eye.
-  - **Immersive:** a scene that calls the new `strobe_VrOrigin()` and
-    `strobe_VrDir()` (a forward camera on a screen) is rendered once per
-    eye by two extra players. Shadertoy imports with `mainVR` work the
-    same way.
-  - **Demo scenes:** five original ones, 18 Neon Horizon, 19 Orbital
-    Nebula, 20 Gyroid Temple, 21 Laser Hall and 22 Aurora Fjord, each with
-    a dozen or more settings.
-  - **Controllers (D762):** the Vive wands (and Index and Touch) steer the
-    playing scene without looking. The right trackpad and trigger change
-    its settings or the output's, the left steps scenes and recentres.
-    Haptic ticks and a floating label say what changed.
-  - **Setup:** [VR.md](VR.md) takes a Vive Pro from SteamVR to a running
-    scene.
 
-  The headset paces the loop while its session runs, and no release
-  carries any of it. Tested headless and on the RTX 4080, and run on
-  the owner's Vive Pro under SteamVR (owner report, 2026-12-19). **Its
-  frame-rate and per-mode measurements are not yet taken** (backlog M-08).
-- **I-02 import UX finished in code (2026-12-04, D712).** Several Shadertoy
-  exports dropped together, or a folder of them, import as one batch: none
-  played, one summary with each refusal's reason. An optional watched drop
-  folder (Settings > Library, off by default, polled) imports new exports
-  and lists new scene folders in place. The Import pane lists each shader's
-  result with its rendered thumbnail and the converter's diagnostics.
-  Left: a real OS drag on Windows and X11 by a person.
 - **The Performance Macro editor is finished (2026-12-04, D713, U-04).**
   Macros reorder from the MAP pane by arrows, which the keyboard reaches, or
   by dragging a row, and the order is saved. Each row says what the macro
@@ -595,27 +177,7 @@ interaction on the owner's live setup.
   is missing stays and resolves again later. One the build cannot read is
   kept exactly as written instead of costing the whole show-control file.
   Left: a person's check of the drag and the keyboard path on Windows.
-- **U-10: every Tab stop named and ringed, reduced motion from the system,
-  WCAG AA on the theme's text roles (2026-12-04, D715).** A headless test
-  walks seven views with Tab and checks each stop's AccessKit name and focus
-  ring; the painted widgets (rail, title bar, BLACKOUT, macro cards, value
-  bars, scene cards, cue rows, group headers, fav slots) now pass through
-  `widgets::accessible`, pointer-only surfaces are no longer Tab stops, and a
-  focused widget scrolls into view. Reduced motion follows Windows' animation
-  setting until the switch is flipped, and stops egui's own animations. Every
-  M3 text role clears 4.5:1 on its containers in every theme (Graphite's
-  danger lifted). The AccessKit platform adapter is on (D999), checked
-  with UI Automation on the RX 580 desktop. Open: a person's keyboard pass and a
-  Narrator or NVDA pass on Windows.
-- **Playlist authoring: the inheritance inspector, mixed multi-edit, paste
-  and unsaved marks (2026-12-04, D714, backlog U-07).** The cue card
-  summarises every selected cue: each field is Overridden, Inherited (from
-  the section, the playlist or the default) or Mixed, with an Inherit reset
-  wherever a selected cue overrides it (`strobe_playlist::inspect`, pure and
-  unit-tested). A Shadertoy link pasted over the cue list goes through the
-  card's existing import and lands after the selected cue. The pane header,
-  card, side panel list and disabled cues mark unsaved edits. Left: a person
-  authoring an 80-cue show against the two-minute acceptance.
+
 - **Clocks, Shadertoy audio and OSC presets (2026-12-04; D701, D711).**
   The owner's D701 decisions are built:
   - **P-09:** every audio clock carries on across a microphone drop. The
@@ -630,55 +192,6 @@ interaction on the owner's live setup.
   and linear 0.8 smoothing (R26, D711). An import's `iSampleRate` is the
   analyser's real rate (I-09). Verified on CI (Linux headless GL, Windows,
   macOS). Not yet compared side by side with Shadertoy on a track.
-- **Spout's library ships in the release zip (2026-11-27, D576, v0.5.1).**
-  v0.5.0's Spout output and input asked people to install Spout, whose
-  installer does not provide the library, so Spout did not work for the
-  first customer to try it. `SpoutLibrary.dll` (2.007.018, static runtime)
-  is now pinned in `scripts/native-deps.json` beside ANGLE, packaged with
-  its licence, and checked by the package check through `--diagnose`.
-- **NDI and Spout output: built to the surveyed tools' feature set
-  (2026-11-26, D570 to D573).** M-06's research page now includes a survey
-  of how Synesthesia, Resolume, TouchDesigner, MadMapper, OBS, vMix and
-  Millumin expose sharing, and Strobe matches their common ground:
-  - Settings > Output > Sharing is saved, with editable names, NDI groups, a
-    frame-rate cap and a fixed or follow-the-picture size, plus one-run
-    flags.
-  - The final picture is shared, blacked out with the show.
-  - NDI is UYVY packed on the GPU (`strobe_gfx::share`), read back through a
-    fenced ring and sent asynchronously, and nothing is done while no
-    receiver is connected.
-  - Spout is zero-copy at the picture's size, and its object is now released
-    on drop.
-  - A status line shows receivers and rate.
-  - NDI's licence lines are in place.
-
-  The review also fixed the first cut's faults: a leaked Spout object,
-  per-frame allocations and a synchronous readback, both senders rebuilt
-  when either toggled, broken UI strings, and a manifest that broke the
-  Linux build. Verified on the RX 580 desktop: Spout publishes at a fixed 1280x720
-  and is released on exit, and the UYVY packing matches its reference on
-  Mesa. NDI was then verified end to end with NDI 6 Tools installed: a
-  receiver took 1280x720 at the show's 56 fps, first frame 0.43 s after
-  connecting. **Left:** a Spout receiver application on screen, NDI to a
-  second machine and the T480's frame cost; input is its own entry below
-  (M-07, D575). A clean Spout feed, the
-  picture before the post stage and never blacked out, is a second sender
-  under its own name (D574). `strobe-bench --share` measures each path: at
-  1080p on the RX 580 the NDI path costs the frame 0.54 ms of CPU, against
-  5.8 ms for the first cut.
-
-- **Spout and NDI input behind `syn_Media` (2026-11-26, D575, M-07).** The
-  input half of issue #116: a Spout sender is the media choice
-  `spout:<name>` and an NDI source `ndi:<name>`, beside `camera:<name>`,
-  from the Inspector's Media row (Spout, NDI), `--media`, a cue or a
-  preset; `--list-spout` and `--list-ndi` print the names. Both run on the
-  webcam's capture supervisor (watchdog, reconnect by name, said once,
-  black when lost), with one upload a frame into one reused texture and
-  `syn_MediaType` 3. An idle sender keeps its last picture. Verified on
-  the RX 580 desktop Strobe to Strobe over Spout and over NDI: upright and exact,
-  lost said once, and NDI from OBS (DistroAV) as a third-party sender.
-  **Left:** a third-party Spout sender as the source,
-  the T480's cost of the capture-thread copy, and the Media Overlay (C-01).
 
 - **The library's scenes are prerendered, and launch opens on the Library
   (2026-11-03, D542, D543):** at launch and on a rescan every scene is
@@ -755,33 +268,6 @@ interaction on the owner's live setup.
   `sprinkles` on ANGLE now matches native exactly and `PLUS` draws its grid
   instead of black; desktop is unchanged. Open: Intel and ANGLE-Vulkan.
 
-- **Six heavy scenes made cheaper for the venue's Vega 3 (2026-10-15, D310),
-  measured on the Vega 3 at 1080p (MINIPC.md Task M17, 2026-10-16): 04
-  21.0 → 10.7 ms, 05 25.6 → 10.0, 08 17.5 → 7.7, 13 16.0 → 8.5, 14 22.2 →
-  18.7, 16 15.5 → 14.9; 04 and 16 pixel-identical, the others visually the
-  same. 14 and 16 are still at or over the 16.7 ms budget there.** Exact culling or arithmetic in 04, 13, 14 and
-  16, and 05's warp fields, 08's lights and 13's broad noise drawn at reduced
-  size. The review put 14's layers and 16's noise back at full size, which
-  had changed their look. The llvmpipe ratios are in BENCHMARKS.md;
-  the Vega 3 numbers above are the real ones.
-
-- **Linux output and application capture (D1363).** The audio picker lists
-  outputs and playing applications, from PipeWire or PulseAudio. A choice
-  follows the default output, and an application through restarts and from one
-  output to another; one that goes away is waited for in silence, never
-  swapped for a microphone. Tested against PipeWire 1.4.2 and PulseAudio 17.0
-  with pretend outputs. Real Linux sound hardware remains (R-08).
-
-- **Linux support (2026-10-15, D295), documented and built, not yet seen on
-  real Linux hardware:** the README has a Linux section (Debian and Ubuntu
-  packages verified on a clean Ubuntu 24.04, Fedora and Arch names from the
-  package databases, Wayland and X11, graphics, audio, WSL2), `flake.nix` gives
-  a dev shell, a software-GL shell and a wrapped package for x86_64 and
-  aarch64 Linux (built and run on x86_64 under Xvfb and Weston), and
-  COMPATIBILITY has the rows. Open, in STATUS_AUDIT's "P1: Linux": a real
-  Linux GPU, ALSA, PipeWire and PulseAudio capture, MIDI hardware, NixOS, and
-  WSL2 with WSLg on the AMD desktop.
-
 - **Venue mode (2026-10-15, D288):** a headless show machine is controlled
   from a laptop with no click at it. Built: `--allow-desktop-control`,
   `--remote-trust FILE` and `--make-remote-trust FILE` on the host; a trust
@@ -798,6 +284,7 @@ interaction on the owner's live setup.
   itself (1 s, 2 s, 4 s ... 15 s) as a `Stage::Reconnecting` on D286's viewer
   until Disconnect, stopping with the reason on a refusal. Next: a two-machine
   soak on the T480 and the JaJa mini PC.
+
 - **Full desktop remote control (2026-10-13, D275):** native Strobe instances
   can mirror and operate another instance's complete control window,
   including the editor and host file operations. Built on `strobe-remote`'s
@@ -834,41 +321,6 @@ interaction on the owner's live setup.
   code is needed and where it appears, the connect form is its own Settings
   section with a Ctrl+K entry, and the host counts only authenticated
   clients as connected. The T480 to RX 580 re-test of these states is open.
-
-- **Control frames without paints (2026-10-15, D290), verified on the mini
-  PC (Task M5: takeover at 3.5 s, about 119 driven redraws a minute, the
-  playlist 14/14 at 60 fps); since D315 a covered control window that is not
-  streamed draws only every 5 s and runs its chores in between:** at the JaJa show the fullscreen output took every
-  `WM_PAINT`, so the control window ran 0 frames a minute and the playlist,
-  UI actions and desktop remote stopped with it (85a6b6e restarted only the
-  playlist). When a control redraw request goes unanswered for 250 ms and
-  4 loop passes, `about_to_wait` now runs the whole control frame itself, at
-  2 Hz (5 Hz with a desktop remote), until Windows paints it promptly again.
-
-
-- **AMD native WGL renders black above about 160x90 offscreen (D296), fixed
-  by D311 and verified on the mini PC (Task M17, 2026-10-16):** root-caused there (MINIPC.md
-  M11-M14): the Vega 3's driver drops every draw into a target over 16384
-  pixels (64 KiB of RGBA8) until the context has drawn into a small target
-  once; after that, everything lands. The app escaped it because egui draws
-  first; the bench, corpus and autocontrol did not. Every GL context now does
-  one 16x16 draw when it is created (`gl::prime`, from `Gl::from_loader`),
-  with the state restored; headless-tested for clean state in both dialects,
-  which cannot reproduce the bug. On the Vega 3 the prime costs 47-129 ms
-  once per context (the driver's first-draw cost, paid there instead of by
-  the first scene).
-
-- **Render scale and pinned scenes (D280, D1240), run on
-  the RX 580:** a scene with a root `WIDTH` x `HEIGHT`, a literal buffer pass of
-  that size, and a shader that reads it with `texelFetch` draws its final
-  pass at that size (2 of Synesthesia's 90: `neon_city`, which now shows the
-  whole city at every scale, and `entombed_silicon_dreams`). The nine that
-  sample such a pass by uv keep the render-scale lever. Since D1240 the frame
-  itself shrinks with the render scale, so adaptive resolution governs these
-  scenes too, unless they count on its pixels. For every scene it undoes a drop
-  that cut under 15% of GPU time per halving; two such verdicts in a row
-  lock lowering for 30 s (doubling on each re-lock) or until the next scene.
-  Numbers in BENCHMARKS.md, 2026-12-23.
 
 - **Chromatic Rise scene (2026-10-13):** added
   `scenes/13-chromatic-rise.synScene`, an original procedural interpretation
@@ -910,32 +362,6 @@ interaction on the owner's live setup.
   same 8 controls in both dialects with its controls stripped. 2.2x
   `05-domain-warp` natively, 2.5x on ANGLE. Open: llvmpipe and old-GPU
   (HD 4000, Vega 3) timing, and the owner's look at it in motion.
-
-- **Scene 18, Jester Totem (2026-10-28, D520): withdrawn 2026-10-30
-  (D526).** It is a friend's shader, not Strobe's to ship, so it is gone
-  from `scenes/` and the website.
-
-- **Perform UI stage 2** (see item 2): the panes built in stage 1 hold the
-  generated-controls review (D202, D219); the Playlist workspace's authoring
-  is built (U-07, D213, D224, D229-D231, D714), left only for a person's
-  80-cue run.
-- **LAN remote v1 (D250-D254), built, not yet on a phone:** an opt-in
-  listener in `strobe-remote` on its own threads, serving a one-file
-  controller page and a WebSocket with protocol v1; pairing by name with
-  desktop approval and no code (D468, D469); rotating per-client tokens kept as digests,
-  revocable; Host, Origin, size, rate, idle and slow-client limits with
-  adversarial tests over real sockets; drained by the app once a frame, with
-  "Remote on" and a Stop button in the title bar. Next: real Android and iOS
-  devices over Wi-Fi, the Windows firewall prompt and the T480 soak (L-08).
-  The page installs as a web app with a service worker (D517); it runs through the HTTPS proxy only, and real phones are still to be tested (L-07).
-- **Live performance feed (D567), built; cost measured only with a local watcher (L-10, 2026-12-19):** a desktop
-  controller asks for the host's frame timing and gets a sample a second,
-  counted as the minute `perf:` line counts, with no lease and no picture
-  stream. The desktop viewer draws it as a strip, and `strobe --watch-perf`
-  prints it and writes CSV with no window. On the T480, a watcher on the same
-  machine cost about 35% more late frames in the saturated minutes (one run per
-  arm); the light scenes were clean either way. Next: the same pair with the
-  watcher on another computer (L-10, L-11).
 
 ## Next, in priority order
 
@@ -1152,7 +578,7 @@ Each item names its acceptance test. Evidence is in [STATUS_AUDIT.md](STATUS_AUD
    ANGLE DLL provenance, the matching PDB archive, the SBOM, the checksums
    and both attestations were inspected on the published release page, after
    the workflow was proven end to end on a throwaway mirror (Q12 resolved,
-   D270). The ordered checklist is [RELEASE_PLAN.md](RELEASE_PLAN.md). The
+   D270). The ordered checklist is [RELEASE_PLAN.md](archive/RELEASE_PLAN.md). The
    downloaded v0.2.0 archive ran outside the checkout on the T480 and its
    crash symbolicated with the release's own PDB (Task 50, R-03, R-04); what
    is left is a person's checks at the T480 (R-03). Since D521 the workflow
@@ -1213,7 +639,7 @@ Each item names its acceptance test. Evidence is in [STATUS_AUDIT.md](STATUS_AUD
      corpus with no code change (`ANGLE_DEFAULT_PLATFORM=vulkan`, on
      lavapipe). ANGLE's Metal backend is the macOS answer, and needs an EGL
      provider of our own because glutin has no EGL on Apple.
-   - See [research/angle-backends.md](research/angle-backends.md).
+   - See [archive/angle-backends.md](archive/angle-backends.md).
    - **Next:** backlog G-07, ANGLE-Metal on a Mac. ANGLE-Vulkan has run on
      the GTX 1080 Ti desktop and the T480 (G-05) and `--gl angle-d3d11|angle-vulkan|angle-gl`
      chooses the backend (G-06), both D485. A new renderer (G-04) stays

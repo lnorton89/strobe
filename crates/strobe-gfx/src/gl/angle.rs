@@ -13,7 +13,7 @@
 //! ANGLE implements GLES on several native APIs and picks one itself when
 //! nobody says: Direct3D 11 on Windows. glutin 0.32 asks for an ANGLE
 //! display with no platform attributes and has no way to add one
-//! (research/angle-backends.md, section 3), so the choice is made the way
+//! (archive/angle-backends.md, section 3), so the choice is made the way
 //! ANGLE documents for exactly this case: the `ANGLE_DEFAULT_PLATFORM`
 //! environment variable, which its display reads when the caller passes no
 //! type.

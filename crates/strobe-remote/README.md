@@ -66,7 +66,7 @@ by a host widget is returned explicitly, without reading its OS clipboard.
 The controls also travel as data (D513): once leased, a controller sends
 `desktop_controls_open`, the host publishes its scene and output banks
 (definitions once per bank id, then values), and the controller draws them
-itself and sends back `desktop_control` edits. The lease holder may send 50
+itself and sends back `desktop_control` edits. The lease holder may send 120
 messages a second for this, where any other client keeps 10. Just before
 each frame, such a controller also gets `desktop_layout`: the host window's size and where that frame
 has each control row, so it draws its own copies over them at that size,
@@ -103,17 +103,17 @@ id made by [`trust::new_controller_id`](src/trust.rs), and reconnects with a
 
 - **Depends on:** `serde`, `serde_json`, `getrandom` (tokens, nonces and the legacy code),
   `sha2` (stored token digests, the page's CSP hashes), `sha1` (the WebSocket
-  handshake only, D250), `hmac` (the venue trust file's proof, D288), `log`.
+  handshake only, D250), `hmac` (the venue trust file's proof, D288), `log`, and `strobe-net` for its sockets (D1143).
 - **Depended on by:** `strobe-app` (`lan.rs`, Settings' Remote section, the
   title bar's "Remote on" and Stop).
-- **Never depends on:** another Strobe crate, `strobe-gfx`, a window or egui.
+- **Never depends on:** any other Strobe crate, a window or egui.
 
 ## Main types / entry points
 
 | Item | What |
 |---|---|
 | `ClientMessage` | `hello`, `request_pair` (a phone, by name, D469), `pair` (the frozen version-1 code message), `authenticate`, `command`, `ping` (and the desktop extension's, `request_desktop` among them, and venue mode's `trust_start` and `trust_proof`, and the performance feed's `perf_open` and `perf_close`; the phone page's `show_open`, `act`, `preview_open`, `preview_close`, `hosts_open` and `thumbs`, D763-D765, D767). Internally tagged by `type`, `deny_unknown_fields`: an unknown type or field fails to parse rather than being ignored. |
-| `RemoteCommand` | The allowlist: no files, scripts, shaders or settings. A phone picks a cue, scene, preset, favourite or macro, or sets one of four meta levels, with `show::Act`, by index into the lists it was sent or by name, never by path (D763). |
+| `RemoteCommand` | The allowlist: no files, scripts, shaders or settings. A phone picks a cue, scene, preset, palette (D1346), favourite or macro, or sets one of four meta levels, with `show::Act`, by index into the lists it was sent or by name, never by path (D763). |
 | `ServerMessage` | `hello`, `paired`, `authenticated`, a revisioned `state` snapshot, `command_result`, `error`, `pong`, and `perf` (D567, D766), `show`, `live`, `preview`, `hosts` and `thumb` (D763-D765, D767) to a connection that asked for them. A `paired` after `authenticated` is a token rotation (D251). |
 | `negotiate`, `decode_client`, `ServerMessage::error` | Version 1 to `PROTOCOL_VERSION`, a bounded and validated decode (`MAX_MESSAGE_BYTES` 4096, `MAX_SECRET_LEN` 128), errors cut to `MAX_ERROR_LEN` (D236). |
 | `bridge::bridge(capacity)` | `(Remote, AppEnd)`: a bounded command queue with a reply per request, a revisioned `Snapshot` (D232), one slot for the newest performance sample (`publish_perf`, `perf`, D567), and for the phone page the show lists, the live state and the newest preview picture, each published only while a connection watches (`show_wanted`, `preview_wanted`, D763, D765). |

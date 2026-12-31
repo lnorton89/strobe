@@ -230,8 +230,9 @@ IDs given here; a gap with no ID is by design, with its decision named.
 - **Script uniforms are a static scan** of `script.js` (backlog I-03): a
   uniform whose name or type only the running script knows may be declared
   with the wrong type or not at all, and the scene is then refused as
-  before. Script uniforms are zero while scoring, so a control whose effect
-  depends on the script's values is measured without them.
+  before. Scoring runs the script when the job is given a way to
+  (`Job::with_script`, D995), as the app does; the command line has no script
+  host, and reports such a scene as not measured.
 - **Unfaithful on a real GPU** (backlog I-03). The likeliest cause of T26's
   two unfaithful scenes is compiler rounding (a literal folded as a
   constant versus read from a uniform), which llvmpipe does not show. The

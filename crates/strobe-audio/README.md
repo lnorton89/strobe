@@ -23,15 +23,15 @@ live capture from an audio device.
 
 | Item | What |
 |---|---|
-| `Analyzer` | The pure analyser. `push(samples)`, then `analyze(dt)` returns the latest `&AudioFrame`. Also `set_reactivity`, `set_audio_speed`, `tap`, `nudge_bpm`, `clear_manual_tempo`. `FFT_LEN` is 2048 and `HOP` is 512. |
+| `Analyzer` | The pure analyser. `push(samples)`, then `analyze(dt)` returns the latest `&AudioFrame`. Also `set_reactivity`, `set_audio_speed`, `tap`, `nudge_bpm`, `hold_bpm`, `set_round_taps`, `clear_manual_tempo`. `FFT_LEN` is 2048 and `HOP` is 512. |
 | `AudioFrame`, `Layout` | One snapshot: `scalars` (in `SCALARS` order, `scalar(name)` looks one up), `spectrum`, `level_trail` and `shadertoy` buffers. `Layout` sizes the textures (default 1024 / 256 / 512 texels for the spectrum, level trail and Shadertoy row). |
 | `Band`, `BandLayout`, `BAND_COUNT` | The four bands: Bass, Mid, MidHigh, High. |
 | `window::Window`, `Pick`, `Edge` | The operator's frequency window (D1330): measured like a band after `Analyzer::set_window` or `Capture::set_window`, and read from `AudioFrame::window` as `[level, hits]`. Not a uniform. |
 | `BPM_MIN`, `BPM_MAX`, `BPM_DEFAULT` | 50, 220 and 120. |
-| `AudioFrame::downbeat`, `downbeat::Downbeat` | `[offset, confidence]`: a bar starts when `syn_BeatTime` reaches `4n + offset`. Confidence 0 means no estimate (D233). Not a uniform. |
+| `AudioFrame::downbeat`, `downbeat::Downbeat` | `[offset, confidence]`: a bar starts when `AudioFrame::grid_beats` reaches `4n + offset`. Confidence 0 means no estimate (D233). Not a uniform. |
 | `events::EventDetector`, `song::SongDetector` | Breakdown and drop events from the frame's raw bass and total energies (D226), and a song change from a gap or a held new tempo (D237). Pure, stepped by the app once a frame. |
 | `offline::run` | Drives an `Analyzer` over a finished buffer at a fixed frame rate, calling back per frame. Used by tests and the tuning example. |
-| `capture::Capture` | (feature `capture`) `start` fails if no device opens; `start_resilient` always returns a handle, serves silence and retries every 2 s. `latest()` is one wait-free load; `state()`, `status()`, `select_device`, `tap`, `nudge_bpm`, `set_reactivity` and `set_audio_speed` are safe to call from a UI thread. |
+| `capture::Capture` | (feature `capture`) `start` fails if no device opens; `start_resilient` needs no device: it serves silence and retries every 2 s, and fails only if its thread cannot start. `latest()` is one wait-free load; `state()`, `status()`, `select_device`, `tap`, `nudge_bpm`, `set_held_bpm`, `set_round_taps`, `set_reactivity` and `set_audio_speed` are safe to call from a UI thread. |
 | `capture::AudioTap`, `TapChunk`, `TapFeed` | (feature `capture`) What the capture stream hears, every channel (up to 16) at its rate, for a sender that carries the sound (D1100). Linux sound-server monitors arrive as stereo at 48 kHz (D1363). `Capture::audio_tap()` gives it, switched off: the audio callback does one atomic load until `set_wanted(true)`. Lock-free, pre-allocated queues that drop and count (`dropped()`) when full; `next_chunk` never waits. |
 | `capture::list_devices`, `DeviceChoice`, `DeviceInfo` | Device listing and selection. Windows outputs, and from a Linux sound server outputs and playing applications, are listed as `DeviceKind::Loopback` (D1363). |
 | `CaptureState` | `Running`, `Recovering` or `SilentFallback`. |
@@ -87,7 +87,8 @@ band isolation, silence, value ranges, frame-rate independence, texture
 shapes, tap tempo and nudge) plus capture tests that need no device:
 starting with a missing device is an error rather than a panic. No GPU or
 audio hardware is required. On Linux the default build links ALSA through
-`cpal`, so it needs the ALSA development headers; `--no-default-features`
+`cpal`, and PulseAudio for what the computer plays (D1363), so it needs both
+libraries' development headers; `--no-default-features`
 avoids that.
 
 `tests/ground_truth.rs` generates 24 tracks (kick, clap, hat, bass, chord and

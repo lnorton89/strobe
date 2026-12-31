@@ -22,8 +22,9 @@
 //! unverified or still to do names where it is tracked. That is a backlog
 //! item (`backlog R-01`), an open question (`Q10`), or the words "by
 //! design" beside the decision that made it so. And every backlog ID a
-//! README cites must be an item in the backlog, so a renamed or invented ID
-//! fails too.
+//! README cites must be an item in the backlog or in its ledger, where
+//! finished items go (D1376), so a renamed or invented ID fails too. An item is
+//! in one of the two, never both.
 //!
 //! What counts as a gap is a list of phrases ([`GAP_PHRASES`]): blunt, and
 //! easy to satisfy honestly. The check is about the pointer existing; the
@@ -152,11 +153,16 @@ pub fn readmes() -> Result<Vec<(String, String)>> {
     Ok(found)
 }
 
-/// The backlog's item IDs, from its `### X-NN` headings.
-pub fn backlog_items() -> Result<Vec<String>> {
-    let path = workspace_root()?
-        .join("docs")
-        .join("IMPLEMENTATION_BACKLOG.md");
+/// The register of open work.
+pub const BACKLOG: &str = "docs/IMPLEMENTATION_BACKLOG.md";
+
+/// Where its finished items go (D1376).
+pub const LEDGER: &str = "docs/ledger/IMPLEMENTATION_BACKLOG.md";
+
+/// The item IDs in `file` ([`BACKLOG`] or [`LEDGER`]), from its `### X-NN`
+/// headings.
+pub fn items_in(file: &str) -> Result<Vec<String>> {
+    let path = workspace_root()?.join(file);
     let text = fs::read_to_string(&path).map_err(|e| anyhow!("{}: {e}", path.display()))?;
     Ok(text
         .lines()
@@ -219,11 +225,12 @@ mod tests {
 
     #[test]
     fn every_backlog_id_a_readme_cites_is_an_item() -> Result<()> {
-        let items = backlog_items()?;
+        let mut items = items_in(BACKLOG)?;
         assert!(
             items.len() > 20,
             "the backlog's items were found: {items:?}"
         );
+        items.extend(items_in(LEDGER)?);
         let mut missing = Vec::new();
         for (path, text) in readmes()? {
             for id in backlog_ids(&text) {
@@ -234,8 +241,27 @@ mod tests {
         }
         assert!(
             missing.is_empty(),
-            "IDs with no `### ` item in the backlog:\n{}",
+            "IDs with no `### ` item in the backlog or its ledger:\n{}",
             missing.join("\n")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_item_is_open_or_finished_and_listed_once() -> Result<()> {
+        let mut items = items_in(BACKLOG)?;
+        items.extend(items_in(LEDGER)?);
+        items.sort();
+        let twice: Vec<&String> = items
+            .windows(2)
+            .filter_map(|pair| match pair {
+                [a, b] if a == b => Some(a),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            twice.is_empty(),
+            "in {BACKLOG} and {LEDGER}, or twice in one (D1376): {twice:?}"
         );
         Ok(())
     }

@@ -177,6 +177,8 @@ starts a replacement of itself (three at most) that skips the scene.
 | `fail-rebuild:native` / `fail-rebuild:angle` | Rebuilding on that backend fails. |
 | `lose-context-guilty@60` | As `lose-context@60`, but the driver blames the playing scene (a guilty reset): it is quarantined and not reloaded into the new context (D954). |
 | `lose-context-preparing:glow` | The context is lost on the frame after the scene named `glow` begins to be prepared (the prerender, the thumbnail pass or a playlist's precompile), every time. `=guilty` or `=innocent` sets what the driver says, `=once` fires only the first time (`glow=guilty+once`). The log blames `glow` and says it happened while it was being prepared; an unknown first loss defers it, a guilty or second one quarantines it, an innocent one blames nobody (D1060, D1061). |
+| `lose-context-playing:glow` | The context is lost while the scene named `glow` plays. Options as for `lose-context-preparing`. |
+| `slow-disk@200` | Reading a scene's folder, and checking it for changes, takes 200 ms longer. |
 | `lose-context-fading:glow=unknown` | The context is lost each time the scene named `glow` begins to fade out, in a playlist or by hand, as if it hung at the end of its cue. The first loss suspects both scenes of the fade, the second sets `glow` aside (D1175). Options as for `lose-context-preparing`. |
 | `lose-context-previewing:glow` | The context is lost when `glow` has been drawn in the library's preview, as if it hung there. The first loss suspects it and the live scene, the second sets it aside (D1182). |
 | `ask@300=preview:glow` | After 300 output frames the preview of `glow` is opened, as a click does. `load:<scene>`, `playlist:<file>` and `rescan` are the others, and it may be given several times: it puts what a person does in the middle of any background work (D1182). |
@@ -190,7 +192,7 @@ starts a replacement of itself (three at most) that skips the scene.
 | `display-off` | The display is taken to be off for the whole run, so the wake, its log lines and the Diagnostics row can be seen on a machine in use (D1167). |
 | `crash@300` | After 300 output frames the app overflows its stack on purpose: the crash drill for the **real app**, packaged or not. It writes `crash-*.dmp` and `.txt` like `crash_demo overflow`. |
 
-A malformed value is logged and ignored. Under Xvfb with Mesa (where
+One malformed item is logged and turns the whole list off. Under Xvfb with Mesa (where
 "ANGLE" is the EGL/GLES backend):
 
 ```bash
@@ -613,7 +615,8 @@ and Activity shows the last messages and what each did.
   original is kept beside it as `show-control.json.bak`. `--show-control
   <file>` reads another file; screenshot mode reads it and never writes it.
 - **A hotkey does not change:** `hotkeys: ...` warnings at start name unknown
-  commands, unreadable chords and clashes. Restart to apply.
+  commands, unreadable chords and clashes. A key changed in Settings works at once;
+  after editing the file by hand, restart.
 - **Testing MIDI without a controller:** there is no virtual port in a
   container. The parser is tested from recorded byte sequences
   (`strobe-io/src/message.rs`); on a desktop, `aconnect`/`amidi` (Linux) or

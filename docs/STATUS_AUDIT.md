@@ -730,7 +730,7 @@ checked and not committed. Interaction was driven with xdotool.
 
 Read [UI_DESIGN.md](UI_DESIGN.md),
 [UI_IMPLEMENTATION_PLAN.md](UI_IMPLEMENTATION_PLAN.md),
-[UI_MOCKUP_WORKFLOW.md](UI_MOCKUP_WORKFLOW.md) and
+[UI_MOCKUP_WORKFLOW.md](archive/UI_MOCKUP_WORKFLOW.md) and
 [the four-direction mockup](mockups/strobe-perform-directions.html). Choose
 the topology before any broad redesign.
 
@@ -1217,7 +1217,7 @@ survives export.
   both attestations verified, the program ran outside the checkout on
   native and ANGLE-D3D11, and its crash drill symbolicated with the
   release's own `strobe.pdb` (steps 4 and 5 of
-  [RELEASE_PLAN.md](RELEASE_PLAN.md), R-03, R-04). **Not yet:** a clean
+  [RELEASE_PLAN.md](archive/RELEASE_PLAN.md), R-03, R-04). **Not yet:** a clean
   machine with no toolchain, and the manual checks R-03 lists.
 - [x] A release publishes only after all of `ci.yml` passes on its one
   tagged commit (D521). Evidence: a dry run on the mirror (v0.2.1, run

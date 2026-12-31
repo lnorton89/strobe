@@ -105,7 +105,7 @@ pub const PALETTE_GROUP: &str = "palette";
 /// reaches. Strobe's `horizontal_mirror` drew what Synesthesia's
 /// `Vert_Mirror` draws (the left half on the right); its `vertical_mirror`
 /// is now Synesthesia's `Hor_Mirror`, which keeps the top half where
-/// Strobe's kept the bottom (decision 3 in `docs/research/c01-meta-stage.md`).
+/// Strobe's kept the bottom (decision 3 in `docs/archive/c01-meta-stage.md`).
 pub const ALIASES: [(&str, &str); 4] = [
     ("horizontal_mirror", "vert_mirror"),
     ("vertical_mirror", "hor_mirror"),

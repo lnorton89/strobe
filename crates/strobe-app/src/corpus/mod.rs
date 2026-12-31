@@ -28,7 +28,7 @@
 //! harness calls it rather than copying it, so the report can never describe
 //! a different pipeline from the one that plays. `strobe-script` and
 //! `strobe-app` are also the two crates the MSVC cross-clippy cannot build
-//! (CLAUDE.md), and `xtask` must stay buildable without a C compiler for
+//! (`crates/xtask/README.md`), and `xtask` must stay buildable without a C compiler for
 //! MSVC, so the harness is a binary of this crate and `cargo xtask corpus`
 //! shells out to cargo for it, as `cargo xtask bench` does.
 //!

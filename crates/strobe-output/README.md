@@ -34,8 +34,9 @@ touches GL.
 | `pixel::to_bgra` | RGBA to BGRA into a reused buffer, alpha kept. |
 | `pixel::to_uyvy` | RGBA to UYVY 4:2:2 (BT.709, limited range) at a chosen stride, chroma averaged over each pixel pair, padded tails zeroed. Half the bytes of BGRA, which is why it goes first. |
 | `pixel::bgra_len`, `pixel::uyvy_len` | The buffer a frame needs. |
+| `SharedTexture` | The GL texture lent for one call to a sender that shares GPU memory: name, target and size. |
 | `Sink` | One destination: `send(Pixels)`, `send_texture`, `receivers`, and `close` for a backend whose release has a thread. |
-| `Output` | The show's policy around a sink: `show`, `show_texture`, `reopen`, `shut`, `status`, `reason`, `receivers`, `sent`, `dropped`. A failing sink is closed, dropped and said once. |
+| `Output` | The show's policy around a sink: `show`, `show_texture`, `reopen`, `shut`, `status`, `reason`, `receivers`, `sent`, `dropped`. A failing sink is closed, dropped and said once. `show_audio` sends sound (D1100), counted by `sound_sent` and `sound_refused`; refused sound does not stop the picture. |
 | `probe::ndi_runtime`, `probe::spout_library` | Whether the runtime is on this machine, without loading it, so the app can say what to install. |
 
 ## Usage
@@ -61,7 +62,8 @@ output.show(frame.pixels());
 ## Testing
 
 ```bash
-cargo test -p strobe-output
+cargo test -p strobe-output                  # NDI is off by default
+cargo test -p strobe-output --features ndi   # as the app builds it
 ```
 
 The pixel packing is checked against the BT.709 equations for the three

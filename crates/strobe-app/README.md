@@ -58,8 +58,10 @@ from a lost GL context.
   the UI. Controlling another Strobe is `desktop` (the viewer and its
   worker), `trusted` (venue mode's trust file, D294) and `venue` (D288).
 - **Does not:** play video files (backlog M-04).
-- The app has no `#[cfg(windows)]` code of its own, only `cfg!` values; that is
-  why the Windows cross-check from Linux can exclude it (D63).
+- The Windows cross-check from Linux excludes the app, because it depends on
+  `strobe-script`, whose C needs MSVC (D63). Little is lost: apart from
+  `dialog` and `link_helper` its Windows branches are `cfg!` values, which every
+  host type-checks. Keep it that way.
 
 ## Main types / entry points
 
@@ -84,8 +86,7 @@ and `scenes/` this way.
 | `app` | The winit application and the frame loop (`redraw_output` is the frame). |
 | `session` | One scene: load, advance (clock, audio, script, controls), render, prime, restart its clock. |
 | `show` | A playlist being played (D150-D158): `run::Show` (precompile, now in the background where the driver compiles in parallel, D859; clock events, warm-up, transitions), `cache`, `resolve`, `start`, `resume`, `watch`, `view`, `generate`, `beat`, `moves` (control moves recorded into a cue and replayed, D1300), and the authoring side, `edit` (one pure function per change to a cue) and `paste` (a Shadertoy URL or id pasted onto the cue list). |
-| `audio` | `AudioInput`: live capture started on a thread, silence when no input is open, and settings (device, levels and hits, moments, speed, tap tempo). |
-| `camera` | Webcams behind `syn_Media` (D528): the registry the player asks for a camera by name over `strobe-capture`, and listing cameras off the frame thread. |
+| `audio` | `AudioInput`: live capture started on a thread, silence when no input is open, and settings (device, levels and hits, moments, speed) and where the tempo comes from: Auto (the default), Tap, Manual or MIDI clock (D1364). |
 | `prerender` | The library's scenes loaded and drawn once at launch and after a rescan, parked lean, compiled in the background (D859), and handed out only while their folder is unchanged (D542). |
 | `projectors` | Projector power (D502): `projectors.json`, power and status on worker threads, and the web page's service. |
 | `script`, `mouse` | A scene's `script.js` at run time, and the pointer uniforms. |
@@ -94,6 +95,8 @@ and `scenes/` this way.
 | `ui` | The control window: a shell, panes and widgets as a function of a `Model` that returns `Action`s (D120, D130-D138). |
 | `react` | Hands each scene's reacting controls the bands, the beat grid and the counts of drops, breakdowns and songs, as `strobe-scene`'s `Signals` (D1220). `ui::reactions` is the editor under a control's row (D1224), and `ui::band_window` sets the frequency window a reaction can follow (D1330, D1332). |
 | `workspace`, `prefs`, `commands` | The pane model and how it fits a window, the saved UI preferences (`ui.toml`), and the keyboard command table with its focus rule. Pure. |
+| `assistant`, `llm_settings` | The Editor's AI assistant (D1355): its conversation, the requests on a thread of their own, and edits taken only when accepted; and the provider's settings, with the key in the system's credential store (D1354). `ui::assistant` is the chat panel (D1360) and `ui::ai` the settings page. |
+| `deck`, `fade` | The staged deck's mix and blend modes (D974, D1325), and the fades for a hand load and for blackout. |
 | `editor` | The Editor's documents: a scene's source files as tabs, unsaved state, atomic saves, backups in the data directory, error locations and the GLSL highlighter (D204). No egui. |
 | `commands`, `command_palette` | The command table and focus rule, and what the Ctrl+K palette lists, how it ranks a query, and why an entry is unavailable. No egui. |
 | `colour_palettes` | The palettes the output can be put into (D1270): the operator's own in `palettes.toml`, and taking one out of a picture on a worker thread (D1273). `ui::palettes` is the picker. Not `palette`, which is the interface's theme. |
@@ -287,8 +290,8 @@ Open work for this crate is tracked in
 [`IMPLEMENTATION_BACKLOG.md`](../../docs/IMPLEMENTATION_BACKLOG.md) under the
 IDs given here; a gap with no ID is by design, with its decision named.
 
-- A palette changes at the start of a crossfade, not across it, and the phone
-  remote and the web player cannot choose one (backlog U-37).
+- The web player cannot choose a palette, and what one costs is not measured on
+  the T480 or an HD 4000 (backlog U-37).
 - Reactions are set in this window only; the remotes show the operator's value
   and no movement, and a cue brings reactions through its preset (backlog U-35).
 - A cue's recorded control moves are cleared by control or replaced by recording
@@ -319,12 +322,12 @@ IDs given here; a gap with no ID is by design, with its decision named.
   scale) no longer reproduces under adaptive resolution, nor at a forced
   scale of 1.0 (Task 8). Context recovery (D66) is verified under Xvfb and
   on real WGL with injected losses: native rebuild, ANGLE fail-over and
-  give-up (T480 Task 8). A real driver reset has been seen and is recovered (backlog R-07): on the RX 580 both backends, with a native restart of the frozen show (#301, D983, D984); on the T480's UHD 620 no event 4101 is logged and ANGLE rebuilds, but on native GL a hang in the playing scene with the output hidden stops the show with no error; the fix (#403) is not merged (backlog R-07).
+  give-up (T480 Task 8). A real driver reset has been seen and is recovered (backlog R-07): on the RX 580 both backends, with a native restart of the frozen show (#301, D983, D984); on the T480's UHD 620 no event 4101 is logged and ANGLE rebuilds, and on native GL a silent loss is noticed too, whether or not a frame is drawn, and a context that cannot be rebuilt restarts Strobe (D1170). A hang recovers there with the output shown, hidden or minimised; what is left is in backlog R-07.
 - Playlists are built (stage 2, D150-D158), verified on llvmpipe and on the
   T480 (the transition demo, Task 14; media per cue, Task 26). Audio-event
   advance is built (drops and breakdowns, D226; song changes, D237) and so
-  are the scene transitions a song change drives (D489); all are tested on
-  synthetic audio only, not yet on real music (backlog P-01, P-02, M-05); the
+  are the scene transitions a song change drives (D489); all are measured on
+  one real track (D1231 to D1233), not yet on real sets (backlog P-01, P-02, M-05); the
   clock counts bars on the analyser's own beat grid, not on `syn_BeatTime`
   (D1128, `show::bar_cue_tests`). NDI and Spout
   output are built and verified on LIGHTNING (backlog M-06); the playlist
@@ -366,5 +369,3 @@ IDs given here; a gap with no ID is by design, with its decision named.
   including Mesa's D3D12 driver on an RX 580, but not yet on a real Linux
   GPU (backlog R-08); macOS is not built yet (no CGL provider, D55; backlog
   G-07).
-- A display that is already off holds the output to about 20 fps on the T480;
-  the fix (#401) is not merged (backlog R-23).

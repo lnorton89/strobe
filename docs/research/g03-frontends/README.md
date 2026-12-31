@@ -156,7 +156,7 @@ cargo run --release -- ../../../scenes /tmp/g03lib --out /tmp/g03out
 
 The owner asked for the run over the private Synesthesia corpus, a check
 of the newest naga, and ANGLE's other backends as an alternative. The
-ANGLE part is [`../angle-backends.md`](../angle-backends.md), and the
+ANGLE part is [`../../archive/angle-backends.md`](../../archive/angle-backends.md), and the
 decision is D292.
 
 ### The corpus
